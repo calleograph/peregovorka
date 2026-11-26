@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Проверка исходников вики (каталог wiki/): ссылки между страницами, отсутствие служебных пометок на страницах для читателя, сведения о проверке
-каждой страницы в wiki/_meta/Проверка-страниц.md, блок «Что дальше», версия в подвале, частные данные и секреты. Запуск: python3 scripts/check_wiki.py [--strict]. Код 1 — найдены ошибки (предупреждения не считаются, пока нет --strict)."""
+каждой страницы в wiki/_meta/Проверка-страниц.md, версия в подвале, частные данные и секреты. Запуск: python3 scripts/check_wiki.py [--strict]. Код 1 — найдены ошибки (предупреждения не считаются, пока нет --strict)."""
 from __future__ import annotations
 
 import re
@@ -11,7 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WIKI = ROOT / "wiki"
 SERVICE = {"_Sidebar", "_Footer"}
-NO_NEXT = SERVICE | {"Home"}          # у них нет блока «Что дальше»
 ABOUT_MARKS = {"Сопровождение-вики"}  # страница для сопровождающих описывает сами служебные пометки
 LINK = re.compile(r"\[\[([^\]]+)\]\]")
 MD_LINK = re.compile(r"(?<!\!)\[[^\]]+\]\(([^)\s]+)\)")
@@ -71,8 +70,6 @@ def main() -> int:
             errs.append(f"{name}: нет строки в _meta/Проверка-страниц.md (версия, дата, уровень проверки)")
         if not text.startswith("# "):
             errs.append(f"{name}: первая строка должна быть заголовком «# …»")
-        if name not in NO_NEXT and "## Что дальше" not in text:
-            errs.append(f"{name}: нет блока «Что дальше»")
         if name == "Home" and f"{version}" not in text:
             warns.append(f"Home: версия сервера {version} не найдена на странице")
         # --- безопасность

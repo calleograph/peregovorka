@@ -125,10 +125,10 @@ t "diagnose_service: нет файла модели → подсказка пр�
 # ---- вики: проверка исходников (scripts/check_wiki.py) ловит битые ссылки, служебные пометки, ссылки [[…]] и посторонние адреса
 W="$TMP/wikitest"; mkdir -p "$W/scripts" "$W/wiki/_meta"; cp "$ROOT/scripts/check_wiki.py" "$W/scripts/"; cp "$ROOT/VERSION" "$W/"
 printf '# Home\n\n%s\n\n[Другая](Другая)\n' "$(cat "$ROOT/VERSION")" > "$W/wiki/Home.md"
-printf '# Другая\n\n%s\n\n## Что дальше\n\n- [Home](Home)\n' "$(printf 'а%.0s' $(seq 1 700))" > "$W/wiki/Другая.md"
+printf '# Другая\n\n%s\n\nВернуться на [главную](Home).\n' "$(printf 'а%.0s' $(seq 1 700))" > "$W/wiki/Другая.md"
 printf '[Home](Home)\n- [Другая](Другая)\n' > "$W/wiki/_Sidebar.md"; printf 'v%s\n' "$(cat "$ROOT/VERSION")" > "$W/wiki/_Footer.md"
 printf '| Home | 1 |\n| Другая | 1 |\n' > "$W/wiki/_meta/Проверка-страниц.md"
-t "check_wiki: корректные страницы проходят" python3 "$W/scripts/check_wiki.py"
+t "check_wiki: статья со ссылкой в тексте проходит без обязательных рубрик" python3 "$W/scripts/check_wiki.py"
 cp "$W/wiki/Другая.md" "$W/good.md"
 printf '\n[Нет такой](Нет-такой) и 10.1.2.3\n' >> "$W/wiki/Другая.md"
 t "check_wiki: битая ссылка и чужой адрес отвергаются" bash -c '! python3 "$1/scripts/check_wiki.py"' _ "$W"
