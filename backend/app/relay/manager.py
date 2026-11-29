@@ -15,6 +15,9 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from ..services.live_destinations import DestinationError
+from .transport import RelayTarget, external_target
+
 log = logging.getLogger("relay")
 
 BACKOFF = (2.0, 4.0, 8.0, 15.0, 30.0)     # паузы между попытками: растут, пока площадка не принимает поток
@@ -35,8 +38,9 @@ def scrub(text: str, secrets: set[str]) -> str:
     return text
 
 
-def fingerprint(src: str, url: str, audio: bool = False, low: bool = False) -> str:
-    return hashlib.sha256(f"{src}\n{url}\n{int(audio)}{int(low)}".encode()).hexdigest()[:12]
+def fingerprint(src: str, url: str, audio: bool = False, low: bool = False, *, allow_private: bool = False) -> str:
+    policy = "\nprivate" if allow_private else ""
+    return hashlib.sha256(f"{src}\n{url}\n{int(audio)}{int(low)}{policy}".encode()).hexdigest()[:12]
 
 
 @dataclass
@@ -46,6 +50,7 @@ class Relay:
     url: str
     audio: bool = False                   # только звук: дорожка для зрителей со слабой связью (ffmpeg -vn -c:a copy, без перекодирования)
     low: bool = False                     # низкое качество (360p): облегчённое видео для зрителей, которым не хватает канала; единственный процесс с перекодированием
+    allow_private: bool = False
     state: str = "starting"               # starting — первый запуск, live — данные идут, retrying — пауза или повтор после сбоя
     restarts: int = 0
     fails: int = 0                        # подряд неудачных попыток
@@ -57,7 +62,7 @@ class Relay:
 
     def public(self) -> dict:
         return {"id": self.id, "state": self.state, "restarts": self.restarts, "fails": self.fails, "bytes": self.bytes_out, "since": self.live_since,
-                "error": self.last_error, "fp": fingerprint(self.src, self.url, self.audio, self.low), "audio": self.audio, "low": self.low}
+                "error": self.last_error, "fp": fingerprint(self.src, self.url, self.audio, self.low, allow_private=self.allow_private), "audio": self.audio, "low": self.low}
 
 
 class RelayManager:
@@ -65,13 +70,14 @@ class RelayManager:
         self.ffmpeg, self.backoff, self.stall_s = ffmpeg, backoff, stall_s
         self.relays: dict[str, Relay] = {}
 
-    def put(self, rid: str, src: str, url: str, audio: bool = False, low: bool = False) -> None:
+    def put(self, rid: str, src: str, url: str, audio: bool = False, low: bool = False, *, allow_private: bool = False) -> None:
         cur = self.relays.get(rid)
-        if cur is not None and cur.src == src and cur.url == url and cur.audio == audio and cur.low == low and cur.task is not None and not cur.task.done():
+        if (cur is not None and cur.src == src and cur.url == url and cur.audio == audio and cur.low == low and cur.allow_private == allow_private
+                and cur.task is not None and not cur.task.done()):
             return
         if cur is not None and cur.task is not None:
             cur.task.cancel()               # заменённый адрес или ключ: прежний процесс завершается сам в finally
-        r = Relay(rid, src, url, audio, low)
+        r = Relay(rid, src, url, audio, low, allow_private)
         r.task = asyncio.get_running_loop().create_task(self._run(r))
         self.relays[rid] = r
 
@@ -91,7 +97,7 @@ class RelayManager:
             await self.delete(rid)
 
     # ------------------------------------------------------------------------------------------------ процесс одной площадки
-    def command(self, r: Relay) -> list[str]:
+    def command(self, r: Relay, target: RelayTarget | None = None) -> list[str]:
         # Низкое качество: единственный процесс с перекодированием (360p, ключевой кадр раз в секунду — по ним MediaMTX режет сегменты). Работает с пониженным приоритетом и
         # в два потока: нехватка процессора у него не должна отнимать время у Egress, записи и распознавания.
         if r.low:
@@ -101,7 +107,8 @@ class RelayManager:
             codec = ["-vn", "-map", "0:a", "-c:a", "copy"] if r.audio else ["-map", "0", "-c", "copy"]
         return [*(["nice", "-n", "10"] if r.low else []), self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1",
                 "-rw_timeout", "10000000", "-analyzeduration", "1000000", "-probesize", "500000", "-rtmp_live", "live", "-i", r.src,
-                *codec, "-rw_timeout", "10000000", "-f", "flv", "-flvflags", "no_duration_filesize", r.url]
+                *codec, "-rw_timeout", "10000000", "-f", "flv", "-flvflags", "no_duration_filesize",
+                *(["-rtmp_tcurl", target.tcurl, target.url] if target else [r.url])]
 
     async def _run(self, r: Relay) -> None:
         try:
@@ -111,6 +118,8 @@ class RelayManager:
                     await self._once(r)
                 except asyncio.CancelledError:
                     raise
+                except DestinationError as exc:
+                    r.last_error = exc.message
                 except Exception as exc:  # noqa: BLE001 — сбой запуска процесса не должен останавливать повторы
                     r.last_error = type(exc).__name__
                 alive = time.monotonic() - t0
@@ -125,8 +134,17 @@ class RelayManager:
             r.state = "retrying" if r.state != "live" else r.state
 
     async def _once(self, r: Relay) -> None:
+        if r.audio or r.low:
+            await self._process(r)
+            return
+        async with external_target(r.url, allow_private=r.allow_private) as target:
+            await self._process(r, target)
+
+    async def _process(self, r: Relay, target: RelayTarget | None = None) -> None:
         secrets = secrets_of(r.url)
-        proc = await asyncio.create_subprocess_exec(*self.command(r), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        if target:
+            secrets.update((target.url, target.tcurl))
+        proc = await asyncio.create_subprocess_exec(*self.command(r, target), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         r.last_progress = time.monotonic()
         tail: deque[str] = deque(maxlen=4)
 
@@ -174,7 +192,9 @@ class RelayManager:
         r.bytes_out = 0 if r.state != "live" else r.bytes_out
         r.state = "retrying"
         r.live_since = None
-        if stalled:
+        if target and target.error:
+            r.last_error = target.error
+        elif stalled:
             r.last_error = "площадка не принимает данные"
         else:
             r.last_error = (tail[-1] if tail else f"процесс завершился с кодом {proc.returncode}")

@@ -30,6 +30,8 @@ from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
 import httpx
+from defusedxml.ElementTree import fromstring as parse_xml
+from defusedxml.common import DefusedXmlException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -297,8 +299,8 @@ class EwsClient:
                 raise CalendarError(f"EWS на {host} ответил HTTP {r.status_code}.")
             self._good, self.used_scheme, self.used_url = idx, scheme, url
             try:
-                return ET.fromstring(r.content)
-            except ET.ParseError:
+                return parse_xml(r.content, forbid_dtd=True)  # SOAP запрещает объявления DTD
+            except (ET.ParseError, DefusedXmlException):
                 raise CalendarError(f"{host} вернул не SOAP-ответ: проверьте адрес Exchange.asmx (за балансировщиком он должен вести на CAS/EWS).") from None
         self.last_detail = "; ".join(failures)
         raise CalendarError("Exchange недоступен: " + "; ".join(failures) + ".")

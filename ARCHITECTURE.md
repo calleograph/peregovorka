@@ -52,8 +52,9 @@
 | `asr` | Python, livekit rtc SDK, Silero VAD, GigaAM | служебный скрытый участник комнаты, VAD, подготовка аудио, инференс, публикация реплик |
 | `postgres` | PostgreSQL | постоянные данные |
 | `redis` | Redis | сессии, rate limit, очереди (streams), pub/sub живых событий, временное состояние, шина LiveKit, SIP и Egress |
-| `livekit-egress` (профиль `video`) | LiveKit Egress, Chrome | видеозапись и эфир: MP4, HLS, RTMP на площадки, внутренний RTMP |
-| `mediamtx` (профиль `lowlat`) | MediaMTX | LL-HLS для зрителей из внутреннего RTMP Egress |
+| `livekit-egress` (профиль `video`) | LiveKit Egress, Chrome | видеозапись MP4, сегменты HLS, внутренний RTMP в MediaMTX |
+| `mediamtx` (профиль `lowlat`) | MediaMTX | LL-HLS для зрителей, внутренний RTMP для ретрансляции |
+| `live-relay` (профиль `video`) | FFmpeg | отправка потока из MediaMTX на внешние площадки |
 | `livekit-sip` (профиль `sip`) | LiveKit SIP | телефония через АТС |
 
 Маршруты `web`, кроме `/api/` и `/livekit/`: `/hls/`, `/llhls/`, `/cdn-origin/`, `/live/<код>`, `/rec/template`, `/drawio/`, `/outlook/`, `/mapview/`.

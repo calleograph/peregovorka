@@ -65,6 +65,11 @@ def lv(client, monkeypatch, tmp_path):
         removed.append(room_name)
 
     monkeypatch.setattr(live_mod, "remove_viewers", fake_remove)
+
+    async def media_ready(self):
+        return True
+
+    monkeypatch.setattr(live_mod.LiveBroadcaster, "_media_ready", media_ready)
     monkeypatch.setattr("app.services.video_rec.list_present_identities", fake_present)
     monkeypatch.setattr("app.services.video_rec.readable_duration", lambda p: 60)
     app.state.live.prepare()
@@ -737,112 +742,81 @@ def test_destinations_of_another_room_and_other_people_are_not_reachable(lv, pub
     assert lv.get(f"/api/v1/rooms/{a['id']}/live").status_code == 404 and lv.post(f"/api/v1/rooms/{a['id']}/live/destinations/{did}/probe").status_code == 404
 
 
-def test_platform_added_or_rekeyed_during_the_broadcast_starts_working_at_once(lv, public_dns):
-    room = room_live(lv)
-    mid = _join(lv, "alice", room["id"])["meeting_id"]
-    start(lv, mid)
-    egress = lv.fake.started[-1][0] if isinstance(lv.fake.started[-1], tuple) else "EG_test1"
-    r = dest(lv, room, server_url=EXAMPLE + "/", key="old-key?sinfo=1")
-    assert r.status_code == 201, r.text
-    d = r.json()["destinations"][0]
-    old, new = f"{EXAMPLE}/old-key?sinfo=1", f"{EXAMPLE}/new-key"
-    assert lv.fake.updates == [(egress, [old], [])], "площадка из настроек подключается сразу, без отдельного включения"
-    assert d["status"] == "connecting"
-    assert lv.patch(f"/api/v1/rooms/{room['id']}/live/destinations/{d['id']}", json={"key": "new-key"}).status_code == 200
-    assert lv.fake.updates[1:] == [(egress, [], [old]), (egress, [new], [])], "новый ключ работает в этом же эфире"
-    assert lv.patch(f"/api/v1/rooms/{room['id']}/live/destinations/{d['id']}", json={"name": "Другое имя"}).status_code == 200
-    assert len(lv.fake.updates) == 3, "смена названия поток не трогает"
+def test_platform_added_or_rekeyed_during_the_broadcast_starts_working_at_once(lr, public_dns):
+    room = room_live(lr)
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+    assert start(lr, mid).status_code == 200
+    response = dest(lr, room, server_url=EXAMPLE + "/", key="old-key?sinfo=1")
+    assert response.status_code == 201, response.text
+    platform = response.json()["destinations"][0]
+    path = f"/api/v1/rooms/{room['id']}/live/destinations/{platform['id']}"
+    assert platform["status"] == "connecting"
+    assert lr.relay.items[platform["id"]]["url"] == f"{EXAMPLE}/old-key?sinfo=1"
+    assert lr.patch(path, json={"key": "new-key"}).status_code == 200
+    updated = lr.relay.items[platform["id"]]
+    assert updated["url"] == f"{EXAMPLE}/new-key"
+    assert lr.patch(path, json={"name": "Другое имя"}).status_code == 200
+    assert lr.relay.items[platform["id"]] is updated and lr.fake.updates == []
 
 
-def test_enabled_destinations_go_into_the_egress_request_and_a_dead_one_does_not_stop_the_rest(lv, public_dns):
+def test_disabled_destination_is_not_relayed(lr, public_dns):
+    room = room_live(lr)
+    active = dest(lr, room, name="Первая", key=KEY_A).json()["destinations"][0]["id"]
+    disabled = dest(lr, room, name="Выключена", key=KEY_B).json()["destinations"][1]["id"]
+    login(lr, "carol")
+    lr.patch(f"/api/v1/rooms/{room['id']}/live/destinations/{disabled}", json={"enabled": False})
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+    assert start(lr, mid).status_code == 200
+    assert active in lr.relay.items and disabled not in lr.relay.items
+    assert all(url.startswith("rtmp://mediamtx:1935/live/") for url in lr.fake.started[0].outputs[-1].stream.urls)
+
+
+def test_legacy_direct_egress_output_is_removed_without_stopping_broadcast(lv, public_dns):
     room = room_live(lv)
-    d1 = dest(lv, room, name="Первая", key=KEY_A).json()["destinations"][0]["id"]
-    d2 = dest(lv, room, name="Вторая", key=KEY_B, server_url="rtmp://other.example.org:1935/live").json()["destinations"][1]["id"]
-    dest(lv, room, name="Выключена", key="live_off_key_123").json()
-    login(lv, "carol")
-    third = [x for x in lv.get(f"/api/v1/rooms/{room['id']}/live").json()["destinations"] if x["name"] == "Выключена"][0]["id"]
-    lv.patch(f"/api/v1/rooms/{room['id']}/live/destinations/{third}", json={"enabled": False})
+    dest(lv, room, name="Первая", key=KEY_A)
     mid = _join(lv, "alice", room["id"])["meeting_id"]
     assert start(lv, mid).status_code == 200
-    urls = list(lv.fake.started[0].outputs[-1].stream.urls)
-    assert urls[:2] == [f"{EXAMPLE}/{KEY_A}", f"rtmp://other.example.org:1935/live/{KEY_B}"], "включённые — по порядку, выключенная не передаётся"
-    assert urls[2].startswith("rtmp://mediamtx:1935/live/") and len(urls) == 3, "последний выход — внутренний поток низкой задержки"
-    def mask(k):                                   # так Egress скрывает ключ в адресах результатов
-        return "{" + k[:3] + "..." + k[-3:] + "}"
     info = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
-    # порядок результатов у Egress произвольный (сортировка по адресу): вторая площадка идёт первой
-    info.stream_results.add(url=f"rtmp://other.example.org:1935/live/{mask(KEY_B)}", status=eg.StreamInfo.Status.FAILED, error=f"Connection refused: could not connect to rtmp://other.example.org:1935/live/{KEY_B} key {KEY_B}")
-    info.stream_results.add(url=f"rtmps://rtmp.example.org/live/{mask(KEY_A)}", status=eg.StreamInfo.Status.ACTIVE)
+    info.stream_results.add(url=f"{EXAMPLE}/{{{KEY_A[:3]}...{KEY_A[-3:]}}}", status=eg.StreamInfo.Status.ACTIVE)
     lv.fake.infos["EG_test1"] = info
     reconcile(lv)
     login(lv, "carol")
-    st = lv.get(f"/api/v1/meetings/{mid}/live").json()
-    by = {x["name"]: x for x in st["destinations"]}
-    assert by["Первая"]["status"] == "live" and by["Первая"]["last_ok_at"] and by["Вторая"]["status"] == "failed" and by["Выключена"]["status"] == "idle"
-    assert KEY_B not in by["Вторая"]["last_error"] and "***" in by["Вторая"]["last_error"] and KEY_B not in json.dumps(st) and KEY_A not in json.dumps(st), "ключи не попадают в ответ и в ошибки"
-    assert st["live"] is True and st["status"] in ("starting", "live"), "отказ одной площадки не останавливает эфир"
-    assert d1 and d2
+    state = lv.get(f"/api/v1/meetings/{mid}/live").json()
+    assert lv.fake.updates == [("EG_test1", [], [f"{EXAMPLE}/{KEY_A}"])]
+    assert state["live"] is True and state["destinations"][0]["status"] == "failed"
+    assert KEY_A not in json.dumps(state)
 
 
-def test_platform_that_keeps_dropping_the_connection_is_removed_before_it_freezes_the_whole_pipeline(lv, public_dns):
-    room = room_live(lv)
-    d1 = dest(lv, room, name="Первая", key=KEY_A).json()["destinations"][0]["id"]
-    mid = _join(lv, "alice", room["id"])["meeting_id"]
-    assert start(lv, mid).status_code == 200
-
-    def report(retries):
-        info = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
-        info.stream_results.add(url=f"{EXAMPLE}/{{{KEY_A[:3]}...{KEY_A[-3:]}}}", status=eg.StreamInfo.Status.ACTIVE, retries=retries)
-        lv.fake.infos["EG_test1"] = info
-        reconcile(lv)
-
-    def row():
-        login(lv, "carol")
-        return {x["name"]: x for x in lv.get(f"/api/v1/meetings/{mid}/live").json()["destinations"]}["Первая"]
-    report(1)
-    report(2)
-    assert row()["enabled"] and row()["status"] == "live", "одиночные обрывы сети не отключают площадку"
-    before = len(lv.fake.updates)
-    report(9)
-    r = row()
-    assert r["enabled"] is False and r["status"] == "failed" and "постоянно обрывает" in r["last_error"] and KEY_A not in json.dumps(r)
-    assert len(lv.fake.updates) == before + 1 and lv.fake.updates[-1][2], "выход убран из конвейера Egress"
-    st = lv.get(f"/api/v1/meetings/{mid}/live").json()
-    assert st["live"] is True, "эфир продолжается без этой площадки"
-    assert d1
+def test_relay_unavailable_when_enabling_a_platform_does_not_stop_broadcast(lr, public_dns):
+    room = room_live(lr)
+    did = dest(lr, room, name="Первая").json()["destinations"][0]["id"]
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+    assert start(lr, mid).status_code == 200
+    login(lr, "carol")
+    path = f"/api/v1/meetings/{mid}/live/destinations/{did}"
+    assert lr.post(path, json={"enabled": False}).status_code == 200
+    lr.relay.up = False
+    response = lr.post(path, json={"enabled": True})
+    assert response.status_code == 200 and KEY_A not in response.text
+    assert response.json()["destinations"][0]["status"] == "failed"
+    assert lr.fake.updates == [] and len(lr.fake.started) == 1
+    assert broadcasts(lr, mid)[0].status in ("starting", "live")
+    login(lr, "bob")
+    assert lr.post(path, json={"enabled": False}).status_code in (403, 404)
 
 
-def test_destination_can_be_switched_on_and_off_during_the_broadcast_without_stopping_it(lv, public_dns):
-    room = room_live(lv)
-    d1 = dest(lv, room, name="Первая").json()["destinations"][0]["id"]
-    mid = _join(lv, "alice", room["id"])["meeting_id"]
-    start(lv, mid)
-    login(lv, "carol")
-    r = lv.post(f"/api/v1/meetings/{mid}/live/destinations/{d1}", json={"enabled": False})
-    assert r.status_code == 200 and lv.fake.updates == [("EG_test1", [], [f"{EXAMPLE}/{KEY_A}"])]
-    r = lv.post(f"/api/v1/meetings/{mid}/live/destinations/{d1}", json={"enabled": True})
-    assert r.status_code == 200 and lv.fake.updates[-1] == ("EG_test1", [f"{EXAMPLE}/{KEY_A}"], []) and r.json()["live"] is True
-    assert len(lv.fake.started) == 1 and broadcasts(lv, mid)[0].status in ("starting", "live"), "эфир не перезапускался"
-    lv.fake.fail_update = f"boom {KEY_A}"
-    r = lv.post(f"/api/v1/meetings/{mid}/live/destinations/{d1}", json={"enabled": False})
-    assert r.status_code == 503 and KEY_A not in r.text and broadcasts(lv, mid)[0].status in ("starting", "live"), "сбой Egress не роняет эфир и не раскрывает ключ"
-    login(lv, "bob")
-    assert lv.post(f"/api/v1/meetings/{mid}/live/destinations/{d1}", json={"enabled": False}).status_code in (403, 404)
-
-
-def test_ended_broadcast_marks_running_destinations_finished_and_errors_stay(lv, public_dns):
-    room = room_live(lv)
-    dest(lv, room, name="Первая")
-    mid = _join(lv, "alice", room["id"])["meeting_id"]
-    start(lv, mid)
-    info = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
-    info.stream_results.add(url="rtmps://rtmp.example.org/live/{liv...fgh}", status=eg.StreamInfo.Status.ACTIVE)
-    lv.fake.infos["EG_test1"] = info
-    reconcile(lv)
-    lv.fake.infos["EG_test1"] = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_COMPLETE)
-    reconcile(lv)
-    login(lv, "carol")
-    assert lv.get(f"/api/v1/rooms/{room['id']}/live").json()["destinations"][0]["status"] == "finished"
+def test_ended_broadcast_marks_running_destinations_finished(lr, public_dns):
+    room = room_live(lr)
+    did = dest(lr, room, name="Первая").json()["destinations"][0]["id"]
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+    assert start(lr, mid).status_code == 200
+    lr.relay.items[did].update(state="live", bytes=5000)
+    lr.fake.infos["EG_test1"] = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
+    reconcile(lr)
+    lr.fake.infos["EG_test1"] = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_COMPLETE)
+    reconcile(lr)
+    login(lr, "carol")
+    assert lr.get(f"/api/v1/rooms/{room['id']}/live").json()["destinations"][0]["status"] == "finished"
 
 
 def test_probe_reports_reachability_without_touching_the_key(lv, public_dns, monkeypatch):
@@ -856,29 +830,6 @@ def test_probe_reports_reachability_without_touching_the_key(lv, public_dns, mon
     assert r.status_code == 200 and r.json()["ok"] is False and "не отвечает" in r.json()["message"]
     r = lv.post(f"/api/v1/rooms/{room['id']}/live/destinations/probe", json={"server_url": "rtmp://127.0.0.1/live"})
     assert r.json()["ok"] is False and "не разрешён" in r.json()["message"], "проверка не становится способом сканировать внутреннюю сеть"
-
-
-def test_toggled_off_and_on_again_destination_takes_the_active_result_and_ambiguous_masks_are_not_guessed(lv, public_dns):
-    room = room_live(lv)
-    d1 = dest(lv, room, name="Первая", key=KEY_A).json()["destinations"][0]["id"]
-    mid = _join(lv, "alice", room["id"])["meeting_id"]
-    start(lv, mid)
-    mask = "{" + KEY_A[:3] + "..." + KEY_A[-3:] + "}"
-    info = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
-    info.stream_results.add(url=f"{EXAMPLE}/{mask}", status=eg.StreamInfo.Status.FINISHED)      # прежнее подключение (площадку выключали)
-    info.stream_results.add(url=f"{EXAMPLE}/{mask}", status=eg.StreamInfo.Status.ACTIVE)        # новое
-    lv.fake.infos["EG_test1"] = info
-    reconcile(lv)
-    login(lv, "carol")
-    assert lv.get(f"/api/v1/rooms/{room['id']}/live").json()["destinations"][0]["status"] == "live"
-    # выключенная владельцем площадка: старые результаты не возвращают её в «идёт»/«ошибка»
-    lv.post(f"/api/v1/meetings/{mid}/live/destinations/{d1}", json={"enabled": False})
-    reconcile(lv)
-    login(lv, "carol")
-    assert lv.get(f"/api/v1/rooms/{room['id']}/live").json()["destinations"][0]["status"] == "finished"
-    # две площадки на одном сервере с короткими одинаковыми ключами: маска `{...}` неоднозначна — состояние не угадывается
-    dest(lv, room, name="Вторая", key="ab")
-    dest(lv, room, name="Третья", key="cd")
 
 
 # --------------------------------------------------------------------------------------------- защита ресурсов, CDN, мониторинг
@@ -1358,15 +1309,16 @@ class RelayFake:
     def __init__(self):
         self.items: dict[str, dict] = {}
         self.up = True
+        self.media_up = True
 
     async def available(self):
         return self.up
 
-    async def put(self, rid, src, url, audio=False):
+    async def put(self, rid, src, url, audio=False, low=False, *, allow_private=False):
         from app.relay.manager import fingerprint
         if not self.up:
             return False
-        self.items[rid] = {"id": rid, "state": "starting", "restarts": 0, "fails": 0, "bytes": 0, "since": None, "error": "", "fp": fingerprint(src, url, audio), "src": src, "url": url, "audio": audio}
+        self.items[rid] = {"id": rid, "state": "starting", "restarts": 0, "fails": 0, "bytes": 0, "since": None, "error": "", "fp": fingerprint(src, url, audio, low, allow_private=allow_private), "src": src, "url": url, "audio": audio}
         return True
 
     async def delete(self, rid):
@@ -1382,8 +1334,8 @@ def lr(lv, monkeypatch):
     fake = RelayFake()
     lv.app_obj.state.destinations.relay = fake
     async def ready(self):
-        return fake.up
-    monkeypatch.setattr(live_mod.LiveBroadcaster, "_relay_ready", ready)
+        return fake.media_up
+    monkeypatch.setattr(live_mod.LiveBroadcaster, "_media_ready", ready)
     lv.relay = fake
     return lv
 
@@ -1464,15 +1416,50 @@ def test_relay_retries_in_the_first_seconds_of_the_broadcast_are_not_a_platform_
     assert lr.get(f"/api/v1/meetings/{mid}/live").json()["destinations"][0]["status"] == "connecting"
 
 
-def test_without_the_relay_service_platforms_go_directly_as_before(lr, public_dns):
+def test_broadcast_never_sends_external_urls_to_egress_and_recovers_when_relay_returns(lr, public_dns):
     lr.relay.up = False
+    room = room_live(lr)
+    did = dest(lr, room, name="Первая", key=KEY_A).json()["destinations"][0]["id"]
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+    assert start(lr, mid).status_code == 200
+    urls = list(lr.fake.started[0].outputs[-1].stream.urls)
+    assert any("/live/r-" in u for u in urls)
+    assert all(u.startswith("rtmp://mediamtx:1935/live/") for u in urls)
+    assert lr.relay.items == {}
+    login(lr, "carol")
+    assert lr.get(f"/api/v1/meetings/{mid}/live").json()["destinations"][0]["status"] == "failed"
+    lr.relay.up = True
+    lr.fake.infos["EG_test1"] = eg.EgressInfo(egress_id="EG_test1", status=eg.EgressStatus.EGRESS_ACTIVE)
+    reconcile(lr)
+    assert lr.relay.items[did]["url"] == f"{EXAMPLE}/{KEY_A}"
+    assert lr.fake.updates == [] and len(lr.fake.started) == 1
+
+
+def test_missing_mediamtx_keeps_recording_and_no_external_output(lr, public_dns):
+    lr.relay.media_up = False
     room = room_live(lr)
     dest(lr, room, name="Первая", key=KEY_A)
     mid = _join(lr, "alice", room["id"])["meeting_id"]
     assert start(lr, mid).status_code == 200
-    urls = list(lr.fake.started[0].outputs[-1].stream.urls)
-    assert urls[0] == f"{EXAMPLE}/{KEY_A}" and not any("/live/r-" in u for u in urls)
-    assert lr.relay.items == {}
+    req = lr.fake.started[0]
+    assert {"file", "segments"} <= set(kinds(req))
+    assert list(req.outputs[-1].stream.urls) == []
+    login(lr, "carol")
+    state = lr.get(f"/api/v1/meetings/{mid}/live").json()
+    assert state["live"] and state["destinations"][0]["status"] == "failed"
+
+
+def test_external_only_broadcast_explains_missing_mediamtx(lr, public_dns):
+    lr.relay.media_up = False
+    room = room_live(lr)
+    assert patch(lr, room, live_own_hls=False).status_code == 200
+    dest(lr, room, name="Первая", key=KEY_A)
+    mid = _join(lr, "alice", room["id"])["meeting_id"]
+
+    response = start(lr, mid)
+
+    assert response.status_code == 503 and response.json()["detail"]["code"] == "relay_unavailable"
+    assert lr.fake.started == []
 
 
 def test_toggle_and_key_change_during_the_broadcast_go_through_the_relay_not_egress(lr, public_dns):

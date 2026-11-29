@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel
 
+from ..services.live_destinations import DestinationError, rtmp_endpoint
 from .manager import RelayManager
 
 SRC_PREFIX = os.environ.get("RELAY_SRC_PREFIX", "rtmp://mediamtx:1935/")
@@ -20,6 +21,7 @@ class Put(BaseModel):
     url: str
     audio: bool = False
     low: bool = False
+    allow_private: bool = False
 
 
 manager = RelayManager()
@@ -56,7 +58,13 @@ async def put(rid: str, body: Put) -> Response:
         raise HTTPException(422, "недопустимые параметры")
     if not body.url.startswith(("rtmp://", "rtmps://")) or len(body.url) > 700:
         raise HTTPException(422, "адрес площадки: rtmp:// или rtmps://")
-    manager.put(rid, body.src, body.url, body.audio, body.low)
+    try:
+        rtmp_endpoint(body.url)
+    except DestinationError as exc:
+        raise HTTPException(422, exc.message) from None
+    if (body.audio or body.low) and not body.url.startswith(SRC_PREFIX):
+        raise HTTPException(422, "недопустимый адрес внутреннего потока")
+    manager.put(rid, body.src, body.url, body.audio, body.low, allow_private=body.allow_private)
     return Response(status_code=204)
 
 

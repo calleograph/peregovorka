@@ -46,8 +46,8 @@ case "$CMD" in
     unset VIDEO_ENABLED LIVEKIT_REDIS_LINE; load_env "$ENV_FILE"; video_refresh
     video_prepare || die "Не удалось скачать образ Egress"
     info "Перезапуск LiveKit с подключением к Redis и запуск livekit-egress…"
-    dc up -d --no-build mediamtx || warn "Служба низкой задержки (mediamtx) не запустилась: зрители останутся на обычном HLS"
-    dc up -d --no-build live-relay || warn "Служба ретрансляции на площадки (live-relay) не запустилась: площадки будут подключены прямо к Egress"
+    dc up -d --no-build mediamtx || warn "MediaMTX не запустился: доступен обычный HLS, внешние площадки недоступны"
+    dc up -d --no-build live-relay || warn "Служба ретрансляции на площадки (live-relay) не запустилась: внешние площадки недоступны, собственный эфир и запись работают"
     dc up -d --no-build livekit livekit-egress || die "docker compose up не выполнен (scripts/logs.sh livekit-egress)"
     ok "Видеоподсистема включена на сервере. Теперь в приложении: Администрирование → Видеозапись → «Включить видеозапись» (и/или Трансляции), затем режим в настройках комнаты (вкладка «Встреча и запись»)." ;;
   disable)

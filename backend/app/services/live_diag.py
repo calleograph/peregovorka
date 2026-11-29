@@ -447,8 +447,8 @@ def rules(s: dict, cfg: dict) -> list[Finding]:
         out.append(Finding("egress_state", 2, "egress", "egress", f"Состояние Egress: {s['egress_status']}", s.get("egress_error") or NEED_MORE, "confirmed"))
 
     if s.get("rtmp") and not s.get("relay") and any(d.get("enabled") for d in s["rtmp"]):
-        out.append(Finding("relay_direct", 1, "egress", "output", "Внешние площадки подключены прямо к Egress",
-                           "Служба ретрансляции live-relay не работает: одна площадка, рвущая соединение, может остановить весь эфир. Запустите её: sudo scripts/ctl.sh start live-relay.", "confirmed"))
+        out.append(Finding("relay_direct", 1, "egress", "output", "Нет потока для внешних площадок",
+                           "Проверьте службы live-relay и MediaMTX. Запись и собственный просмотр эфира доступны.", "confirmed"))
     age, dur = hls.get("age_s"), hls.get("dur_s") or 1.5
     if s.get("status") == "live" and hls and not hls.get("ended"):
         logs = " Журнал службы: sudo scripts/logs.sh livekit-egress --tail 200."

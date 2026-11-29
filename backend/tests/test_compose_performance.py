@@ -2,6 +2,7 @@
 Разбор текстовый (без PyYAML: его нет в зависимостях backend); полную проверку схемы делает CI командой `docker compose config -q`."""
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -102,3 +103,15 @@ def test_egress_healthcheck_never_cleans_the_service_socket_and_notices_when_it_
             assert "EGH_" in part, f"уборка должна быть ограничена каталогами заданий: {part}"
     assert "NE_" not in " ".join(p for p in re.findall(r"find /live/tmp[^;]*", cmd) if "-delete" in p), "каталог узла NE_* трогать нельзя"
     assert "/live/tmp/NE_*/service_ipc.sock" in cmd and "|| exit 1" in cmd, "пропавший сокет должен делать службу unhealthy"
+
+
+def test_egress_runs_chrome_sandbox_without_sys_admin():
+    egress = service("livekit-egress")
+    assert "SYS_ADMIN" not in egress and "privileged:" not in egress
+    assert re.search(r"^        enable_chrome_sandbox: true$", egress, re.M)
+    profile_path = re.search(r"^      - seccomp=(\./[^\n]+)$", egress, re.M)
+    assert profile_path
+    profile = json.loads((ROOT / "deployment" / profile_path[1]).read_text(encoding="utf-8"))
+    assert profile["defaultAction"] == "SCMP_ACT_ERRNO"
+    allowed = {name for rule in profile["syscalls"] if rule["action"] == "SCMP_ACT_ALLOW" for name in rule["names"]}
+    assert {"clone", "unshare"} <= allowed

@@ -353,7 +353,7 @@ services:
     logging: *default-logging
 
   # Видеозапись встреч: LiveKit Egress (профиль `video`, по умолчанию не запускается). Внутри — браузер Chrome, который «смотрит» комнату и кодирует MP4 (H.264 + AAC),
-  # поэтому службе нужны процессор (≈ 2–4 ядра на запись) и право SYS_ADMIN для песочницы браузера. Портов наружу нет: служба получает задания через общий Redis
+  # поэтому службе нужен процессор (≈ 2–4 ядра на запись). Портов наружу нет: служба получает задания через общий Redis
   # (db 1, как у SIP) и пишет файлы в том записей (/out = ${DATA_ROOT}/recordings, тот же каталог, что у backend). Включение — scripts/video.sh enable / «Администрирование → Видеозапись».
   livekit-egress:
     profiles: ["video"]
@@ -388,8 +388,9 @@ services:
         PATH=/home/egress/bin:$$PATH exec /entrypoint.sh
     tmpfs:
       - /home/egress:uid=10001,gid=0,mode=0770,size=2g,exec
-    cap_add:
-      - SYS_ADMIN
+    security_opt:
+      # Профиль из LiveKit Egress v1.15.0 разрешает системные вызовы, необходимые песочнице Chrome.
+      - seccomp=./livekit/egress-chrome-seccomp.json
     environment:
       HOME: /home/egress
       EGRESS_CONFIG_BODY: |
@@ -401,6 +402,7 @@ services:
           password: ${REDIS_PASSWORD:?}
           db: 1
         health_port: 8082
+        enable_chrome_sandbox: true
         # Метрики для диагностики эфира (нагрузка, память, очереди записи). Порт слушает только внутри сети проекта и наружу не публикуется.
         prometheus_port: 9090
         log_level: info

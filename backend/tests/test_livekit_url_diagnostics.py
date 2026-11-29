@@ -6,11 +6,34 @@ import datetime
 import ipaddress
 import socket
 import ssl
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.config import Settings
 from app.services import diagnostics
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, ConnectionRefusedError, TimeoutError])
+async def test_rtc_tcp_probe_closes_connection_and_reports_failure(monkeypatch, failure):
+    writer = Mock()
+    connect = AsyncMock(return_value=(None, writer), side_effect=failure)
+    monkeypatch.setattr(diagnostics.asyncio, "open_connection", connect)
+    monkeypatch.setattr(diagnostics, "_diag_token", lambda *_: "test")
+    monkeypatch.setattr(diagnostics, "rtc_v1_check", AsyncMock(return_value={}))
+    monkeypatch.setattr(diagnostics, "ws_handshake", AsyncMock(return_value={}))
+    settings = Settings(livekit_node_ip="203.0.113.9", livekit_rtc_tcp_port=7881)
+
+    report = (await diagnostics.livekit_checks(settings))["rtc_tcp"]
+
+    connect.assert_awaited_once_with("203.0.113.9", 7881)
+    assert report["ok"] is (failure is None)
+    if failure:
+        writer.close.assert_not_called()
+        assert report["error"] == failure.__name__
+    else:
+        writer.close.assert_called_once()
 
 
 def _self_signed_context(tmp_path) -> ssl.SSLContext:

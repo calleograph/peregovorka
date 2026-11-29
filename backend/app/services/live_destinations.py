@@ -13,11 +13,10 @@ import ipaddress
 import json
 import logging
 import re
-import time
 import socket
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from livekit.protocol import egress as eg
 from sqlalchemy import func, select
@@ -29,8 +28,7 @@ log = logging.getLogger("app.live")
 
 RELAY_KEY = "live:relay:{}"            # эфир идёт через службу ретрансляции: значение — локальный адрес, откуда площадки читают поток
 RELAY_WARMUP_S = 45                    # первые секунды эфира поток ещё не опубликован в MediaMTX: повторы службы в это время не ошибка площадки
-FLAP_RETRIES = 5                       # новых повторов Egress за окно: одиночные обрывы сети (1–2) не считаются
-FLAP_WINDOW_S = 90
+RELAY_UNAVAILABLE = "Служба ретрансляции недоступна. Внешняя площадка не подключена."
 PLATFORMS = {"rutube": "RUTUBE", "vk": "VK Видео", "youtube": "YouTube", "twitch": "Twitch", "custom": "Другой RTMP/RTMPS-сервер"}
 KEY_RE = re.compile(r"^[A-Za-z0-9_\-.~:@%+=&?/!*]{1,512}$")
 PATH_RE = re.compile(r"^(/[A-Za-z0-9_\-.~%+=:@]{1,120}){0,6}$")
@@ -56,27 +54,40 @@ def scrub(text: str, *secrets: str) -> str:
 def normalize_server_url(raw: str) -> tuple[str, str, int]:
     """Адрес сервера без ключа → (адрес, хост, порт). Только rtmp/rtmps; без логина, параметров и пробелов; разумный порт и путь."""
     url = (raw or "").strip()
-    if not url or len(url) > 400 or re.search(r"[\s\x00-\x1f]", url):
+    if len(url) > 400:
         raise DestinationError("bad_url", "Адрес сервера: rtmp://… или rtmps://…, без пробелов.")
-    u = urlsplit(url)
+    u, host, port = rtmp_endpoint(url)
+    if u.query:
+        raise DestinationError("bad_url", "В адресе сервера не должно быть логина, параметров и «#»: ключ вводится отдельно.")
+    path = (u.path or "").rstrip("/")
+    if not PATH_RE.match(path):
+        raise DestinationError("bad_path", "Путь в адресе сервера содержит недопустимые знаки.")
+    netloc = f"[{host}]" if ":" in host else host
+    return f"{u.scheme}://{netloc}{':' + str(port) if u.port is not None else ''}{path}", host, port
+
+
+def rtmp_endpoint(url: str) -> tuple[SplitResult, str, int]:
+    """Проверяет адрес соединения отдельно от пути и параметров ключа потока."""
+    if not url or re.search(r"[\s\x00-\x1f]", url):
+        raise DestinationError("bad_url", "Адрес сервера: rtmp://… или rtmps://…, без пробелов.")
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        raise DestinationError("bad_url", "Некорректный адрес сервера.") from None
     if u.scheme.lower() not in ("rtmp", "rtmps"):
         raise DestinationError("bad_scheme", "Поддерживаются только адреса rtmp:// и rtmps://.")
-    if u.username or u.password or u.query or u.fragment:
+    if u.username is not None or u.password is not None or "#" in url:
         raise DestinationError("bad_url", "В адресе сервера не должно быть логина, параметров и «#»: ключ вводится отдельно.")
     host = (u.hostname or "").lower()
     if not host or not (HOST_RE.match(host) or _is_ip(host)):
         raise DestinationError("bad_host", "В адресе нет корректного имени сервера.")
     try:
-        port = u.port or (443 if u.scheme.lower() == "rtmps" else 1935)
+        port = u.port if u.port is not None else (443 if u.scheme == "rtmps" else 1935)
     except ValueError:
         raise DestinationError("bad_port", "Некорректный порт в адресе сервера.") from None
     if not (1 <= port <= 65535) or port in DENY_PORTS or (port < 1024 and port not in (80, 443)):
         raise DestinationError("bad_port", f"Порт {port} для вещания не разрешён (обычно 1935 для rtmp и 443 для rtmps).")
-    path = (u.path or "").rstrip("/")
-    if not PATH_RE.match(path):
-        raise DestinationError("bad_path", "Путь в адресе сервера содержит недопустимые знаки.")
-    netloc = f"[{host}]" if ":" in host else host
-    return f"{u.scheme.lower()}://{netloc}{':' + str(u.port) if u.port else ''}{path}", host, port
+    return u, host, port
 
 
 def _is_ip(host: str) -> bool:
@@ -88,8 +99,7 @@ def _is_ip(host: str) -> bool:
 
 
 async def check_host_allowed(host: str, *, allow_private: bool) -> list[str]:
-    """Имя разрешается в адреса; все они должны быть публичными (или внутренняя сеть разрешена администратором). Всегда запрещены loopback, link-local (в том числе 169.254.169.254),
-    multicast и «не указан». Возвращает проверенные адреса."""
+    """Возвращает проверенные адреса. Приватные сети и loopback доступны по разрешению администратора."""
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except OSError:
@@ -99,6 +109,8 @@ async def check_host_allowed(host: str, *, allow_private: bool) -> list[str]:
         raise DestinationError("dns", "Имя сервера не найдено: проверьте адрес.")
     for a in addrs:
         ip = ipaddress.ip_address(a.split("%")[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         if ip.is_loopback and allow_private:
             continue                              # свой приёмник на этом же сервере (проверки); в продакшене внутреннюю сеть открывает администратор
         if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
@@ -131,7 +143,7 @@ def clean_watch_url(raw: str | None) -> str | None:
 class Destinations:
     def __init__(self, settings_svc, redis, api, journal=None):
         self._svc, self._r, self.api, self.journal = settings_svc, redis, api, journal
-        self.relay = None                 # RelayClient (services/live_relay.py); None — служба не настроена, площадки идут напрямую из Egress
+        self.relay = None                 # Без RelayClient внешние площадки недоступны
 
     # ------------------------------------------------------------------ шифрование
     def _aad(self, did) -> bytes:
@@ -234,10 +246,10 @@ class Destinations:
         return {"ok": ok, "message": "Сервер отвечает по сети. Ключ потока проверит сама площадка при начале эфира." if ok else f"Сервер не отвечает: {why}."}
 
     # ------------------------------------------------------------------ запуск эфира и «на лету»
-    async def start_urls(self, db, room: Room) -> tuple[list[str], list[uuid.UUID]]:
-        """Адреса включённых площадок для запроса к Egress. Площадка с негодным адресом или ключом пропускается (её состояние — «ошибка»), эфир при этом начинается."""
+    async def prepare_start(self, db, room: Room, *, relay_ready: bool) -> int:
+        """Проверяет настройки площадок и возвращает только их число. Адреса остаются внутри службы ретрансляции."""
         cfg = await self._svc.get(db, "live")
-        urls, ids = [], []
+        count = 0
         for row in await self.rows(db, room):
             if not row.enabled:
                 continue
@@ -248,13 +260,12 @@ class Destinations:
                 key = self._decrypt(row)
                 if not key:
                     raise DestinationError("no_key", "Ключ потока не задан или не читается: задайте его заново.")
-                urls.append(full_url(row.server_url, key))
-                ids.append(row.id)
-                row.status, row.last_error = "connecting", None
+                count += 1
+                row.status, row.last_error = ("connecting", None) if relay_ready else ("failed", RELAY_UNAVAILABLE)
             except DestinationError as exc:
                 row.status, row.last_error = "failed", exc.message[:290]
         await db.commit()
-        return urls, ids
+        return count
 
     # ------------------------------------------------------------------ ретрансляция: площадки вне конвейера Egress
     async def relay_src(self, broadcast: Broadcast) -> str | None:
@@ -269,9 +280,15 @@ class Destinations:
             return
         rows = await self.rows(db, room)
         st = await self.relay.status()
-        if st is None:                                      # служба не ответила: состояния не трогаем, повторим через 10 с
+        if st is None:
+            pending = [row for row in rows if row.enabled and row.status == "connecting"]
+            for row in pending:
+                row.status, row.last_error = "failed", RELAY_UNAVAILABLE
+            if pending:
+                await db.commit()
             return
         want = {str(r.id): r for r in rows if r.enabled}
+        allow_private = bool((await self._svc.get(db, "live")).allow_private_destinations) if want else False
         from ..relay.manager import fingerprint, scrub as _s, secrets_of  # noqa: PLC0415
         changed = False
         for rid, row in want.items():
@@ -281,9 +298,9 @@ class Destinations:
             else:
                 url = full_url(row.server_url, key)
                 cur = st.get(rid)
-                if cur is None or cur.get("fp") != fingerprint(src, url):
-                    await self.relay.put(rid, src, url)
-                    new, err = "connecting", None
+                if cur is None or cur.get("fp") != fingerprint(src, url, allow_private=allow_private):
+                    ok = await self.relay.put(rid, src, url, allow_private=allow_private)
+                    new, err = ("connecting", None) if ok else ("failed", RELAY_UNAVAILABLE)
                 else:
                     state = cur.get("state")
                     err = _s(cur.get("error") or "", secrets_of(url)) or None
@@ -321,7 +338,7 @@ class Destinations:
             await self.relay.delete(str(row.id))
 
     async def set_live(self, db, broadcast: Broadcast, row: LiveDestination, enabled: bool) -> None:
-        """Включить или выключить площадку во время эфира: через службу ретрансляции, а без неё — адрес добавляется в выход Egress или убирается из него."""
+        """Подключить площадку через службу ретрансляции. Старые выходы Egress можно только снять."""
         row.enabled = enabled
         key = self._decrypt(row)
         if not key:
@@ -333,29 +350,24 @@ class Destinations:
                 cfg = await self._svc.get(db, "live")
                 _u, host, _p = normalize_server_url(row.server_url)
                 await check_host_allowed(host, allow_private=cfg.allow_private_destinations)
-                ok = await self.relay.put(str(row.id), relay_src, url)
-                row.status, row.last_error = ("connecting", None) if ok else ("failed", "Служба ретрансляции не отвечает: площадка не подключена.")
+                ok = await self.relay.put(str(row.id), relay_src, url, allow_private=cfg.allow_private_destinations)
+                row.status, row.last_error = ("connecting", None) if ok else ("failed", RELAY_UNAVAILABLE)
             else:
                 await self.relay.delete(str(row.id))
                 row.status = "finished"
             await db.commit()
             return
-        try:
-            if enabled:
-                cfg = await self._svc.get(db, "live")
-                _u, host, _p = normalize_server_url(row.server_url)
-                await check_host_allowed(host, allow_private=cfg.allow_private_destinations)
-                await self.api.update_stream(broadcast.egress_id, add=[url])
-                row.status, row.last_error = "connecting", None
-            else:
+        if enabled:
+            row.status, row.last_error = "failed", RELAY_UNAVAILABLE
+        elif row.status in ("connecting", "live"):
+            try:
                 await self.api.update_stream(broadcast.egress_id, remove=[url])
-                row.status = "finished"
-        except DestinationError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            row.status, row.last_error = "failed", scrub(str(exc), key, url) or "Egress не принял изменение"
-            await db.commit()
-            raise DestinationError("egress", f"Не удалось изменить площадку: {row.last_error}", 503) from None
+            except Exception as exc:  # noqa: BLE001
+                row.status, row.last_error = "failed", scrub(str(exc), key, url) or "Egress не принял изменение"
+                await db.commit()
+                raise DestinationError("egress", f"Не удалось снять площадку: {row.last_error}", 503) from None
+        if not enabled:
+            row.status, row.last_error = "finished", None
         await db.commit()
 
     def live_url(self, row: LiveDestination) -> str:
@@ -374,83 +386,45 @@ class Destinations:
     def _match(sr_url: str, row: LiveDestination, key: str) -> bool:
         """Egress скрывает ключ в адресах результатов: `rtmp://хост:порт/приложение/{начало...конец}`; порядок результатов произвольный (проверено на настоящем Egress:
         отсортированы по адресу). Площадку находим по адресу сервера и совпадению начала и конца ключа; неоднозначное совпадение не угадываем."""
+        if key and sr_url == full_url(row.server_url, key):
+            return True
         m = re.match(r"^(.*)/\{(.*?)\.\.\.(.*?)\}$", sr_url or "") or re.match(r"^(.*)/\{(\.\.\.)()\}$", sr_url or "")
         if not m:
             return False
         server, head, tail = m.group(1).rstrip("/").lower(), m.group(2).replace("...", ""), m.group(3)
         return server == row.server_url.rstrip("/").lower() and key.startswith(head) and key.endswith(tail)
 
-    async def _flapping(self, row: LiveDestination, retries: int) -> bool:
-        """Площадка рвёт соединение раз за разом? Egress считает повторы, но не отключает такую площадку сам, а через десятки секунд или минуты замирает весь его
-        конвейер: перестают идти сегменты HLS, остальные площадки и запись (воспроизведено на настоящем Egress v1.15 и на стенде владельца с RUTUBE). Поэтому
-        ≥ FLAP_RETRIES новых повторов за FLAP_WINDOW_S секунд — повод убрать площадку из эфира до зависания, а не после."""
-        key, now = f"live:flap:{row.id}", time.time()
-        try:
-            prev = await self._r.get(key)
-            await self._r.set(key, f"{retries}:{now:.0f}", ex=FLAP_WINDOW_S * 4)
-        except Exception:  # noqa: BLE001 — Redis недоступен: защита отключается, эфир идёт как раньше
-            return False
-        if not prev:
-            return False
-        was, _, at = (prev.decode() if isinstance(prev, bytes) else prev).partition(":")
-        return retries - int(was or 0) >= FLAP_RETRIES and now - float(at or 0) <= FLAP_WINDOW_S
-
     async def on_info(self, db, broadcast: Broadcast, info: eg.EgressInfo) -> None:
-        """Состояния потоков из ответа Egress → состояния площадок: ACTIVE — идёт, FAILED — ошибка с причиной без ключа, FINISHED — завершена. У выключенной площадки
-        прошлые результаты не учитываются (её состояние задал сам владелец)."""
+        """Снимает распознанные прямые выходы старого эфира, оставляя внутренние потоки и запись."""
         if await self.relay_src(broadcast) is not None:
-            return                                          # площадки не в Egress: их состояния берёт relay_sync
-        results = list(info.stream_results)
+            return
+        results = [sr for sr in info.stream_results if sr.status != eg.StreamInfo.Status.FINISHED]
         if not results:
             return
         room = await db.get(Room, broadcast.room_id)
         if room is None:
             return
-        rows = [r for r in await self.rows(db, room) if r.enabled]
+        rows = await self.rows(db, room)
         keys = {r.id: self._decrypt(r) for r in rows}
-        now = datetime.now(timezone.utc)
-        changed = False
+        remove = []
         for row in rows:
             key = keys[row.id]
+            if not key:
+                continue
             mine = [sr for sr in results if self._match(sr.url, row, key)]
             others = [r for r in rows if r.id != row.id and any(self._match(sr.url, r, keys[r.id]) for sr in mine)]
-            if not mine or others:
-                continue                                  # нет результатов или совпадение неоднозначно — состояние не трогаем
-            names = {eg.StreamInfo.Status.Name(sr.status): sr for sr in mine}
-            if row.enabled and "FAILED" not in names and "FINISHED" not in names and await self._flapping(row, max(int(getattr(sr, "retries", 0) or 0) for sr in mine)):
-                try:
-                    await self.set_live(db, broadcast, row, False)
-                except DestinationError:
-                    pass
-                row.enabled, row.status = False, "failed"
-                row.last_error = ("Площадка постоянно обрывает соединение: ключ закрыт, просрочен или не принят. Она отключена, чтобы не остановить эфир для остальных. "
-                                  "Проверьте ключ в студии площадки, замените его и включите площадку снова.")
-                changed = True
-                if self.journal is not None:
-                    try:
-                        self.journal.emit("storage", "live_destination_failed", level="warning", meeting_id=str(broadcast.meeting_id), message=f"{row.name}: отключена за частые обрывы"[:300],
-                                          data={"platform": row.platform})
-                    except Exception:  # noqa: BLE001
-                        pass
-                continue
-            if "ACTIVE" in names:
-                new, err = "live", None
-                if row.status != "live":
-                    row.last_ok_at = now
-            elif "FAILED" in names:
-                new, err = "failed", scrub(names["FAILED"].error or "площадка не приняла поток", key) or "площадка не приняла поток"
-            else:
-                new, err = "finished", row.last_error if row.status == "failed" else None
-            if (new, err) != (row.status, row.last_error):
-                row.status, row.last_error = new, err
-                changed = True
-                if new == "failed" and self.journal is not None:
-                    try:
-                        self.journal.emit("storage", "live_destination_failed", level="warning", meeting_id=str(broadcast.meeting_id), message=f"{row.name}: {err}"[:300], data={"platform": row.platform})
-                    except Exception:  # noqa: BLE001
-                        pass
-        if changed:
-            await db.commit()
+            if mine and not others:
+                remove.append((row, full_url(row.server_url, key)))
+        if not remove:
+            return
+        try:
+            await self.api.update_stream(broadcast.egress_id, remove=[url for _, url in remove])
+            error = RELAY_UNAVAILABLE
+        except Exception:  # noqa: BLE001 — повторим при следующей сверке
+            error = "Не удалось снять прежнее прямое подключение площадки. Отключение будет повторено."
+        for row, _ in remove:
+            row.status, row.last_error = "failed", error
+        await db.commit()
 
     async def finish_all(self, db, room_id: uuid.UUID) -> None:
         """Эфир закончился: «идущие» и «подключающиеся» площадки переходят в «завершена» (ошибки остаются как есть)."""

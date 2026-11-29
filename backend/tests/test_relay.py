@@ -1,15 +1,21 @@
 """Ретрансляция на площадки: каждая — отдельный процесс, сбой одной не касается остальных, ключи не попадают в ошибки. Вместо ffmpeg — поддельная программа."""
 import asyncio
 import os
+import socket
+import ssl
 import stat
 import sys
 import textwrap
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.relay import main as relay_main
-from app.relay.manager import RelayManager, fingerprint, scrub, secrets_of
+from app.relay import transport
+from app.relay.manager import Relay, RelayManager, fingerprint, scrub, secrets_of
+from app.services.live_destinations import DestinationError, check_host_allowed
 
 FAKE = textwrap.dedent('''\
     #!%s
@@ -33,7 +39,12 @@ SRC = "rtmp://mediamtx:1935/live/r-abc"
 
 
 @pytest.fixture
-def fake(tmp_path):
+def fake(tmp_path, monkeypatch):
+    @asynccontextmanager
+    async def local_target(url, *, allow_private):
+        yield transport.RelayTarget(url.replace("bad.example.org", "127.0.0.1:4141"), "rtmp://127.0.0.1:4141/live")
+
+    monkeypatch.setattr("app.relay.manager.external_target", local_target)
     p = tmp_path / "ffmpeg"
     p.write_text(FAKE)
     p.chmod(p.stat().st_mode | stat.S_IEXEC)
@@ -120,6 +131,63 @@ def test_helpers_hide_the_key_and_fingerprint_changes_with_it():
     text = scrub(f"Error writing to {url}: perm_0123456789abcdef refused, sinfo ZYXWVUTSRQ", secrets_of(url))
     assert "perm_" not in text and "ZYXWVUTSRQ" not in text and "***" in text
     assert fingerprint(SRC, url) != fingerprint(SRC, url + "x") and fingerprint(SRC, url) == fingerprint(SRC, url)
+    assert fingerprint(SRC, url, allow_private=True) != fingerprint(SRC, url)
+
+
+@pytest.mark.parametrize("secure", [False, True])
+def test_external_target_keeps_only_the_validated_addresses_and_original_tls_name(secure, monkeypatch):
+    resolver = AsyncMock(return_value=["192.0.2.9", "203.0.113.9"])
+    remote_writer = MagicMock(wait_closed=AsyncMock())
+    local_writer = MagicMock(wait_closed=AsyncMock())
+    dial = AsyncMock()
+    monkeypatch.setattr(transport, "check_host_allowed", resolver)
+    monkeypatch.setattr(asyncio, "open_connection", dial)
+    listener = MagicMock()
+    listener.sockets = [type("Socket", (), {"getsockname": lambda self: ("127.0.0.1", 4141)})()]
+    start_listener = AsyncMock(return_value=listener)
+    monkeypatch.setattr(asyncio, "start_server", start_listener)
+    scheme = "rtmps" if secure else "rtmp"
+
+    async def go():
+        dial.side_effect = [OSError, (asyncio.StreamReader(), remote_writer)]
+        async with transport.external_target(f"{scheme}://stream.example.org:1944/live/instance/key?option=value", allow_private=True) as target:
+            assert target.url == "rtmp://127.0.0.1:4141/live/instance/key?option=value"
+            assert target.tcurl == f"{scheme}://stream.example.org:1944/live/instance"
+            start_listener.await_args.args[0](asyncio.StreamReader(), local_writer)
+            assert await until(lambda: dial.await_count == 2)
+
+    asyncio.run(go())
+    resolver.assert_awaited_once_with("stream.example.org", allow_private=True)
+    local_writer.close.assert_called_once()
+    remote_writer.close.assert_called_once()
+    assert [c.args for c in dial.await_args_list] == [("192.0.2.9", 1944), ("203.0.113.9", 1944)]
+    for c in dial.await_args_list:
+        assert c.kwargs["flags"] == socket.AI_NUMERICHOST
+        assert c.kwargs["server_hostname"] == ("stream.example.org" if secure else None)
+        tls = c.kwargs["ssl"]
+        assert tls.check_hostname and tls.verify_mode == ssl.CERT_REQUIRED if secure else tls is None
+
+
+def test_prohibited_destination_fails_before_starting_a_listener_or_ffmpeg(monkeypatch):
+    denied = AsyncMock(side_effect=DestinationError("forbidden_address", "Площадка не разрешена."))
+    listener, process = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(transport, "check_host_allowed", denied)
+    monkeypatch.setattr(asyncio, "start_server", listener)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", process)
+    for _ in range(2):
+        with pytest.raises(DestinationError, match="Площадка не разрешена"):
+            asyncio.run(RelayManager()._once(Relay("a1111111", SRC, "rtmp://stream.example.org:1944/live/key")))
+    assert denied.await_count == 2
+    listener.assert_not_awaited()
+    process.assert_not_awaited()
+
+
+def test_address_policy_classifies_mapped_ipv6_as_ipv4(monkeypatch):
+    result = [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::ffff:169.254.169.254", 0, 0, 0))]
+    monkeypatch.setattr("asyncio.unix_events._UnixSelectorEventLoop.getaddrinfo", AsyncMock(return_value=result))
+    with pytest.raises(DestinationError) as exc:
+        asyncio.run(check_host_allowed("stream.example.org", allow_private=True))
+    assert exc.value.code == "forbidden_address"
 
 
 def test_http_interface_requires_the_token_and_rejects_foreign_sources(fake, monkeypatch):
@@ -133,6 +201,7 @@ def test_http_interface_requires_the_token_and_rejects_foreign_sources(fake, mon
         assert c.put("/relays/a1111111", json=body, headers={"X-Relay-Token": "x"}).status_code == 401
         assert c.put("/relays/a1111111", json={**body, "src": "rtmp://evil.example.org/x"}, headers=h).status_code == 422, "читать можно только локальный поток"
         assert c.put("/relays/a1111111", json={**body, "url": "http://example.org/x"}, headers=h).status_code == 422
+        assert c.put("/relays/a1111111", json={**body, "audio": True}, headers=h).status_code == 422
         assert c.put("/relays/../x", json=body, headers=h).status_code in (404, 422)
         assert c.put("/relays/a1111111", json=body, headers=h).status_code == 204
         import time

@@ -263,8 +263,11 @@ async def livekit_checks(settings: Settings) -> dict:
            "node_ip": settings.livekit_node_ip or None}
     if tcp["configured"] and settings.livekit_node_ip:
         try:
-            with socket.create_connection((settings.livekit_node_ip, settings.livekit_rtc_tcp_port), timeout=3):
-                tcp["ok"] = True
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(settings.livekit_node_ip, settings.livekit_rtc_tcp_port), timeout=3,
+            )
+            writer.close()
+            tcp["ok"] = True
         except OSError as exc:
             tcp.update(ok=False, error=type(exc).__name__)
         tcp["note"] = "проверено из контейнера backend; доступность с компьютеров пользователей проверяйте отдельно"

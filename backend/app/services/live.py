@@ -346,7 +346,7 @@ class LiveBroadcaster:
         return b.started_at + timedelta(hours=cfg.max_hours + int(extra))
 
     # ------------------------------------------------------------------ проверки перед стартом
-    async def _guards(self, db, meeting: Meeting, cfg, urls: list[str]) -> None:
+    async def _guards(self, db, meeting: Meeting, cfg, destinations: int, *, relay_ready: bool) -> None:
         room = meeting.room
         if meeting.ended_at is not None:
             raise LiveError("meeting_ended", "Встреча уже завершена.")
@@ -358,8 +358,11 @@ class LiveBroadcaster:
             raise LiveError("e2ee", "При сквозном шифровании трансляция недоступна: у сервера нет ключа, чтобы собрать картинку.")
         if room.encrypt_storage:
             raise LiveError("encrypt_storage", "В комнате включено шифрование хранилища: запись и трансляция с ним пока не поддерживаются.")
-        if not room.live_own_hls and not urls:
-            raise LiveError("no_outputs", "Нечего вещать: включите собственный просмотр или добавьте хотя бы одну внешнюю площадку.")
+        if not room.live_own_hls:
+            if not destinations:
+                raise LiveError("no_outputs", "Нечего вещать: включите собственный просмотр или добавьте хотя бы одну внешнюю площадку.")
+            if not relay_ready:
+                raise LiveError("relay_unavailable", "Внешние площадки недоступны. Включите собственный просмотр или проверьте службу ретрансляции.", 503)
         busy = (await db.execute(select(func.count()).select_from(Broadcast).where(Broadcast.status.in_(LIVE_ACTIVE)))).scalar_one()
         if busy >= cfg.max_concurrent:
             raise LiveError("live_busy", f"Сейчас идёт максимально допустимое число эфиров ({cfg.max_concurrent}). Повторите позже "
@@ -419,11 +422,9 @@ class LiveBroadcaster:
             if cur is not None and cur.status in ("starting", "live"):
                 return cur                                   # повторное нажатие — не второй эфир
             cfg = await self.cfg(db)
-            urls, _ids = await self.destinations.start_urls(db, room) if self.destinations is not None else ([], [])
-            await self._guards(db, meeting, cfg, urls)
-            relay_src = self.relay_src(meeting) if await self._relay_ready() else None      # площадки вне Egress: сбой одной не останавливает ни эфир, ни запись
-            if relay_src:
-                urls = []
+            relay_src = self.relay_src(meeting) if await self._relay_ready() else None
+            destinations = await self.destinations.prepare_start(db, room, relay_ready=bool(relay_src)) if self.destinations is not None else 0
+            await self._guards(db, meeting, cfg, destinations, relay_ready=bool(relay_src))
             t0 = time.monotonic()
             present = await list_present_identities(self._s, meeting.livekit_room)
             if present is None:
@@ -447,7 +448,7 @@ class LiveBroadcaster:
             rel = f"{meeting_relpath(room.name, meeting.started_at.astimezone(tz), meeting.id)}/video-{n}.mp4"
             vcfg = await self._svc.get(db, "video")
             # раскладка — та же общая сцена, что у видеозаписи (показ экрана, доска, выступающие): страница-рекордер приложения, если она не выключена
-            req = await self._request(meeting, room, quality, rel, hls_dir, urls, cfg, vcfg, relay_src=relay_src)
+            req = await self._request(meeting, room, quality, rel, hls_dir, cfg, vcfg, relay_src=relay_src)
             try:
                 info = await self.api.start(req)
             except Exception as exc:  # noqa: BLE001
@@ -473,7 +474,7 @@ class LiveBroadcaster:
             self.link_access(room.live_stream_access, hls_dir)
             await self.stage(b, "accepted", "Служба трансляций приняла задание", time.monotonic() - t0)
             await self._announce(meeting, True, by)
-            self._emit("live_started", meeting, by=by, egress=info.egress_id, quality=quality, urls=len(urls), hls=bool(hls_dir), record=True)
+            self._emit("live_started", meeting, by=by, egress=info.egress_id, quality=quality, urls=destinations if relay_src else 0, hls=bool(hls_dir), record=True)
             await self._air(db, meeting, True)
             if await self._r.get(f"live:stop_req:{meeting.id}"):          # «Остановить» нажали, пока шёл запуск: выполняем сейчас
                 await self._r.delete(f"live:stop_req:{meeting.id}")
@@ -482,10 +483,10 @@ class LiveBroadcaster:
         finally:
             await self._r.delete(f"live:start:{meeting.id}")
 
-    async def _request(self, meeting: Meeting, room: Room, quality: str, rel: str, hls_dir: str | None, urls: list[str], cfg, vcfg, *, relay_src: str | None = None) -> eg.StartEgressRequest:
+    async def _request(self, meeting: Meeting, room: Room, quality: str, rel: str, hls_dir: str | None, cfg, vcfg, *, relay_src: str | None = None) -> eg.StartEgressRequest:
         # раскладка — та же общая сцена, что у видеозаписи (показ экрана, доска, выступающие): страница-рекордер приложения, если она не выключена
         tpl = vcfg.template_url or (f"{self._s.recorder_base_url.rstrip('/')}/rec/template?rt={rec_scene.make_token(self._s, meeting.id)}" if vcfg.scene_template and self._s.recorder_base_url else "")
-        out = [*urls, self.ll_url(room.live_view_access)] if hls_dir and cfg.ll_hls else list(urls)
+        out = [self.ll_url(room.live_view_access)] if hls_dir and cfg.ll_hls and (relay_src or await self._media_ready()) else []
         if relay_src:
             out.append(relay_src)                       # единственный выход Egress наружу: локальный поток MediaMTX, откуда площадки читает служба ретрансляции
         return build_live_request(meeting.livekit_room, quality, mp4_path=f"{self.video.out_dir()}/{rel}", hls_prefix=f"{self.egress_dir()}/b/{hls_dir}" if hls_dir else None, urls=out, template_url=tpl)
@@ -495,10 +496,11 @@ class LiveBroadcaster:
         return f"{self._s.lowlatency_rtmp_url.rstrip('/')}/r-{meeting.id.hex}"
 
     async def _relay_ready(self) -> bool:
-        """Служба ретрансляции отвечает и локальный приёмник потока (MediaMTX) принимает соединения. Иначе площадки подключаются прямо к Egress, как раньше."""
+        """Локальный приёмник MediaMTX готов. После запуска relay сможет забрать поток и восстановить площадки."""
         relay = getattr(self.destinations, "relay", None)
-        if relay is None or not await relay.available():
-            return False
+        return relay is not None and await self._media_ready()
+
+    async def _media_ready(self) -> bool:
         m = re.match(r"^rtmps?://([^/:]+)(?::(\d+))?", self._s.lowlatency_rtmp_url)
         if not m:
             return False
@@ -591,7 +593,7 @@ class LiveBroadcaster:
         meeting = await self._livekit_room(b)
         if meeting:
             await remove_viewers(self._s, meeting)
-        if not b.egress_id or not b.hls_dir or not old or not new or not (await self.cfg_ll()):
+        if not b.egress_id or not b.hls_dir or not old or not new or not await self.cfg_ll() or not await self._media_ready():
             return
         try:
             await self.api.update_stream(b.egress_id, add=[self.ll_url(new)], remove=[self.ll_url(old)])
@@ -637,12 +639,11 @@ class LiveBroadcaster:
             return False
         await self.stage(b, "retry", f"Браузер службы не запустился, попытка {n + 1} из {START_RETRIES + 1}. Причина: {explain_error(info.error)}", level="warn")
         await asyncio.sleep(RETRY_PAUSE_S)
-        urls, _ids = await self.destinations.start_urls(db, room) if self.destinations is not None else ([], [])
         relay_src = await self.destinations.relay_src(b) if self.destinations is not None else None
-        if relay_src:
-            urls = []                                       # эфир идёт через службу ретрансляции: в Egress только локальный поток
+        if self.destinations is not None:
+            await self.destinations.prepare_start(db, room, relay_ready=bool(relay_src))
         try:
-            new = await self.api.start(await self._request(meeting, room, b.quality, rec.path, b.hls_dir, urls, await self.cfg(db), await self._svc.get(db, "video"), relay_src=relay_src))
+            new = await self.api.start(await self._request(meeting, room, b.quality, rec.path, b.hls_dir, await self.cfg(db), await self._svc.get(db, "video"), relay_src=relay_src))
         except Exception as exc:  # noqa: BLE001
             log.warning("Повторный запуск эфира не удался", extra={"broadcast": str(b.id), "error": str(exc)[:200]})
             return False

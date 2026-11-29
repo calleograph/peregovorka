@@ -239,6 +239,15 @@ def test_ews_cancelled_item(client):
     assert _run(client, ews_transport(ews_response(item=ews_item(s, s + timedelta(hours=1), cancelled="true"))), mode="ews")["cancelled"] == 1
 
 
+def test_ews_rejects_doctype_without_cancelling_room(client):
+    j, *_ = _create(client)
+    xml = ews_response("ErrorItemNotFound", "Error").replace("<s:Envelope", "<!DOCTYPE s:Envelope><s:Envelope")
+    result = _run(client, ews_transport(xml), mode="ews")
+    assert result["error"] == 1 and result["cancelled"] == 0
+    room = _room(client, j["id"])
+    assert room.cancelled_at is None and "вернул не SOAP-ответ" in room.outlook_sync_error
+
+
 # ------------------------------------------------------------------------------------------------ администрирование
 def test_admin_endpoints_need_admin_and_never_return_secrets(client):
     j, h, b = _create(client)
