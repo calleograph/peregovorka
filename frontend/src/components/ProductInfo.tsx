@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Modal } from "./Dialogs";
 import HelpDialog from "./HelpDialog";
 import { useSite } from "../site";
@@ -14,6 +14,17 @@ export const CHANGELOG_URL = `${PROJECT_URL}/blob/main/CHANGELOG.md`;
 export interface BuildInfo { version: string; commit: string; built_at?: string }
 const short = (c?: string | null) => (c && c !== "unknown" ? c.slice(0, 7) : "");
 
+function AuthorCredit() {
+  const { pathname } = useLocation();
+  if (pathname !== "/") return null;
+  return (
+    <div className="product-credit">
+      © {new Date().getFullYear()} Peregovorka · Дизайн и разработка{" "}
+      <a href="https://calleograph.ru/" target="_blank" rel="noopener noreferrer">@calleograph</a>
+    </div>
+  );
+}
+
 /** Подвал входа: название системы (организации), ссылки на опубликованные документы, помощь; сведения о проекте Peregovorka и лицензии остаются всегда. */
 export function LoginFooter({ info }: { info: BuildInfo | null }) {
   const site = useSite();
@@ -25,6 +36,7 @@ export function LoginFooter({ info }: { info: BuildInfo | null }) {
       {(site.support || site.documents.length > 0) && <span><span aria-hidden> · </span><button type="button" className="linklike" onClick={() => setHelp(true)}>Помощь и поддержка</button></span>}
       <span aria-hidden> · </span><a href={PROJECT_URL} target="_blank" rel="noopener noreferrer">Peregovorka (open source)</a>
       {site.footer_text && <div className="login-foot-extra">{site.footer_text}</div>}
+      <AuthorCredit />
       {help && <HelpDialog onClose={() => setHelp(false)} />}
     </footer>
   );
@@ -69,6 +81,7 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
             {site.org.url && <><span className="sep" aria-hidden>·</span><a href={site.org.url} target="_blank" rel="noopener noreferrer">{site.org.url.replace(/^https?:\/\//, "")}</a></>}
           </span>
           <span><a href={PROJECT_URL} target="_blank" rel="noopener noreferrer">Peregovorka (open source)</a>{!desktop && <><span className="sep" aria-hidden>·</span><a href={DESKTOP_SETUP_URL} rel="noopener noreferrer" title={`Скачать установщик Peregovorka для Windows ${DESKTOP_VERSION}`}>Приложение для Windows {DESKTOP_VERSION}</a><span className="sep" aria-hidden>·</span><a href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title="Установка в Ubuntu и Debian из репозитория APT">для Linux</a></>}<span className="sep" aria-hidden>·</span><a href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={`Страница выпуска Peregovorka для Android ${ANDROID_VERSION}: файл APK и контрольные суммы`}>Приложение для Android {ANDROID_VERSION}</a><span className="sep" aria-hidden>·</span><a href={CHANGELOG_URL} target="_blank" rel="noopener noreferrer">Что нового</a></span>
+          <AuthorCredit />
         </div>
       </footer>
       {open && <AboutDialog info={info} onClose={() => setOpen(false)} />}
