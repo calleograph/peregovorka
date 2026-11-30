@@ -1,3 +1,4 @@
+import { isEmail } from "./emails";
 // Календарь Outlook в Peregovorka: чистая логика (периоды, группировка по дням, раскладка пересекающихся событий, подписи, тело запроса на создание).
 // Время событий приходит в UTC и показывается в поясе браузера; неделя начинается с понедельника.
 
@@ -215,7 +216,7 @@ export function describe(ev: CalEvent): string {
 export interface CreateForm {
   title: string; date: string; time: string; minutes: number;
   repeat: "none" | "daily" | "weekly" | "monthly"; days: number[]; endMode: "never" | "count" | "date"; count: number; until: string;
-  location: string; description: string;
+  location: string; description: string; roomId: string;
   conference: boolean; guest: boolean; attendees: { id: string | null; ref: string | null; login: string | null; name: string; email?: string; optional?: boolean }[];
 }
 
@@ -244,7 +245,7 @@ export function nextSlot(now: Date): Date {
 
 export function defaultForm(at: Date = nextSlot(new Date()), guestsAllowed = false, minutes = 30): CreateForm {
   return { title: "", date: dateInput(at), time: timeInput(at), minutes, repeat: "none", days: [(at.getDay() + 6) % 7], endMode: "never", count: 10, until: "",
-           location: "", description: "", conference: true, guest: false && guestsAllowed, attendees: [] };
+           location: "", description: "", roomId: "", conference: true, guest: false && guestsAllowed, attendees: [] };
 }
 
 /** Проверка формы до отправки: текст первой ошибки или null. */
@@ -264,7 +265,8 @@ export function buildCreateBody(f: CreateForm, key: string, tz: string): Record<
   const s = new Date(`${f.date}T${f.time}`);
   const e = new Date(s.getTime() + f.minutes * 60_000);
   const body: Record<string, unknown> = {
-    key, subject: f.title.trim(), start: s.toISOString(), end: e.toISOString(), tz, conference: f.conference, guest_link: f.conference && f.guest,
+    key, subject: f.title.trim(), start: s.toISOString(), end: e.toISOString(), tz, conference: f.conference, guest_link: f.conference && !f.roomId && f.guest,
+    ...(f.conference && f.roomId ? { room_id: f.roomId } : {}),
     ...(f.location.trim() ? { location: f.location.trim() } : {}), ...(f.description.trim() ? { description: f.description.trim() } : {}),
     attendees: attendeeBody(f.attendees),
   };
@@ -276,6 +278,15 @@ export function buildCreateBody(f: CreateForm, key: string, tz: string): Record<
 
 export type AttendeeRow = CreateForm["attendees"][number];
 export const personKey = (a: AttendeeRow): string => a.id ?? (a.ref ? `ref:${a.ref}` : `mail:${a.email}`);
+/** Адрес можно подтвердить Enter или отправить сразу, оставив его в поле поиска. */
+export function includeTypedEmail(list: AttendeeRow[], query: string): AttendeeRow[] | null {
+  const email = query.trim().toLowerCase();
+  if (!email) return list;
+  if (!isEmail(email)) return null;
+  if (list.some((p) => p.email?.toLowerCase() === email)) return list;
+  return [...list, { id: null, ref: null, login: null, name: email, email }];
+}
+
 /** Участники для сервера: сотрудник — по идентификатору (адрес берёт сервер из профиля), внешний — по адресу. */
 export const attendeeBody = (list: AttendeeRow[]) => list.map((a) => (a.id || a.ref ? { id: a.id, ref: a.ref, login: a.login, optional: !!a.optional } : { email: a.email, name: a.name, optional: !!a.optional }));
 

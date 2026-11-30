@@ -138,6 +138,10 @@ async def people(request: Request, q: str = Query("", max_length=100), su: Sessi
     группы каталога — для группового чата. Для локальной авторизации без каталога — только внутренний справочник."""
     await _cfg(request, db)
     await _limit(request, "people", su, SEARCH_RATE)
+    return await _people(request, db, su, q)
+
+
+async def _people(request: Request, db: AsyncSession, su: SessionUser, q: str) -> dict:
     q = q.strip()
     if len(q) < 2:
         return {"users": [], "groups": [], "directory": None}
@@ -213,7 +217,10 @@ async def group_members(request: Request, body: dict = Body(...), su: SessionUse
     """Участники группы каталога (AD) — для выбора в групповой чат. Отключённые учётные записи каталог не возвращает."""
     await _cfg(request, db)
     await _limit(request, "people", su, SEARCH_RATE)
-    dn = str(body.get("ref") or "")[:500]
+    return await _group_members(request, str(body.get("ref") or "")[:500])
+
+
+async def _group_members(request: Request, dn: str) -> dict:
     if not dn:
         raise HTTPException(status_code=422, detail="Не указана группа")
     try:

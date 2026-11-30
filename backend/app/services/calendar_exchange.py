@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -19,12 +20,16 @@ from zoneinfo import ZoneInfo
 import httpx
 from xml.sax.saxutils import escape
 
-from .outlook_sync import NS, CalendarError, EwsClient, GraphClient, _DENIED, _envelope, _utc
+from .outlook_sync import NS, CalendarCreateUncertain, CalendarError, EwsClient, GraphClient, _DENIED, _envelope, _utc
 from .windows_zones import WINDOWS_TO_IANA
 
 log = logging.getLogger("app.calendar")
 MAX_EVENTS = 500
 MAX_PAGES = 5
+_REQUEST_SET = "4bf81821-25eb-4130-ac92-e345aa6c761e"
+_REQUEST_NAME = "PeregovorkaCreateRequest"
+_GRAPH_REQUEST_PROPERTY = f"String {{{_REQUEST_SET}}} Name {_REQUEST_NAME}"
+_EWS_REQUEST_FIELD = f'<t:ExtendedFieldURI PropertySetId="{_REQUEST_SET}" PropertyName="{_REQUEST_NAME}" PropertyType="String"/>'
 _IANA_TO_WINDOWS: dict[str, str] = {}
 for _win, _iana in WINDOWS_TO_IANA.items():
     _IANA_TO_WINDOWS.setdefault(_iana, _win)
@@ -157,14 +162,18 @@ def _local(dt: datetime, tz: str) -> str:
 class GraphCalendar(GraphClient):
     """Календарь через Graph: чтение `calendarView` (Calendars.ReadBasic.All достаточно) и ведение событий (нужно право приложения Calendars.ReadWrite)."""
 
-    async def _req(self, method: str, mailbox: str, path: str, *, params: dict | None = None, json: Any = None, extra: dict | None = None, absolute: str | None = None) -> httpx.Response:
+    async def _req(self, method: str, mailbox: str, path: str, *, params: dict | None = None, json: Any = None, extra: dict | None = None,
+                   absolute: str | None = None, creating: bool = False) -> httpx.Response:
+        request_started = False
         try:
             async with self._http() as c:
                 h = {"Authorization": f"Bearer {await self._token(c)}", "Prefer": 'outlook.timezone="UTC"', **(extra or {})}
                 url = absolute or f"{self._api}/users/{quote(mailbox)}{path}"
+                request_started = True
                 return await c.request(method, url, params=params, json=json, headers=h)
         except httpx.HTTPError as exc:
-            raise CalendarError(f"Нет связи с Microsoft Graph ({type(exc).__name__}).") from None
+            error = CalendarCreateUncertain if creating and request_started and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)) else CalendarError
+            raise error(f"Нет связи с Microsoft Graph ({type(exc).__name__}).") from None
 
     @staticmethod
     def _fail(r: httpx.Response, write: bool = False) -> CalendarError:
@@ -253,15 +262,50 @@ class GraphCalendar(GraphClient):
         if s.recurrence:
             body["recurrence"] = recurrence_to_graph(s.recurrence, s.tz)
         if s.key:
-            body["transactionId"] = s.key[:40]
+            digest = hashlib.sha256(s.key.encode()).hexdigest()
+            body["transactionId"] = s.key if len(s.key) <= 40 else digest[:40]
+            body["singleValueExtendedProperties"] = [{"id": _GRAPH_REQUEST_PROPERTY, "value": digest}]
         return body
 
     async def create_event(self, mailbox: str, s: EventSpec) -> Created:
-        r = await self._req("POST", mailbox, "/events", json=self._payload(s))
-        if r.status_code not in (200, 201):
+        r = await self._req("POST", mailbox, "/events", json=self._payload(s), creating=True)
+        if r.status_code >= 500 or r.status_code == 409:
+            raise CalendarCreateUncertain(f"Graph ответил на создание события HTTP {r.status_code}.")
+        if not 200 <= r.status_code < 300:
             raise self._fail(r, write=True)
-        j = r.json()
-        return Created(str(j["id"]), j.get("@odata.etag"), j.get("webLink"))
+        try:
+            j = r.json()
+            if isinstance(j, dict) and j.get("id"):
+                return Created(str(j["id"]), j.get("@odata.etag"), j.get("webLink"))
+        except ValueError:
+            pass
+        raise CalendarCreateUncertain("Graph не вернул идентификатор созданного события.")
+
+    async def find_created(self, mailbox: str, key: str) -> Created | None:
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        query = f"singleValueExtendedProperties/Any(ep: ep/id eq '{_GRAPH_REQUEST_PROPERTY}' and ep/value eq '{digest}')"
+        r = await self._req("GET", mailbox, "/events", params={"$filter": query, "$select": "id,webLink", "$top": "2"})
+        if r.status_code != 200:
+            raise self._fail(r)
+        try:
+            rows = r.json()["value"]
+            if rows == []:
+                return None
+            if len(rows) == 1 and rows[0].get("id"):
+                item = rows[0]
+                return Created(str(item["id"]), item.get("@odata.etag"), item.get("webLink"))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            pass
+        raise CalendarCreateUncertain("Graph не смог однозначно найти событие по ключу запроса.")
+
+    async def send_organizer_confirmation(self, mailbox: str, subject: str, text: str) -> None:
+        r = await self._req("POST", mailbox, "/sendMail", json={
+            "message": {"subject": subject, "body": {"contentType": "Text", "content": text},
+                        "toRecipients": [{"emailAddress": {"address": mailbox}}]},
+            "saveToSentItems": False,
+        })
+        if r.status_code != 202:
+            raise CalendarError("Graph не принял письмо организатору. Проверьте право Mail.Send или настройте исходящую почту.")
 
     async def update_event(self, mailbox: str, event_id: str, change: str | None, *, subject: str | None, start: datetime | None, end: datetime | None, tz: str = "UTC",
                            location: str | None = None, attendees: list[tuple[str, str | None, bool]] | None = None) -> Created:
@@ -316,10 +360,10 @@ class EwsCalendar(EwsClient):
                 return msg.get("ResponseClass", "Error"), (msg.findtext("m:ResponseCode", "", NS) or "")
         return "Error", "NoResponse"
 
-    async def _write(self, mailbox: str, kind: str, body: str) -> tuple[ET.Element, str, str]:
+    async def _write(self, mailbox: str, kind: str, body: str, *, retry_ambiguous: bool = True) -> tuple[ET.Element, str, str]:
         if self._access == "delegate":
             raise CalendarError("Создавать и менять встречи сотрудников можно только в режиме «Имперсонация» (роль ApplicationImpersonation): право «Рецензент» даёт лишь чтение.")
-        root = await self._post(_envelope(body, mailbox))
+        root = await self._post(_envelope(body, mailbox), retry_ambiguous=retry_ambiguous)
         cls, code = _ews_code(root, kind)
         return root, cls, code
 
@@ -444,7 +488,8 @@ class EwsCalendar(EwsClient):
         opt = "".join(f'<t:Attendee><t:Mailbox>{f"<t:Name>{escape(n)}</t:Name>" if n else ""}<t:EmailAddress>{escape(a)}</t:EmailAddress></t:Mailbox></t:Attendee>' for a, n, o in s.attendees if o)
         return ("<t:CalendarItem>"
                 f"<t:Subject>{escape(s.subject)}</t:Subject><t:Body BodyType=\"HTML\">{escape(s.body_html)}</t:Body>"
-                f"<t:Start>{start}</t:Start><t:End>{end}</t:End><t:Location>{escape(s.location)}</t:Location>"
+                + (f"<t:ExtendedProperty>{_EWS_REQUEST_FIELD}<t:Value>{escape(s.key)}</t:Value></t:ExtendedProperty>" if s.key else "")
+                + f"<t:Start>{start}</t:Start><t:End>{end}</t:End><t:Location>{escape(s.location)}</t:Location>"
                 + (f"<t:RequiredAttendees>{req}</t:RequiredAttendees>" if req else "") + (f"<t:OptionalAttendees>{opt}</t:OptionalAttendees>" if opt else "")
                 + (recurrence_to_ews(s.recurrence) if s.recurrence else "")
                 + (f'<t:StartTimeZone Id="{escape(tzid)}"/><t:EndTimeZone Id="{escape(tzid)}"/>' if local_times else "")
@@ -453,15 +498,50 @@ class EwsCalendar(EwsClient):
     async def create_event(self, mailbox: str, s: EventSpec) -> Created:
         send = "SendToAllAndSaveCopy" if s.attendees else "SendToNone"
         body = f'<m:CreateItem SendMeetingInvitations="{send}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar"/></m:SavedItemFolderId><m:Items>{self._item_xml(s)}</m:Items></m:CreateItem>'
-        root, cls, code = await self._write(mailbox, "CreateItem", body)
+        root, cls, code = await self._write(mailbox, "CreateItem", body, retry_ambiguous=False)
         if cls == "Success":
             iid = root.find(".//t:CalendarItem/t:ItemId", NS)
-            if iid is None:
-                raise CalendarError("EWS не вернул идентификатор созданного события.")
-            return Created(iid.get("Id", ""), iid.get("ChangeKey"))
+            if iid is not None and iid.get("Id"):
+                return Created(iid.attrib["Id"], iid.get("ChangeKey"))
+            if s.key:
+                try:
+                    found = await self.find_created(mailbox, s.key)
+                    if found:
+                        return found
+                except CalendarError:
+                    pass
+            raise CalendarCreateUncertain("EWS не вернул идентификатор созданного события.")
         if code in _DENIED:
             raise self._denied("impersonation")
+        if code in ("", "NoResponse", "ErrorInternalServerError", "ErrorInternalServerTransientError", "ErrorTimeoutExpired"):
+            raise CalendarCreateUncertain("EWS не подтвердил результат создания встречи.")
         raise CalendarError(f"EWS не создал событие: {code or 'неизвестная ошибка'}.")
+
+    async def find_created(self, mailbox: str, key: str) -> Created | None:
+        constant = escape(key, {'"': "&quot;"})
+        body = ('<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape>'
+                '<m:IndexedPageItemView MaxEntriesReturned="2" Offset="0" BasePoint="Beginning"/>'
+                f'<m:Restriction><t:IsEqualTo>{_EWS_REQUEST_FIELD}<t:FieldURIOrConstant><t:Constant Value="{constant}"/>'
+                '</t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds>'
+                '<t:DistinguishedFolderId Id="calendar"/></m:ParentFolderIds></m:FindItem>')
+        root, cls, code = await self._write(mailbox, "FindItem", body)
+        if cls != "Success":
+            raise CalendarError(f"EWS не смог проверить создание события: {code}.")
+        items = root.findall(".//t:CalendarItem/t:ItemId", NS)
+        if not items:
+            return None
+        if len(items) == 1 and items[0].get("Id"):
+            return Created(items[0].attrib["Id"], items[0].get("ChangeKey"))
+        raise CalendarCreateUncertain("EWS не смог однозначно найти событие по ключу запроса.")
+
+    async def send_organizer_confirmation(self, mailbox: str, subject: str, text: str) -> None:
+        body = ('<m:CreateItem MessageDisposition="SendOnly"><m:Items><t:Message>'
+                f'<t:Subject>{escape(subject)}</t:Subject><t:Body BodyType="Text">{escape(text)}</t:Body>'
+                f'<t:ToRecipients><t:Mailbox><t:EmailAddress>{escape(mailbox)}</t:EmailAddress></t:Mailbox></t:ToRecipients>'
+                '</t:Message></m:Items></m:CreateItem>')
+        _, cls, code = await self._write(mailbox, "CreateItem", body, retry_ambiguous=False)
+        if cls != "Success":
+            raise CalendarError(f"EWS не принял письмо организатору: {code}.")
 
     async def update_event(self, mailbox: str, event_id: str, change: str | None, *, subject: str | None, start: datetime | None, end: datetime | None, tz: str = "UTC",
                            location: str | None = None, attendees: list[tuple[str, str | None, bool]] | None = None) -> Created:

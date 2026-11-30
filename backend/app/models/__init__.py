@@ -44,6 +44,7 @@ from .entities import (
     MailTemplate,
     MailProfile,
     Room,
+    CalendarCreateRequest,
     CalendarLink,
     RestoreJob,
     WebhookDelivery,
@@ -72,7 +73,7 @@ __all__ = [
     "Base", "utcnow", "LiveDiagEvent", "LiveDiagSample", "LegalConsent", "LegalDocument", "LegalRevision", "CaCertificate", "ConversationMap", "RoomMemory", "RoomThread", "RoomThreadEvent", "LdapProfile", "MailMessage", "MailTemplate", "MailProfile", "StorageSyncRun", "ConfigBackupRun", "UserBackupCode", "StorageKey", "StorageMigration", "StorageMigrationItem", "StorageTransfer", "StorageTransferItem", "ApiProfile", "ApiIdempotency", "ApiJob", "WebhookDelivery", "WebhookEndpoint", "ApiClient", "ApiKey", "ApiRequestLog", "ChatAttachment", "StorageProfile", "AppSetting", "AuditLog", "EventLog", "GuestParticipant", "Meeting", "MeetingChatMessage", "MeetingGrant", "MeetingParticipant", "MeetingWhiteboard", "Protocol", "ProtocolTemplate", "Recording", "Broadcast", "LiveDestination", "CdnNode", "LiveQuestion", "LiveViewer",
     "Room", "RoomAcl", "RoomInvitee", "RoomModerator", "SipProfile", "SipCall", "TranscriptSegment", "User",
     "Chat", "ChatFile", "ChatFolder", "ChatMember", "ChatMessage", "ChatReaction", "MeetingChatReaction",
-    "SigningAgent", "SigningCert", "SigningJob", "CalendarLink", "RestoreJob",
+    "SigningAgent", "SigningCert", "SigningJob", "CalendarCreateRequest", "CalendarLink", "RestoreJob",
 ]
 
 from . import crypto_events  # noqa: E402,F401  (регистрирует события шифрования чата и стенограмм)

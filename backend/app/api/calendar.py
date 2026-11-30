@@ -1,11 +1,13 @@
 """Календарь Outlook в Peregovorka: состояние и согласие, события за период, создание, перенос и отмена встречи. Все решения — в `services/calendar_svc.py`."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_user
@@ -14,6 +16,8 @@ from ..services import calendar_svc as cs
 from ..services import outlook as ol
 from ..services import storage_encryption as se
 from ..services.audit import write_audit
+from ..services.mail import build_message, send
+from .chats import _group_members, _people, _resolve_user
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
 
@@ -138,11 +142,32 @@ async def cancel_event(request: Request, body: dict = Body(...), su: SessionUser
     return res
 
 
+async def _can_search_people(request: Request, db: AsyncSession, su: SessionUser) -> None:
+    cfg = await _cfg(request, db)
+    try:
+        await cs._link_for(db, su, cfg)
+        if not cfg.calendar_write:
+            raise cs.CalendarDenied("write_disabled", "Календарь доступен только для просмотра.")
+        await cs._limit(request.app.state.redis, f"cal:people:{su.user_id}", cs.LIST_LIMIT, cs.LIST_WINDOW_S)
+    except cs.CalendarDenied as exc:
+        _fail(exc)
+
+
+@router.get("/people")
+async def people(request: Request, q: str = Query("", max_length=100), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)) -> dict:
+    await _can_search_people(request, db, su)
+    return await _people(request, db, su, q)
+
+
+@router.post("/group-members")
+async def group_members(request: Request, body: dict = Body(...), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)) -> dict:
+    await _can_search_people(request, db, su)
+    return await _group_members(request, str(body.get("ref") or "")[:500])
+
+
 async def _attendees(request: Request, db: AsyncSession, raw: Any) -> tuple[list[dict], list[str]]:
     """Участники от интерфейса: сотрудник из поиска (`id` или `ref`+`login`, адрес берётся из профиля на сервере, чужой адрес подставить нельзя) или внешний адрес почты.
     Возвращает (участники, имена тех, у кого в профиле нет адреса)."""
-    from .chats import _resolve_user  # noqa: PLC0415
-
     if raw is None:
         return [], []
     if not isinstance(raw, list) or len(raw) > cs.MAX_ATTENDEES:
@@ -173,16 +198,25 @@ async def create(request: Request, body: dict = Body(...), su: SessionUser = Dep
     s = request.app.state
     attendees, skipped = await _attendees(request, db, body.get("attendees"))
     body = {**body, "attendees": attendees}
+
+    async def organizer_mail(mailbox: str, subject: str, text: str) -> bool:
+        async with s.session_maker() as mail_db:
+            profile = await s.mail.active(mail_db)
+            if profile is None:
+                return False
+            await s.ca.rebuild(mail_db)
+            smtp = s.mail.config(profile)
+        await asyncio.to_thread(send, smtp, build_message(smtp, mailbox, subject, text))
+        return True
+
     try:
         res = await cs.create(db, su, cfg, s.redis, body, base=_base(request, cfg), settings=s.settings, encrypt_storage=se.default_for_new(await s.settings_svc.get(db, "general")),
-                              transport=_transport(request))
+                              ip=client_ip(request), transport=_transport(request), organizer_mail=organizer_mail)
     except cs.CalendarDenied as exc:
         _fail(exc)
-    if not res.get("duplicate"):
-        await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="calendar.create", target_type="room" if res.get("room_id") else "user",
-                          target_id=res.get("room_id") or str(su.user_id), ip=client_ip(request),
-                          details={"start": res["start"], "end": res["end"], "recurring": res["recurring"], "conference": bool(res.get("room_id")), "attendees": len(body.get("attendees") or [])})
-        await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        _fail(cs.CalendarDenied("exchange_uncertain", "Не удалось сохранить итог встречи. Повторите проверку в этой же форме.", 503))
     return {**res, "skipped": skipped}
 
 

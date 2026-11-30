@@ -137,6 +137,7 @@ TABLES: dict[str, TablePolicy] = {
     "signing_agents": TablePolicy(False, "подписывающие узлы подключаются к новому серверу заново (токен агента выдаётся этим сервером)"),
     "signing_certs": TablePolicy(False, "сведения о сертификатах узлов — появятся снова после подключения узла; ключи на сервере не хранятся"),
     "calendar_links": TablePolicy(False, "согласие сотрудника на показ его календаря — личные данные, не конфигурация: после переноса сотрудник подтверждает доступ заново"),
+    "calendar_create_requests": TablePolicy(False, "операции создания событий в ящиках пользователей — данные встреч, а не конфигурация"),
     "restore_jobs": TablePolicy(False, "журнал сканирований и восстановлений материалов — результат работы с конкретным хранилищем, не конфигурация"),
     "signing_jobs": TablePolicy(False, "история заданий подписи и готовые пакеты — артефакты, а не конфигурация"),
     "guest_participants": TablePolicy(False, "данные встреч"), "meetings": TablePolicy(False, "данные встреч"), "meeting_participants": TablePolicy(False, "данные встреч"),

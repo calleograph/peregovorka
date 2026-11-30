@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { calendarApi, type CalendarStatus, type EventCard, type Scope } from "../calendarApi";
 import {
-  attendeeBody, dateInput, DURATIONS, durationText, isConference, personKey, SHOW_AS, STATUSES, timeInput, timeLabel, toneOf, TONES, type AttendeeRow, type CalEvent,
+  attendeeBody, includeTypedEmail, dateInput, DURATIONS, durationText, isConference, personKey, SHOW_AS, STATUSES, timeInput, timeLabel, toneOf, TONES, type AttendeeRow, type CalEvent,
 } from "../calendarView";
 import { Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
@@ -12,7 +12,7 @@ import { useFocusOnMount } from "../useInitialFocus";
 import { localZone } from "../calendarView";
 import { errText, pathOf } from "./common";
 import { TimeField } from "./TimeField";
-import { Who } from "./Who";
+import { Who, unfinishedAttendee } from "./Who";
 
 const RESPONSE: Record<string, string> = {
   accept: "принял(а)", accepted: "принял(а)", decline: "отклонил(а)", declined: "отклонил(а)", tentative: "под вопросом", tentativelyaccepted: "под вопросом",
@@ -64,11 +64,12 @@ export function EventDialog({ ev, status, onClose, onChanged }: { ev: CalEvent; 
   const [time, setTime] = useState(timeInput(s0));
   const [mins, setMins] = useState(minutes);
   const [place, setPlace] = useState(ev.location ?? "");
+  const [query, setQuery] = useState("");
   const [people, setPeople] = useState<AttendeeRow[] | null>(null);
   const [scope, setScope] = useState<Scope>("occurrence");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const startEdit = () => { setName(cur.title); setDate(dateInput(s0)); setTime(timeInput(s0)); setMins(minutes); setPlace(cur.location ?? ""); setPeople(initialPeople); setErr(""); setMode("edit"); };
+  const startEdit = () => { setQuery(""); setName(cur.title); setDate(dateInput(s0)); setTime(timeInput(s0)); setMins(minutes); setPlace(cur.location ?? ""); setPeople(initialPeople); setErr(""); setMode("edit"); };
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const start = new Date(`${date}T${time}`);
@@ -78,7 +79,8 @@ export function EventDialog({ ev, status, onClose, onChanged }: { ev: CalEvent; 
     if (name.trim() !== cur.title) body.subject = name.trim();
     if (start.getTime() !== s0.getTime() || mins !== minutes) { body.start = start.toISOString(); body.end = new Date(start.getTime() + mins * 60000).toISOString(); }
     if (place.trim() !== (cur.location ?? "")) body.location = place.trim();
-    const cl = people ?? initialPeople;
+    const cl = includeTypedEmail(people ?? initialPeople, query);
+    if (!cl) { setErr(unfinishedAttendee); return; }
     const sig = (l: AttendeeRow[]) => l.map((a) => personKey(a) + (a.optional ? "|o" : "|r")).sort().join(",");
     if (sig(cl) !== sig(initialPeople)) body.attendees = attendeeBody(cl);
     if (Object.keys(body).every((k) => k === "id" || k === "tz" || k === "scope")) { setErr("Ничего не изменено."); return; }
@@ -142,7 +144,7 @@ export function EventDialog({ ev, status, onClose, onChanged }: { ev: CalEvent; 
               <label className="cal-f">Длительность<select value={mins} onChange={(e) => setMins(Number(e.target.value))}>{[...new Set([...DURATIONS, mins])].sort((a, b) => a - b).map((m) => <option key={m} value={m}>{durationText(m)}</option>)}</select></label>
             </div>
             <label className="cal-f">Место<input value={place} maxLength={300} onChange={(e) => setPlace(e.target.value)} /></label>
-            <Who list={people ?? initialPeople} onChange={setPeople} onError={setErr} />
+            <Who query={query} onQuery={setQuery} list={people ?? initialPeople} onChange={setPeople} onError={setErr} />
             {occurrence && <ScopePick value={scope} onChange={setScope} what="изменить" />}
             {occurrence && scope === "series" && <p className="muted small">В серии изменятся время суток и длительность всех занятий, дата начала серии останется прежней.</p>}
             {err && <div className="alert error" role="alert">{err}</div>}

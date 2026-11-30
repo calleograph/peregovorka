@@ -15,7 +15,8 @@ FIRST = "(() => ({tag: document.activeElement?.tagName, label: document.activeEl
 
 def dev(body):
     """Подставной Graph живёт в процессе стенда: управляется напрямую (через прокси Vite служебные адреса /__dev не проходят)."""
-    return json.load(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/__dev/calendar", data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})))
+    url = f"http://127.0.0.1:{os.environ.get('LIVE_PORT', '8000')}/__dev/calendar"
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})))
 
 
 CFG = """(async () => { const me = await (await fetch('/api/v1/auth/me')).json(); return (await fetch('/api/v1/admin/settings/outlook', {method: 'PUT', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': me.csrf_token},
@@ -109,25 +110,30 @@ async def main():
         await A.send("Input.dispatchMouseEvent", type="mouseMoved", x=pos["x"], y=y0 + 78, button="left", buttons=1)
         await A.send("Input.dispatchMouseEvent", type="mouseReleased", x=pos["x"], y=y0 + 78, button="left", buttons=0, clickCount=1)
         S.check("после выделения открылась форма «Новая встреча»", await A.wait_for("!!document.querySelector('.cal-form')", 8))
-        form = await A.js("""(() => ({date: document.querySelector('.cal-when input[type=date]').value, time: document.querySelector('.cal-when .tf-in').value, mins: document.querySelector('.cal-when select').value}))()""")
+        form = await A.js("""(() => ({date: document.querySelector('.cal-schedule input[type=date]').value, time: document.querySelector('.cal-schedule .tf-in').value, mins: document.querySelector('.cal-schedule select').value}))()""")
         S.check("в форме — выделенные день, начало 13:00 и длительность 90 минут", form["date"] == day1 and form["time"] == "13:00" and form["mins"] == "90", str(form))
         f = await A.js(FIRST)
         S.check("курсор сразу в поле «Название» — без щелчка и Tab", f["tag"] == "INPUT" and f["label"].startswith("Название"), str(f))
         await A.send("Input.insertText", text="Согласование бюджета")
         await A.js("(() => { const i = [...document.querySelectorAll('.cal-form label')].find((l) => l.innerText.startsWith('Место')).querySelector('input'); i.focus(); })()")
         await A.send("Input.insertText", text="Переговорная 5")
-        await A.js("(() => { const i = document.querySelector('.cal-who input[type=email]'); i.focus(); })()")
+        await A.js("document.querySelector('.cal-who input[role=combobox]').focus()")
         await A.send("Input.insertText", text="ext@example.org")
-        await A.js("document.querySelector('.cal-who .row button:last-child').click()")
+        S.check("поле участников предлагает добавить внешнюю почту", await A.wait_for("document.querySelector('.cal-who [role=option]')?.innerText.includes('ext@example.org')", 5))
+        await click_text(A, ".cal-who [role=option]", "ext@example.org")
         S.check("внешний участник добавлен", await A.js("document.querySelector('.cal-people')?.innerText.includes('ext@example.org')"))
         await A.js("[...document.querySelectorAll('.cal-form .check input')].find((i) => i.parentElement.innerText.includes('гостевую'))?.click()")
         await A.shot("calendar-create")
-        await A.js("(() => { const b = [...document.querySelectorAll('.cal-form button')].find((x) => x.textContent.includes('Создать и разослать')); b.click(); b.click(); })()")      # двойное нажатие
+        dev({"lose_create_reply": True})
+        await A.js("(() => { const b = document.querySelector('.cal-form .btn.primary'); b.click(); b.click(); })()")
+        S.check("если ответ потерян, форма предлагает проверить ту же встречу", await A.wait_for("document.querySelector('.cal-form .btn.primary')?.innerText.includes('Проверить результат')", 20))
+        await click_text(A, ".cal-form button", "Проверить результат")
         S.check("встреча создана: показаны ссылка для сотрудников и гостевая", await A.wait_for("document.querySelector('.modal')?.innerText.includes('Для внешних участников')", 25))
         d = dev({"dump": True})
         mine = [e for e in d["items"].values() if e["subject"] == "Согласование бюджета"]
         S.check("в Exchange создано ровно одно событие (двойное нажатие дубля не дало), место и ссылки на месте", len(mine) == 1 and "Переговорная 5" in (mine[0]["location"] or "") and "/m/" in (mine[0]["location"] or "") and "ext@example.org" in mine[0]["attendees"], str(mine))
         S.check("в теле приглашения — ссылка для сотрудников и гостевая", "guest" in mine[0]["body"] or "гост" in mine[0]["body"].lower(), mine[0]["body"][:120])
+        S.check("одно подтверждение организатору, сообщение в форме", d["organizer_confirmations"] == 1 and await A.js("document.querySelector('.modal').innerText.includes('Подтверждение отправлено')"))
         await click_text(A, ".modal button", "Готово")
         await asyncio.sleep(1.5)
         S.check("новая встреча появилась в календаре: разовая, с меткой конференции Peregovorka", any("Согласование бюджета" in c and "Разовая встреча" in c and "конференция Peregovorka" in c for c in (await A.js(STATE))["chips"]))

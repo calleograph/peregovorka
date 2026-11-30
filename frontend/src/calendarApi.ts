@@ -1,5 +1,6 @@
 // Клиент API календаря (/api/v1/calendar). Типы повторяют ответы backend (api/calendar.py, services/calendar_svc.py).
 import { http } from "./api";
+import type { PeopleResult, Person } from "./chat/chatApi";
 import type { CalEvent } from "./calendarView";
 
 export interface CalendarStatus {
@@ -11,10 +12,12 @@ export interface CalendarInfo { id: string; name: string; default: boolean; can_
 export interface Attendee { email: string; name: string; type: "required" | "optional"; response: string }
 export interface EventCard extends Omit<CalEvent, "organizer"> { organizer: { email: string; name: string | null } | null; organizer_is_me: boolean; attendees: Attendee[]; description: string; private: boolean; can_edit: boolean }
 export type Scope = "occurrence" | "series";
-export interface CreatedEvent { id: string | null; room_id: string | null; title: string; start: string; end: string; recurring: boolean; join_url: string | null; guest_url: string | null; duplicate: boolean; skipped?: string[] }
+export interface CreatedEvent { id: string | null; room_id: string | null; title: string; start: string; end: string; recurring: boolean; join_url: string | null; guest_url: string | null; duplicate: boolean; attendee_count?: number; confirmation_status?: "sent" | "failed" | "pending"; skipped?: string[] }
 
 const C = "/calendar";
 export const calendarApi = {
+  people: (q: string) => http.request<PeopleResult>("GET", `${C}/people?q=${encodeURIComponent(q)}`),
+  groupMembers: (ref: string) => http.request<{ users: Person[] }>("POST", `${C}/group-members`, { ref }),
   status: () => http.request<CalendarStatus>("GET", `${C}/status`),
   connect: () => http.request<CalendarStatus>("POST", `${C}/connect`, { accept: true }),
   disconnect: () => http.request<CalendarStatus>("DELETE", `${C}/connect`),

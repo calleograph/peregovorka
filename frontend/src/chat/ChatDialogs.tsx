@@ -1,8 +1,9 @@
+import { usePeopleSearch } from "./usePeopleSearch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Avatar from "../components/Avatar";
 import { ConfirmDialog, Modal } from "../components/Dialogs";
 import { Icon } from "../components/Icons";
-import { chatApi, newClientId, type ChatInfo, type ChatMsg, type PeopleResult, type Person, type Receipt } from "./chatApi";
+import { chatApi, newClientId, type ChatInfo, type ChatMsg, type Person, type Receipt } from "./chatApi";
 import { visibleChats } from "./chatModel";
 import { chats, useChats } from "./chatStore";
 import { useFocusOnMount } from "../useInitialFocus";
@@ -13,17 +14,9 @@ const pick = (p: Person) => ({ id: p.id, ref: p.ref, login: p.login });
 /** Поиск сотрудников: внутренний справочник (кто уже входил) и корпоративный каталог; группы каталога раскрываются в участников. */
 export function PeoplePicker({ selected, onToggle, multi }: { selected: Person[]; onToggle: (p: Person) => void; multi: boolean }) {
   const [q, setQ] = useState("");
-  const [res, setRes] = useState<PeopleResult | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    if (q.trim().length < 2) { setRes(null); return; }
-    const h = window.setTimeout(() => {
-      setBusy(true); setErr("");
-      chatApi.people(q.trim()).then(setRes).catch((e) => setErr((e as Error).message)).finally(() => setBusy(false));
-    }, 250);
-    return () => window.clearTimeout(h);
-  }, [q]);
+  const { res, busy, error } = usePeopleSearch(q);
+  const [groupError, setErr] = useState("");
+  const err = groupError || error;
   const chosen = new Set(selected.map(key));
   const addGroup = async (ref: string) => {
     try { for (const p of (await chatApi.groupMembers(ref)).users) if (!chosen.has(key(p))) onToggle(p); } catch (e) { setErr((e as Error).message); }
@@ -31,7 +24,7 @@ export function PeoplePicker({ selected, onToggle, multi }: { selected: Person[]
   return (
     <div className="people">
       <label className="chat-search"><Icon name="search" size={16} />
-        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="ФИО, логин, почта или подразделение" aria-label="Поиск сотрудников" />
+        <input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setErr(""); }} placeholder="ФИО, логин, почта или подразделение" aria-label="Поиск сотрудников" />
       </label>
       {res?.directory === "not_configured" && <p className="muted small">Корпоративный каталог не подключён — поиск по сотрудникам, которые уже входили в Peregovorka.</p>}
       {res?.directory === "unavailable" && <p className="alert warn small">Каталог сейчас недоступен — показаны только сотрудники, которые уже входили.</p>}

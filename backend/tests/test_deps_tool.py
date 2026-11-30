@@ -67,6 +67,7 @@ def test_asr_image_checks_onnx_chain():
 def test_new_version_without_decision_is_a_problem(manifest):
     c = next(x for x in manifest["components"] if x["key"] == "httpx")
     c["reviewed_latest"] = "9.9.9"
+    c.pop("deferred", None)
     pr = deps.problems(manifest, online=False, max_age=None)
     assert any("httpx" in p and "решения нет" in p for p in pr)
 
@@ -109,6 +110,7 @@ def test_wait_for_next_release_without_a_plan_is_rejected(manifest):
 
 def test_stale_deferral_for_a_current_version_and_untested_pin_are_problems(manifest):
     c = next(x for x in manifest["components"] if x["key"] == "httpx")
+    c["reviewed_latest"] = c["pinned"]
     c["deferred"] = {"version": "0.0.1", "reason": "x", "issue": "DEP-1", "recheck": "2030-01-01"}
     assert any("httpx" in p and "осталась" in p for p in deps.problems(manifest, online=False, max_age=None))
     c.pop("deferred")

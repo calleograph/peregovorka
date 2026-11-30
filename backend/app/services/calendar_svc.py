@@ -6,16 +6,18 @@
 * Событие создаётся в ящике самого сотрудника (Graph `/users/{почта}/events`, EWS с имперсонацией этого ящика), организатор — он, приглашения рассылает Exchange.
 * Существующие механизмы не дублируются: комнаты и приглашённые — `outlook.ensure/set_invitees`, сверка изменений и отмен из Outlook — `outlook_sync` (идентификаторы события записываются в комнату),
   «Предстоящие встречи» — `upcoming`.
-* Повторный запрос не создаёт дубль: ключ запроса (`key`) — идентификатор комнаты, `transactionId` Graph и запись в Redis.
+* Ключ запроса хранится в БД. При неопределённом результате проверяем событие по метке в Exchange, не отправляя его повторно.
 * Недоступность Exchange не ломает раздел: показываются последние известные события со значком «данные могли устареть» и встречи Peregovorka.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
 import re
+import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,15 +25,19 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_, select
+from redis.exceptions import RedisError
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import CalendarLink, Meeting, Room, User, utcnow
+from ..models import CalendarCreateRequest, CalendarLink, Meeting, Room, User, utcnow
 from . import outlook as ol
 from . import recurrence as rc
 from . import upcoming as up
-from .calendar_exchange import CalEvent, CalendarError, CalendarInfo, EventDetail, EventSpec, make_calendar_client
+from .audit import write_audit
+from .calendar_exchange import CalEvent, CalendarCreateUncertain, CalendarError, CalendarInfo, EventDetail, EventSpec, make_calendar_client
+from .rooms import RoomNotFound, get_accessible_room, slug_taken
 from .temp_rooms import TempRoomError
 
 log = logging.getLogger("app.calendar")
@@ -63,7 +69,7 @@ def reason_off(cfg: Any, su: SessionUser, email: str) -> tuple[str, str] | None:
     wanted = {g for g in (cfg.calendar_groups or "").split(";") if g}
     if wanted and not (su.is_admin or wanted & {g.lower() for g in su.groups}):
         return "group", "Календарь доступен только сотрудникам из выбранных администратором групп."
-    if not email or not _EMAIL.match(email):
+    if not email or len(email) > 254 or not _EMAIL.fullmatch(email):
         return "no_email", "В вашем профиле нет адреса почты. Он берётся из каталога: обратитесь к администратору."
     return None
 
@@ -541,12 +547,58 @@ def _attendees(raw: Any, own_email: str) -> list[tuple[str, str | None, bool]]:
     return [a for a in out if a[0] != own_email]
 
 
-async def create(db: AsyncSession, su: SessionUser, cfg: Any, redis, body: dict, *, base: str, settings: Any, encrypt_storage: bool, transport=None) -> dict:
+def _unconfirmed() -> CalendarDenied:
+    return CalendarDenied("exchange_uncertain", "Exchange пока не подтвердил итог. Повторите проверку в этой же форме: новое приглашение отправлено не будет.", 502)
+
+
+def _created_result(cid: str, room_id: str | None, spec: EventSpec, join: str | None, guest: str | None) -> dict:
+    return {"id": cid, "room_id": room_id, "title": spec.subject, "start": spec.start.isoformat(), "end": spec.end.isoformat(),
+            "recurring": spec.recurrence is not None, "join_url": join, "guest_url": guest, "duplicate": False,
+            "attendee_count": len(spec.attendees), "confirmation_status": "pending"}
+
+
+async def _replay(db: AsyncSession, draft: CalendarCreateRequest, cfg) -> dict:
+    out = {**draft.data, "duplicate": True}
+    if out["guest_url"]:
+        room = await db.get(Room, uuid.UUID(out["room_id"]))
+        if not (cfg.guest_links and room and room.guest_access_enabled and room.guest_token and out["guest_url"].endswith("/" + room.guest_token)):
+            out["guest_url"] = None
+    return out
+
+
+async def _confirm_organizer(db: AsyncSession, draft: CalendarCreateRequest, cfg, mail, transport, mailbox: str, spec: EventSpec) -> dict:
+    out = draft.data
+    zone = ZoneInfo(spec.tz)
+    when = f"{spec.start.astimezone(zone):%d.%m.%Y %H:%M} — {spec.end.astimezone(zone):%d.%m.%Y %H:%M} ({spec.tz})"
+    text = f"Встреча «{spec.subject}» создана в вашем календаре.\n{when}"
+    if out["join_url"]:
+        text += f"\nВход для сотрудников: {out['join_url']}"
+    subject = f"Встреча создана: {spec.subject}"
+    try:
+        if mail is None or not await asyncio.wait_for(mail(mailbox, subject, text), 30):
+            client = make_calendar_client(cfg, transport)
+            await asyncio.wait_for(client.send_organizer_confirmation(mailbox, subject, text), 30)
+        status = "sent"
+    except Exception as exc:  # отдельное письмо не отменяет подтверждённое событие, автоматического повтора нет
+        log.warning("Не подтверждена доставка копии организатору", extra={"error_type": type(exc).__name__})
+        status = "failed"
+    draft.data = {**out, "confirmation_status": status}
+    result = draft.data
+    try:
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        log.warning("Не сохранён итог отдельного письма организатору", extra={"error_type": type(exc).__name__})
+    return result
+
+
+async def create(db: AsyncSession, su: SessionUser, cfg: Any, redis, body: dict, *, base: str, settings: Any, encrypt_storage: bool,
+                 ip: str | None = None, organizer_mail=None, transport=None) -> dict:
     if not cfg.calendar_write:
         raise CalendarDenied("write_disabled", "Создание встреч из Peregovorka не включено администратором.")
     if not ol.allowed(cfg, su):
         raise CalendarDenied("forbidden", "Создавать встречи вам не разрешено.")
-    link = await _link_for(db, su, cfg)
+    mailbox = (await _link_for(db, su, cfg)).email
     await _limit(redis, f"cal:write:{su.user_id}", WRITE_LIMIT, 60)
     key = str(body.get("key") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,70}", key):
@@ -556,75 +608,162 @@ async def create(db: AsyncSession, su: SessionUser, cfg: Any, redis, body: dict,
         raise CalendarDenied("bad_subject", "Укажите название встречи.", 422)
     tz = _tz(str(body.get("tz") or "UTC"))
     try:
-        start = datetime.fromisoformat(str(body.get("start")).replace("Z", "+00:00"))
-        end = datetime.fromisoformat(str(body.get("end")).replace("Z", "+00:00"))
-    except ValueError:
+        start, end = (ol.aware(datetime.fromisoformat(str(body.get(k)).replace("Z", "+00:00"))).astimezone(timezone.utc) for k in ("start", "end"))
+    except (ValueError, OverflowError):
         raise CalendarDenied("bad_time", "Время начала и окончания — в формате ISO 8601.", 422) from None
-    pattern = _pattern(body.get("recurrence"), ol.aware(start), ol.aware(end), tz)
-    now = utcnow()
-    try:
-        start, end = ol.validate_times(start, end, pattern is not None, now)
-    except TempRoomError as exc:
-        raise CalendarDenied(exc.code, exc.message, exc.status) from None
-    attendees = _attendees(body.get("attendees"), link.email)
+    pattern = _pattern(body.get("recurrence"), start, end, tz)
+    attendees = _attendees(body.get("attendees"), mailbox)
     place = " ".join(str(body.get("location") or "").split())[:300]
     note = "\n".join(l.rstrip() for l in str(body.get("description") or "").replace("\r", "").split("\n"))[:4000].strip()
     note_html = "".join(f"<p>{html.escape(l)}</p>" if l.strip() else "" for l in note.split("\n")) if note else ""
     conference = bool(body.get("conference", True))
-    want_guest = bool(body.get("guest_link")) and conference and bool(cfg.guest_links)
-    done_key = f"cal:created:{su.user_id}:{key}"
-    prior = await redis.get(done_key)
-    if prior and prior != "pending":
-        return {**json.loads(prior), "duplicate": True}                       # повтор того же запроса (двойной щелчок, обрыв ответа): новое событие не создаётся
-    if prior == "pending" or not await redis.set(done_key, "pending", nx=True, ex=70):
-        raise CalendarDenied("busy", "Встреча уже создаётся. Подождите несколько секунд.", 409)       # тот же запрос ещё выполняется: параллельно второй раз не создаём
-    room = None
-    created_room = False
+    want_guest = bool(body.get("guest_link")) and conference
+    selected_id = None
+    if body.get("room_id"):
+        try:
+            selected_id = uuid.UUID(str(body["room_id"]))
+        except ValueError:
+            raise CalendarDenied("bad_room", "Выберите доступную постоянную переговорку.", 422) from None
+        if not conference:
+            raise CalendarDenied("bad_room", "Для выбора постоянной переговорки включите конференцию.", 422)
     spec = EventSpec(subject, start, end, tz, attendees, note_html, place, pattern, key)
-    try:
-        if conference:
-            room, created_room = await ol.ensure(db, su, cfg, key="pgcal" + key, subject=subject, start=start, end=end, recurring=pattern is not None,
-                                                 default_text_days=settings.default_text_retention_days, default_audio_days=settings.default_audio_retention_days, encrypt_storage=encrypt_storage)
-            if created_room and not want_guest and room.guest_token:
-                room.guest_token, room.guest_access_enabled = None, False       # гостевая ссылка — только если организатор её попросил
-                await db.commit()
-            guest = ol.guest_link(base, room, cfg) if want_guest else None
-            invite, _ = ol.invite_texts(room, base, cfg, guest_url=guest)
-            spec.body_html = note_html + invite
-            spec.location = f"{place}; {ol.join_link(base, room)}" if place else ol.join_link(base, room)
-        if room is not None and (room.outlook_rest_id or room.outlook_ews_id):      # комната этого запроса уже связана с событием: второе не создаётся
-            created = None
-        else:
+
+    # Повторы формы, открытой до обновления сервера, не создают второе событие.
+    prior = await redis.get(f"cal:created:{su.user_id}:{key}")
+    if prior:
+        if prior in ("pending", b"pending"):
+            raise CalendarDenied("busy", "Встреча уже создаётся. Подождите несколько секунд.", 409)
+        cached = json.loads(prior)
+        return {**cached, "duplicate": True, "attendee_count": len(attendees), "confirmation_status": "pending"}
+
+    identity = su.user_id, key
+    fingerprint = hashlib.sha256(json.dumps(
+        [mailbox, cfg.sync_mode, subject, start.isoformat(), end.isoformat(), tz, attendees, note, place, pattern, conference,
+         str(selected_id) if selected_id else None, want_guest], sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()).hexdigest()
+    now = utcnow()
+    draft = await db.get(CalendarCreateRequest, identity)
+    first = draft is None
+    if first:
+        try:
+            ol.validate_times(start, end, pattern is not None, now)
+        except TempRoomError as exc:
+            raise CalendarDenied(exc.code, exc.message, exc.status) from None
+        info = {"base": base}
+        if selected_id:
+            try:
+                selected = await get_accessible_room(db, selected_id, su)
+            except RoomNotFound:
+                raise CalendarDenied("room_not_found", "Переговорка не найдена или недоступна.", 404) from None
+            if selected.lifetime != "permanent":
+                raise CalendarDenied("room_not_found", "Переговорка не найдена или недоступна.", 404)
+            info.update(room_id=str(selected.id), slug=selected.slug)
+        elif conference:
+            old_room = await ol.find_by_key(db, su.user_id, "pgcal" + key)
+            if old_room is not None and (old_room.outlook_rest_id or old_room.outlook_ews_id):
+                result = _created_result(old_room.outlook_rest_id or old_room.outlook_ews_id, str(old_room.id), spec, ol.join_link(base, old_room), ol.guest_link(base, old_room, cfg))
+                return {**result, "duplicate": True}
+            if old_room is not None and old_room.cancelled_at is None:
+                raise _unconfirmed()
+            if await ol.active_count(db, su.user_id) >= cfg.max_active_per_user:
+                raise CalendarDenied("limit_user", f"У вас уже {cfg.max_active_per_user} запланированных конференций — закройте ненужные.", 409)
+            for _ in range(8):
+                code = ol.new_code()
+                if not await slug_taken(db, ol.PREFIX + code):
+                    break
+            else:
+                raise CalendarDenied("no_code", "Не удалось подобрать адрес комнаты, повторите.", 503)
+            info.update(code=code, guest_token=secrets.token_urlsafe(24) if want_guest and cfg.guest_links else None)
+        draft = CalendarCreateRequest(user_id=su.user_id, key=key, request_hash=fingerprint, state="sending", data=info, started_at=now)
+        db.add(draft)
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            draft = await db.get(CalendarCreateRequest, identity)
+            if draft is None:
+                raise
+            first = False
+    if draft.request_hash != fingerprint:
+        raise CalendarDenied("key_conflict", "Для этого ключа уже отправлены другие данные. Проверьте прежнюю встречу в календаре.", 409)
+    if draft.state == "done":
+        return await _replay(db, draft, cfg)
+    if not first and draft.state == "sending" and now < draft.started_at + timedelta(seconds=75):
+        raise CalendarDenied("busy", "Встреча уже создаётся. Подождите несколько секунд.", 409)
+
+    data = draft.data
+    base = data["base"]
+    room = None
+    if data.get("code"):
+        room = ol.scheduled_room(su, cfg, code=data["code"], key="pgcal2" + key, subject=subject, start=start, end=end,
+                                 recurring=pattern is not None, now=draft.started_at, default_text_days=settings.default_text_retention_days,
+                                 default_audio_days=settings.default_audio_retention_days, encrypt_storage=encrypt_storage,
+                                 guest_token=data["guest_token"] if cfg.guest_links else None)
+    elif data.get("room_id"):
+        room = Room(slug=data["slug"], lifetime="permanent")
+    join = ol.join_link(base, room) if room is not None else None
+    guest = ol.guest_link(base, room, cfg) if data.get("code") else None
+    if room is not None:
+        invite, _ = ol.invite_texts(room, base, cfg, guest_url=guest)
+        spec.body_html += invite
+        spec.location = f"{place}; {join}" if place else join
+
+    external_id = draft.external_id
+    request_row = (CalendarCreateRequest.user_id == su.user_id, CalendarCreateRequest.key == key)
+    await db.commit()                                        # не держим соединение с БД во время Exchange
+    if not external_id:
+        try:
             client = make_calendar_client(cfg, transport)
             async with _SLOT:
-                created = await asyncio.wait_for(client.create_event(link.email, spec), 60)
-    except (CalendarError, asyncio.TimeoutError) as exc:
-        await redis.delete(done_key)
-        if room is not None and created_room:
-            await ol.cancel(db, room)                                              # события нет — пустая комната не остаётся
-        msg = "Exchange не ответил вовремя: событие могло быть создано. Обновите календарь и проверьте, прежде чем создавать снова." if isinstance(exc, asyncio.TimeoutError) else str(exc)
-        raise CalendarDenied("exchange", f"Встреча не создана: {msg}", 502) from None
-    except TempRoomError as exc:
-        await redis.delete(done_key)
-        raise CalendarDenied(exc.code, exc.message, exc.status) from None
-    if room is not None and created is not None:
-        room.outlook_organizer = link.email
+                created = await asyncio.wait_for(client.create_event(mailbox, spec) if first else client.find_created(mailbox, key), 60)
+            if created is None or not created.id:
+                raise CalendarCreateUncertain("Нет подтверждённого идентификатора события")
+        except (CalendarError, asyncio.TimeoutError) as exc:
+            if first and not isinstance(exc, (CalendarCreateUncertain, asyncio.TimeoutError)):
+                # Явный отказ позволяет повторить отправку, если параллельная сверка ещё не нашла событие.
+                await db.execute(delete(CalendarCreateRequest).where(*request_row, CalendarCreateRequest.state == "sending"))
+                await db.commit()
+                raise _exchange_fail(exc, "Встреча не создана") from None
+            if first:
+                await db.execute(update(CalendarCreateRequest).where(*request_row, CalendarCreateRequest.state == "sending").values(state="uncertain"))
+                await db.commit()
+            raise _unconfirmed() from None
+        await db.execute(update(CalendarCreateRequest).where(*request_row, CalendarCreateRequest.state != "done",
+                         CalendarCreateRequest.external_id.is_(None)).values(external_id=created.id, state="uncertain"))
+        await db.commit()                                    # если последующая запись комнаты не пройдёт, внешний идентификатор уже сохранён
+
+    # Владельца локальной финализации выбирает БД. Комната, ответ и аудит фиксируются одной транзакцией.
+    save = await db.execute(update(CalendarCreateRequest).where(*request_row, CalendarCreateRequest.state != "done",
+                            CalendarCreateRequest.external_id.is_not(None)).values(state="done").returning(CalendarCreateRequest.external_id))
+    external_id = save.scalar_one_or_none()
+    draft = await db.get(CalendarCreateRequest, identity, populate_existing=True)
+    if draft is None or (external_id is None and draft.state != "done"):
+        raise _unconfirmed()
+    if external_id is None:
+        return await _replay(db, draft, cfg)
+    room_id = data.get("room_id")
+    if data.get("code"):
+        room.outlook_organizer = mailbox
         if cfg.sync_mode == "graph":
-            room.outlook_rest_id = created.id
+            room.outlook_rest_id = external_id
         else:
-            room.outlook_ews_id = created.id
-        room.outlook_tz = tz
-        room.outlook_synced_at = None
-        if pattern is not None:
-            room.outlook_recurrence, room.outlook_exceptions = pattern, None
+            room.outlook_ews_id = external_id
+        room.outlook_tz, room.outlook_recurrence = tz, pattern
+        db.add(room)
+        await db.flush()
         await ol.set_invitees(db, room, attendees, "calendar")
+        room_id = str(room.id)
+    draft.data = _created_result(external_id, room_id, spec, join, guest)
+    draft.state = "done"
+    await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="calendar.create", target_type="room" if room_id else "user",
+                      target_id=room_id or str(su.user_id), ip=ip,
+                      details={"start": start.isoformat(), "end": end.isoformat(), "recurring": pattern is not None, "conference": bool(room_id), "attendees": len(attendees)})
     await db.commit()
-    await forget(redis, su.user_id)
-    out = {"id": created.id if created else (room.outlook_rest_id or room.outlook_ews_id if room else None), "room_id": str(room.id) if room else None, "title": subject,
-           "start": start.isoformat(), "end": end.isoformat(), "recurring": pattern is not None, "join_url": ol.join_link(base, room) if room else None,
-           "guest_url": ol.guest_link(base, room, cfg) if room else None, "duplicate": False}
-    await redis.set(done_key, json.dumps(out), ex=24 * 3600)
-    return out
+    try:
+        await forget(redis, su.user_id)
+    except RedisError as exc:
+        log.warning("Не удалось сбросить кеш календаря", extra={"error_type": type(exc).__name__})
+    return await _confirm_organizer(db, draft, cfg, organizer_mail, transport, mailbox, spec)
 
 
 # ------------------------------------------------------------------------------------------------ перенос и отмена

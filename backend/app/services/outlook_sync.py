@@ -49,6 +49,10 @@ class CalendarError(Exception):
     """Календарь недоступен или нет прав. Не означает «события нет»."""
 
 
+class CalendarCreateUncertain(CalendarError):
+    """Ответ на отправленную запись потерян. Повтор возможен только после сверки."""
+
+
 @dataclass
 class EventInfo:
     exists: bool
@@ -89,7 +93,13 @@ class GraphClient:
                                                                                   "grant_type": "client_credentials"})
         if r.status_code != 200:
             raise CalendarError(f"Microsoft Entra ID отклонил вход приложения (HTTP {r.status_code}): проверьте идентификатор каталога, приложения и секрет.")
-        return r.json()["access_token"]
+        try:
+            token = r.json()["access_token"]
+        except (ValueError, KeyError, TypeError):
+            token = None
+        if not isinstance(token, str) or not token:
+            raise CalendarError("Microsoft Entra ID не выдал токен доступа к календарю.")
+        return token
 
     async def get_event(self, organizer: str, rest_id: str | None, ews_id: str | None, series: bool = False) -> EventInfo:
         if not rest_id:
@@ -249,19 +259,22 @@ class EwsClient:
                 "kerberos": " Для Kerberos имя сервера в адресе должно совпадать с зарегистрированным именем службы HTTP/<имя>; проверьте область Kerberos и доступность KDC.", "basic": ""}.get(scheme, "")
         return CalendarError(f"Сервер {host} отклонил учётную запись ({label}): неверный логин или пароль, учётная запись заблокирована или не допущена к EWS.{hint}")
 
-    async def _post(self, xml: str) -> ET.Element:
+    async def _post(self, xml: str, *, retry_ambiguous: bool = True) -> ET.Element:
         failures: list[str] = []
         n = len(self._urls)
         for k in range(n):
             idx = (self._good + k) % n
             url = self._urls[idx]
             host = urlsplit(url).hostname or url
+            scheme = self._pref
             try:
                 scheme = await self._scheme(url)
                 r = await self._send(url, scheme, xml)
             except CalendarError:
                 raise
             except httpx.HTTPError as exc:
+                if not retry_ambiguous and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    raise CalendarCreateUncertain(f"Не удалось получить ответ EWS на запись ({type(exc).__name__}).") from None
                 failures.append(f"{host}: {self._net_reason(exc)}")
                 continue
             except ImportError as exc:
@@ -272,6 +285,8 @@ class EwsClient:
                     raise CalendarError(f"Kerberos: не удалось получить билет для {host} ({type(exc).__name__}: {msg}). Проверьте область, KDC и имя службы HTTP/{host}.") from None
                 raise CalendarError(f"Ошибка входа в EWS ({scheme}): {type(exc).__name__}: {msg}") from None
             if r.status_code in (502, 503, 504):
+                if not retry_ambiguous:
+                    raise CalendarCreateUncertain(f"EWS ответил на запись HTTP {r.status_code}.")
                 failures.append(f"{host}: HTTP {r.status_code} (ошибка сервера или балансировщика)")
                 continue
             if r.status_code == 401 and self._pref == "auto":
@@ -281,6 +296,8 @@ class EwsClient:
                     try:
                         r = await self._send(url, alt, xml)
                     except httpx.HTTPError as exc:
+                        if not retry_ambiguous and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                            raise CalendarCreateUncertain(f"Не удалось получить ответ EWS на запись ({type(exc).__name__}).") from None
                         failures.append(f"{host}: {self._net_reason(exc)}")
                         continue
                     except Exception as exc:  # noqa: BLE001
@@ -288,6 +305,8 @@ class EwsClient:
                     scheme = alt
                     if r.status_code != 401:
                         _AUTH_CACHE[(url, self._user)] = (alt, time.monotonic())
+            if not retry_ambiguous and r.status_code >= 500 and r.status_code != 500:
+                raise CalendarCreateUncertain(f"EWS ответил на запись HTTP {r.status_code}.")
             if r.status_code == 401:
                 _AUTH_CACHE.pop((url, self._user), None)
                 raise self._auth_failure(scheme, r, url)               # другой сервер с теми же данными не пробуем: это блокировало бы учётную запись
@@ -301,7 +320,8 @@ class EwsClient:
             try:
                 return parse_xml(r.content, forbid_dtd=True)  # SOAP запрещает объявления DTD
             except (ET.ParseError, DefusedXmlException):
-                raise CalendarError(f"{host} вернул не SOAP-ответ: проверьте адрес Exchange.asmx (за балансировщиком он должен вести на CAS/EWS).") from None
+                error = CalendarError if retry_ambiguous else CalendarCreateUncertain
+                raise error(f"{host} вернул не SOAP-ответ: проверьте адрес Exchange.asmx (за балансировщиком он должен вести на CAS/EWS).") from None
         self.last_detail = "; ".join(failures)
         raise CalendarError("Exchange недоступен: " + "; ".join(failures) + ".")
 

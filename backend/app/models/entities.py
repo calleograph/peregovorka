@@ -1241,6 +1241,20 @@ class CalendarLink(Base):
     last_error: Mapped[str | None] = mapped_column(String(300))
 
 
+class CalendarCreateRequest(Base):
+    """Ключ операции календаря и подтверждение Exchange переживают перезапуск и очистку Redis."""
+
+    __tablename__ = "calendar_create_requests"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(70), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(12), nullable=False)  # sending | uncertain | done
+    data: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(700))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
 class RestoreJob(Base):
     """Сканирование хранилищ и восстановление материалов встреч после переноса (Администрирование → Хранилища → «Восстановление материалов»).
     `kind=scan` — поиск паспортов и каталогов с материалами; `kind=restore` — применение выбранного результата сканирования (повторный запуск безопасен: уже восстановленное пропускается)."""

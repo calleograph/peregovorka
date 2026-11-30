@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, buildCreateBody, cleanWork, DEFAULT_WORK, endOf, FULL_DAY, gridWindow, isConference, selectionOf, timeAt, toneOf, dayKey, defaultForm, describe as describeEvent, formError, groupByDay, layoutDay, newKey, nextSlot, rangeFor, shift, startOfWeek, title, type CalEvent, type CreateForm } from "./calendarView";
+import { addDays, buildCreateBody, includeTypedEmail, cleanWork, DEFAULT_WORK, endOf, FULL_DAY, gridWindow, isConference, selectionOf, timeAt, toneOf, dayKey, defaultForm, describe as describeEvent, formError, groupByDay, layoutDay, newKey, nextSlot, rangeFor, shift, startOfWeek, title, type CalEvent, type CreateForm } from "./calendarView";
 
 const ev = (over: Partial<CalEvent> = {}): CalEvent => ({ id: "1", source: "exchange", title: "Встреча", start: "2026-10-28T07:00:00Z", end: "2026-10-28T08:00:00Z", all_day: false, kind: "meeting", status: "scheduled", recurring: false,
   location: null, etag: null, room_id: null, mine: false, join_url: null, guest_url: null, editable: false, ...over });
@@ -246,5 +246,20 @@ describe("окончание встречи", () => {
     expect(endOf("23:30", 60)).toEqual({ text: "00:30", nextDay: true });
     expect(endOf("24:00", 30)).toBeNull();
     expect(endOf("9:3", 30)).toBeNull();
+  });
+});
+
+describe("приглашение в постоянную переговорку", () => {
+  it("сохраняет произвольное место и ссылку на выбранную комнату, где гостевой вход настраивается отдельно", () => {
+    const form = { ...defaultForm(), roomId: "room-1", location: " Кабинет 2 ", guest: true };
+    expect(buildCreateBody(form, "key", "UTC")).toMatchObject({ room_id: "room-1", location: "Кабинет 2", conference: true, guest_link: false });
+    expect(buildCreateBody({ ...form, conference: false }, "key", "UTC")).not.toHaveProperty("room_id");
+  });
+
+  it("добавляет набранный адрес при отправке и не принимает незавершённый поиск за получателя", () => {
+    const list = includeTypedEmail([], " Invited@example.org ")!;
+    expect(list.map((p) => p.email)).toEqual(["invited@example.org"]);
+    expect(includeTypedEmail(list, "INVITED@example.org")).toBe(list);
+    expect(includeTypedEmail(list, "Иван")).toBeNull();
   });
 });

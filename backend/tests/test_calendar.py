@@ -3,17 +3,21 @@
 Результат не подтверждает работу на настоящем сервере организации — см. docs/OUTLOOK_CALENDAR.md."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
+from threading import Event
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import AuditLog, CalendarLink, Room, utcnow
 
-from .conftest import login
+from .conftest import login, make_room
 from .fake_graph import FakeGraph
 from .test_outlook import iso
 
@@ -94,6 +98,27 @@ def test_connection_requires_explicit_consent_and_proves_access_first(client):
     assert st["connected"] is True and st["email"] == "alice@corp.test" and st["can_write"] is True
     assert client.delete(f"{C}/connect").json()["connected"] is False
     assert client.get(f"{C}/events", params=_window()).status_code == 409
+
+
+def test_people_search_in_connected_calendar_works_with_chats_disabled(client, monkeypatch):
+    _cfg(client)
+    _graph(client)
+    assert client.put("/api/v1/admin/settings/chats", json={"enabled": False}).status_code == 200
+    login(client, "bob")
+    login(client, "alice")
+    assert client.get(f"{C}/people", params={"q": "bob"}).status_code == 409
+    _connect(client, "alice")
+    assert client.get("/api/v1/chats/people", params={"q": "bob"}).status_code == 403
+    found = client.get(f"{C}/people", params={"q": "bob"})
+    assert found.status_code == 200 and any(user["login"] == "bob" for user in found.json()["users"])
+
+    def members(dn, limit):
+        assert dn == "cn=test,dc=example,dc=org" and limit == 300
+        return [{"ref": "staff-1", "sam": "bob", "name": "Bob"}]
+
+    monkeypatch.setattr(client.app_obj.state.directory, "members", members)
+    group = client.post(f"{C}/group-members", json={"ref": "cn=test,dc=example,dc=org"})
+    assert group.status_code == 200 and group.json()["users"][0]["login"] == "bob"
 
 
 def test_consent_is_per_user_and_not_inherited(client):
@@ -253,6 +278,132 @@ def test_second_click_or_retry_never_creates_a_duplicate(client):
     assert c.status_code == 201 and len(g.events) == 1
 
 
+def test_organizer_is_not_emailed_twice_and_smtp_failure_keeps_created_event(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api import calendar as calendar_api
+
+    _cfg(client)
+    graph = _graph(client)
+    _connect(client)
+    state = client.app_obj.state
+    delivered = []
+
+    async def active(_db):
+        return object()
+
+    def send_once(config, msg):
+        delivered.append(msg)
+        raise OSError("SMTP response lost after send")
+
+    monkeypatch.setattr(state.mail, "active", active)
+    monkeypatch.setattr(state.mail, "config", lambda _: SimpleNamespace(from_name="", from_address="reminder@example.org"))
+    monkeypatch.setattr(calendar_api, "send", send_once)
+
+    draft = _create_body(attendees=[])
+    first = client.post(f"{C}/events", json=draft)
+    again = client.post(f"{C}/events", json=draft)
+
+    assert first.status_code == again.status_code == 201
+    assert first.json()["confirmation_status"] == again.json()["confirmation_status"] == "failed"
+    assert first.json()["id"] == again.json()["id"] and again.json()["duplicate"]
+    assert len(graph.events) == len(delivered) == 1 and graph.sent == []
+    assert delivered[0]["To"] == "alice@corp.test"
+
+
+def test_permanent_room_can_be_reused_without_changing_its_schedule_or_guest_access(client):
+    _cfg(client, guest_links=True)
+    g = _graph(client)
+    permanent = make_room(client)
+    inaccessible = make_room(client, acl=[])
+    _connect(client)
+    s, e, _ = _slot(75, 45)
+    body = _create_body(room_id=permanent["id"], start=s, end=e, location="Для команды", guest_link=True)
+    a = client.post(f"{C}/events", json=body)
+    assert a.status_code == 201, a.text
+    result = a.json()
+    assert result["room_id"] == permanent["id"] and result["join_url"].endswith("/rooms/" + permanent["slug"])
+    assert result["guest_url"] is None and result["attendee_count"] == 2 and result["confirmation_status"] == "sent"
+    assert (result["start"].replace("+00:00", "Z"), result["end"].replace("+00:00", "Z")) == (s, e)
+    exchange = next(iter(g.events.values()))
+    assert exchange["raw"]["location"]["displayName"] == "Для команды; " + result["join_url"]
+    assert result["join_url"] in exchange["raw"]["body"]["content"]
+    assert result["join_url"] in g.sent[0][1]["message"]["body"]["content"] and "/guest/" not in g.sent[0][1]["message"]["body"]["content"]
+    same = client.post(f"{C}/events", json=body).json()
+    assert same["duplicate"] and same["id"] == result["id"] and len(g.sent) == 1
+    conflict = client.post(f"{C}/events", json={**body, "subject": "Изменилось"})
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "key_conflict"
+    b = client.post(f"{C}/events", json=_create_body(room_id=permanent["id"]))
+    assert b.status_code == 201 and b.json()["id"] != result["id"] and len(g.events) == 2
+    assert client.post(f"{C}/events", json=_create_body(room_id=inaccessible["id"])).status_code == 404
+
+    async def rooms():
+        async with client.app_obj.state.session_maker() as db:
+            items = list((await db.scalars(select(Room))).all())
+            return [(it.id, it.scheduled_start, it.outlook_rest_id, it.guest_token) for it in items]
+
+    assert sorted(client.portal.call(rooms)) == sorted([(uuid.UUID(permanent["id"]), None, None, None),
+                                                       (uuid.UUID(inaccessible["id"]), None, None, None)])
+
+
+def test_lost_exchange_response_is_recovered_without_second_invitation_or_phantom(client):
+    _cfg(client, guest_links=True)
+    g = _graph(client)
+    _connect(client)
+    lose_response = True
+
+    def transport(req):
+        if lose_response and req.method == "GET" and req.url.path.endswith("/events"):
+            return httpx.Response(200, json={"value": []})  # опоздавший индекс Exchange
+        response = g(req)
+        if lose_response and req.method == "POST" and req.url.path.endswith("/events"):
+            raise httpx.ReadError("response lost", request=req)
+        return response
+
+    client.app_obj.state.calendar_transport = httpx.MockTransport(transport)
+    body = _create_body(guest_link=True)
+    failed = client.post(f"{C}/events", json=body)
+    assert failed.status_code == 502 and failed.json()["detail"]["code"] == "exchange_uncertain"
+    assert len(g.events) == 1 and g.sent == []
+
+    async def scheduled():
+        async with client.app_obj.state.session_maker() as db:
+            return (await db.scalars(select(Room.id).where(Room.outlook_key.like("pgcal%")))).all()
+
+    assert client.portal.call(scheduled) == []
+    pending = client.post(f"{C}/events", json=body)
+    assert pending.status_code == 502 and pending.json()["detail"]["code"] == "exchange_uncertain"
+    assert client.portal.call(scheduled) == [] and len(g.events) == 1
+    lose_response = False
+    ok = client.post(f"{C}/events", json=body)
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["guest_url"] in next(iter(g.events.values()))["raw"]["body"]["content"]
+    assert len(g.sent) == 1 and len(client.portal.call(scheduled)) == 1
+    assert sum(method == "POST" and path.endswith("/events") for method, path in g.calls) == 1
+
+
+def test_local_finalization_failure_returns_503_and_reuses_the_external_event(client, monkeypatch):
+    _cfg(client)
+    g = _graph(client)
+    _connect(client)
+    from app.services import calendar_svc
+
+    audit = calendar_svc.write_audit
+
+    async def fail(*args, **kwargs):
+        raise SQLAlchemyError("synthetic finalization failure")
+
+    monkeypatch.setattr(calendar_svc, "write_audit", fail)
+    body = _create_body()
+    first = client.post(f"{C}/events", json=body)
+    assert first.status_code == 503 and first.json()["detail"]["code"] == "exchange_uncertain"
+    assert len(g.events) == 1 and g.sent == []
+    monkeypatch.setattr(calendar_svc, "write_audit", audit)
+    retry = client.post(f"{C}/events", json=body)
+    assert retry.status_code == 201 and retry.json()["confirmation_status"] == "sent" and len(g.sent) == 1
+    assert sum(method == "POST" and path.endswith("/events") for method, path in g.calls) == 1
+
+
 def test_a_request_that_is_still_running_is_not_started_twice(client):
     _cfg(client)
     g = _graph(client)
@@ -267,6 +418,32 @@ def test_a_request_that_is_still_running_is_not_started_twice(client):
     client.portal.call(put_pending)
     r = client.post(f"{C}/events", json=body)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "busy" and not g.events
+
+
+def test_concurrent_calendar_post_uses_the_persisted_claim(client):
+    _cfg(client)
+    g = _graph(client)
+    _connect(client)
+    started, release = Event(), Event()
+
+    async def transport(req):
+        if req.method == "POST" and req.url.path.endswith("/events"):
+            started.set()
+            assert await asyncio.to_thread(release.wait, 10)
+        return g(req)
+
+    client.app_obj.state.calendar_transport = httpx.MockTransport(transport)
+    body = _create_body(conference=False)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.post, f"{C}/events", json=body)
+        try:
+            assert started.wait(10)
+            second = client.post(f"{C}/events", json=body)
+            assert second.status_code == 409 and second.json()["detail"]["code"] == "busy"
+        finally:
+            release.set()
+        assert first.result(timeout=10).status_code == 201
+    assert len(g.events) == len(g.sent) == 1
 
 
 def test_guest_link_only_when_asked_and_allowed(client):

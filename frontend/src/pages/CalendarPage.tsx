@@ -7,7 +7,7 @@ import {
   cleanWork, dateInput, dayKey, dayLabel, daysOf, groupByDay, isConference, localZone, MODES, nextSlot, rangeFor, sameDay, shift, timeLabel, title as periodTitle, TONES, WEEKDAYS,
   type CalEvent, type Slice, type ViewMode, type WorkHours,
 } from "../calendarView";
-import { CreateDialog } from "../calendar/CreateDialog";
+import { CreateDialog, type UnconfirmedMeeting } from "../calendar/CreateDialog";
 import { Chip, errText, Pop } from "../calendar/common";
 import { EventDialog } from "../calendar/EventDialog";
 import { Grid } from "../calendar/Grid";
@@ -122,6 +122,7 @@ export default function CalendarPage() {
   const [lastOk, setLastOk] = useState<Date | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<CalEvent | null>(null);
+  const [draft, setDraft] = useState<UnconfirmedMeeting | null>(null);
   const [creating, setCreating] = useState<{ at: Date; minutes?: number } | null>(null);
   const seq = useRef(0);
   const jump = useRef<HTMLInputElement>(null);
@@ -245,7 +246,7 @@ export default function CalendarPage() {
         <button className="linkish" onClick={async () => { try { setStatus(await calendarApi.disconnect()); setData(null); } catch (e) { setErr(errText(e)); } }}>Отключить календарь</button>
       </footer>
       {open && <EventDialog ev={open} status={status} onClose={() => setOpen(null)} onChanged={() => void load(true)} />}
-      {creating && <CreateDialog status={status} initial={creating.at} minutes={creating.minutes} onClose={() => setCreating(null)} onCreated={() => void load(true)} />}
+      {creating && <CreateDialog draft={draft} onDraft={setDraft} status={status} initial={creating.at} minutes={creating.minutes} onClose={() => setCreating(null)} onCreated={() => void load(true)} />}
       {toast}
     </section>
   );

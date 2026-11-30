@@ -137,6 +137,21 @@ async def owned(db: AsyncSession, su: SessionUser, room_id: uuid.UUID) -> Room:
     return room
 
 
+def scheduled_room(su: SessionUser, cfg: OutlookSettings, *, code: str, key: str, subject: str, start: datetime, end: datetime,
+                   recurring: bool, now: datetime, default_text_days: int | None, default_audio_days: int | None, encrypt_storage: bool,
+                   guest_token: str | None) -> Room:
+    room = Room(slug=PREFIX + code, name=subject, lifetime="temporary", lifecycle="active", history_access="participants", created_by_user_id=su.user_id,
+                created_by_name=su.display_name, text_retention_days=default_text_days, audio_retention_days=default_audio_days, peer_access="link",
+                scheduled_start=start, scheduled_end=end, join_opens_at=opens_at(start, cfg.early_minutes), outlook_key=key, recurring=recurring,
+                auto_close_at=_auto_close(end, recurring, cfg, now), camera_allowed=True, screen_share_allowed=True, encrypt_storage=encrypt_storage,
+                guest_access_enabled=bool(guest_token), guest_token=guest_token)
+    if su.ad_guid and not su.local:
+        ref = su.ad_guid.lower()
+        room.acl = [RoomAcl(subject_type="user", subject_ref=ref, display_name=su.display_name)]
+        room.moderators = [RoomModerator(subject_type="user", subject_ref=ref, display_name=su.display_name)]
+    return room
+
+
 async def ensure(db: AsyncSession, su: SessionUser, cfg: OutlookSettings, *, key: str, subject: str, start: datetime, end: datetime, recurring: bool,
                  default_text_days: int | None = None, default_audio_days: int | None = None, encrypt_storage: bool = False, instance: bool = False) -> tuple[Room, bool]:
     """Создаёт запланированную комнату или возвращает уже связанную с этим событием (идемпотентно). Отменённую или закрытую по ошибке комнату,
@@ -165,17 +180,9 @@ async def ensure(db: AsyncSession, su: SessionUser, cfg: OutlookSettings, *, key
         code = new_code()
         if await slug_taken(db, PREFIX + code):
             continue
-        room = Room(slug=PREFIX + code, name=subject, lifetime="temporary", lifecycle="active", history_access="participants", created_by_user_id=su.user_id,
-                    created_by_name=su.display_name, text_retention_days=default_text_days, audio_retention_days=default_audio_days, peer_access="link",
-                    scheduled_start=start, scheduled_end=end, join_opens_at=opens_at(start, cfg.early_minutes), outlook_key=key, recurring=recurring,
-                    auto_close_at=_auto_close(end, recurring, cfg, now), camera_allowed=True, screen_share_allowed=True, encrypt_storage=encrypt_storage)
-        if cfg.guest_links:
-            room.guest_access_enabled = True
-            room.guest_token = secrets.token_urlsafe(24)
-        if su.ad_guid and not su.local:
-            ref = su.ad_guid.lower()
-            room.acl = [RoomAcl(subject_type="user", subject_ref=ref, display_name=su.display_name)]
-            room.moderators = [RoomModerator(subject_type="user", subject_ref=ref, display_name=su.display_name)]
+        room = scheduled_room(su, cfg, code=code, key=key, subject=subject, start=start, end=end, recurring=recurring, now=now,
+                              default_text_days=default_text_days, default_audio_days=default_audio_days, encrypt_storage=encrypt_storage,
+                              guest_token=secrets.token_urlsafe(24) if cfg.guest_links else None)
         db.add(room)
         try:
             await db.flush()
@@ -224,7 +231,7 @@ def parse_attendees(raw) -> list[tuple[str, str | None, bool]] | None:
         if not isinstance(a, dict):
             continue
         email = str(a.get("email") or "").strip().lower()
-        if not EMAIL_RE.match(email) or email in seen:
+        if len(email) > 254 or not EMAIL_RE.fullmatch(email) or email in seen:
             continue
         seen.add(email)
         name = " ".join(str(a.get("name") or "").split())[:300] or None
@@ -322,6 +329,8 @@ def public_url(app_public_url: str, cfg: OutlookSettings) -> str:
 
 
 def join_link(base: str, room: Room) -> str:
+    if room.lifetime == "permanent":
+        return f"{base}/rooms/{room.slug}"
     return f"{base}/m/{room.slug.removeprefix(PREFIX)}"
 
 
@@ -336,8 +345,12 @@ def invite_texts(room: Room, base: str, cfg: OutlookSettings, *, guest_url: str 
     """Блок для письма-приглашения: HTML (в тело встречи) и обычный текст (для запасных клиентов). Две ссылки: для сотрудников (вход учётной записью организации)
     и, если разрешены гости, отдельная гостевая — с собственным секретом, поэтому сотрудник не раздаёт ссылку, по которой входят по доменной учётной записи."""
     url = join_link(base, room)
-    early = cfg.early_minutes
-    timing = f"Вход открывается за {early} мин до начала. Перед входом проверьте камеру и микрофон." if not room.recurring else "Вход открыт в любое время; встреча начинается в назначенное время."
+    if room.lifetime == "permanent":
+        timing = "Встреча начинается в назначенное время. Вход в комнату — по действующим правам доступа."
+    elif room.recurring:
+        timing = "Вход открыт в любое время; встреча начинается в назначенное время."
+    else:
+        timing = f"Вход открывается за {cfg.early_minutes} мин до начала. Перед входом проверьте камеру и микрофон."
     lines = ["Подключение к встрече Peregovorka", "", "Для сотрудников организации (вход учётной записью):", url]
     html = ['<br><p><b>Подключение к встрече Peregovorka</b></p>',
             f'<p><b>Для сотрудников организации</b> (вход учётной записью):<br><a href="{escape(url, {chr(34): "&quot;"})}" target="_blank">{escape(url)}</a></p>']

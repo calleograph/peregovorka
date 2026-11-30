@@ -22,9 +22,11 @@ class FakeGraph:
     def __init__(self):
         self.events: dict[str, dict] = {}
         self.calls: list[tuple[str, str]] = []
+        self.sent: list[tuple[str, dict]] = []
         self.calendars = [{"id": "CALDEF", "name": "Календарь", "isDefaultCalendar": True, "canEdit": True}, {"id": "CALPROJ", "name": "Проекты", "isDefaultCalendar": False, "canEdit": True}]
         self.deny = False
         self.down = False
+        self.lose_create_reply = False
         self.n = 0
 
     def add_event(self, mailbox: str, **kw):
@@ -64,7 +66,18 @@ class FakeGraph:
             eid = self.add_event(mb, subject=j["subject"], start=utc(j["start"]), end=utc(j["end"]),
                                  location=j["location"], attendees=j["attendees"], body=j["body"], recurrence=j.get("recurrence"), transactionId=j.get("transactionId"))
             self.events[eid]["raw"] = j
+            if self.lose_create_reply:
+                self.lose_create_reply = False
+                raise httpx.ReadTimeout("Ответ на создание потерян", request=req)
             return httpx.Response(201, json=self.events[eid])
+        if rest == "/events" and method == "GET":
+            term = req.url.params.get("$filter", "")
+            vals = [e for e in self.events.values() if e["mailbox"] == mb
+                    and any(f"ep/value eq '{p['value']}'" in term for p in e.get("raw", {}).get("singleValueExtendedProperties", []))]
+            return httpx.Response(200, json={"value": vals})
+        if rest == "/sendMail" and method == "POST":
+            self.sent.append((mb, json.loads(req.content)))
+            return httpx.Response(202)
         em = re.match(r"^/events/([^/]+)(/cancel)?$", rest)
         if em:
             eid = em.group(1)

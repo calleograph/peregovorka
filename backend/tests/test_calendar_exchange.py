@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from app.services.calendar_exchange import (CalendarError, EventSpec, EwsCalendar, recurrence_to_ews, recurrence_to_graph)
+from app.services.calendar_exchange import (CalendarCreateUncertain, CalendarError, EventSpec, EwsCalendar, GraphCalendar, recurrence_to_ews, recurrence_to_graph)
 
 T = "http://schemas.microsoft.com/exchange/services/2006/types"
 M = "http://schemas.microsoft.com/exchange/services/2006/messages"
@@ -91,6 +91,71 @@ def test_create_goes_into_the_users_mailbox_with_invitations_and_utc_time():
     assert it.findtext("t:RequiredAttendees/t:Attendee/t:Mailbox/t:EmailAddress", None, NS) == "bob@example.org"
     assert it.findtext("t:OptionalAttendees/t:Attendee/t:Mailbox/t:EmailAddress", None, NS) == "ext@example.org"
     assert it.find("t:Body", NS).get("BodyType") == "HTML" and "<p>Ссылка</p>" in it.findtext("t:Body", "", NS)
+
+
+def test_ews_success_without_id_finds_saved_appointment_by_request_key():
+    rec = Recorder(_write("CreateItem"), _find(ITEM))
+    spec = EventSpec("Встреча", D, E, attendees=[("bob@example.org", None, False)], key="pg-key-exact-0123456")
+    assert run(client(rec).create_event("alice@example.org", spec)).id == "AAEWS1"
+    assert rec.reqs[0].findtext(".//t:ExtendedProperty/t:Value", None, NS) == spec.key
+    field = rec.reqs[1].find(".//t:IsEqualTo/t:ExtendedFieldURI", NS)
+    assert field.get("PropertyName") == "PeregovorkaCreateRequest"
+    assert rec.reqs[1].find(".//t:Constant", NS).get("Value") == spec.key
+    assert [rec.header_mailbox(i) for i in range(2)] == ["alice@example.org"] * 2
+
+
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_ews_does_not_repeat_create_on_next_server_when_outcome_is_unknown(lost_response):
+    def exchange(req):
+        if lost_response:
+            raise httpx.ReadTimeout("test", request=req)
+        return httpx.Response(504)
+
+    rec = Recorder(exchange)
+    c = EwsCalendar(URL + ";mail2.example.org", "svc", "pw", httpx.MockTransport(rec), auth="basic")
+    with pytest.raises(CalendarCreateUncertain):
+        run(c.create_event("alice@example.org", EventSpec("Собрание", D, E, key="pg-key-exact-0123456")))
+    assert len(rec.reqs) == 1
+
+
+def test_ews_organizer_uses_separate_message_and_does_not_need_an_item_id():
+    rec = Recorder(_write("CreateItem"))
+    run(client(rec).send_organizer_confirmation("alice@example.org", "Встреча создана", "Планёрка"))
+    request = rec.reqs[0].find(".//m:CreateItem", NS)
+    assert request.get("MessageDisposition") == "SendOnly"
+    assert request.findtext(".//t:ToRecipients/t:Mailbox/t:EmailAddress", "", NS) == "alice@example.org"
+    assert rec.header_mailbox() == "alice@example.org"
+
+
+def test_graph_recovers_created_id_and_sends_mail_only_to_organizer():
+    from .fake_graph import FakeGraph
+
+    g = FakeGraph()
+    c = GraphCalendar("tenant", "app", "secret", httpx.MockTransport(g))
+    spec = EventSpec("Встреча", D, E, attendees=[("bob@example.org", None, False)], key="pg-key-exact-0123456")
+    assert run(c.find_created("alice@example.org", spec.key)) is None
+    created = run(c.create_event("alice@example.org", spec))
+    assert run(c.find_created("alice@example.org", spec.key)) == created
+    assert run(c.find_created("bob@example.org", spec.key)) is None
+    run(c.send_organizer_confirmation("alice@example.org", "Встреча создана", "Планёрка"))
+    assert g.sent[0][1]["message"]["toRecipients"] == [{"emailAddress": {"address": "alice@example.org"}}]
+    assert len(g.events) == 1
+
+
+def test_graph_create_success_without_id_leaves_result_unconfirmed():
+    def graph(req):
+        return httpx.Response(200, json={"access_token": "token"}) if req.url.path.endswith("/token") else httpx.Response(201, json={})
+
+    c = GraphCalendar("tenant", "app", "secret", httpx.MockTransport(graph))
+    with pytest.raises(CalendarCreateUncertain):
+        run(c.create_event("alice@example.org", EventSpec("Встреча", D, E, key="pg-key-exact-0123456")))
+
+
+def test_graph_long_request_keys_are_not_truncated_into_the_same_transaction_id():
+    c = GraphCalendar("tenant", "app", "secret")
+    one = c._payload(EventSpec("Первая", D, E, key="x" * 40 + "1"))
+    two = c._payload(EventSpec("Вторая", D, E, key="x" * 40 + "2"))
+    assert len(one["transactionId"]) == 40 and one["transactionId"] != two["transactionId"]
 
 
 def test_create_without_attendees_sends_nothing_and_recurring_uses_local_time_and_zone():

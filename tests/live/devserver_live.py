@@ -159,8 +159,11 @@ async def _dev_calendar(body: dict = Body(default={})):
     app.state.calendar_transport = httpx.MockTransport(g)
     if body.get("down") is not None:
         g.down = bool(body["down"])
+    if body.get("lose_create_reply"):
+        g.lose_create_reply = True
     if body.get("reset") or not g.events:
         g.events.clear()
+        g.sent.clear()
         now = utcnow().replace(minute=0, second=0, microsecond=0)
         mb = "alice@corp.test"
         def span(day, h, mi=0, minutes=45):
@@ -195,6 +198,7 @@ async def _dev_calendar(body: dict = Body(default={})):
         out["items"] = {k: {"subject": e.get("subject"), "location": (e.get("location") or {}).get("displayName"), "cancelled": bool(e.get("isCancelled")), "start": e["start"]["dateTime"][:16], "end": e["end"]["dateTime"][:16],
                             "attendees": [a["emailAddress"]["address"] for a in e.get("attendees") or []], "body": ((e.get("body") or {}).get("content") or "")[:3000]} for k, e in g.events.items()}
         out["posts"] = [p for m, p in g.calls if m in ("POST", "PATCH", "DELETE")]
+        out["organizer_confirmations"] = len(g.sent)
     return out
 
 
