@@ -1,6 +1,6 @@
 import { call, h } from "./ui";
 
-type Info = { id: string; caller: string; room: string; org: string };
+type Info = { id: string; caller: string; room: string; organization: string };
 
 void call<Info | null>("shell:incoming:data").then((info) => {
   if (!info) return;
@@ -11,7 +11,7 @@ void call<Info | null>("shell:incoming:data").then((info) => {
       h("div", { class: "incoming-details" },
         h("b", { title: info.caller }, info.caller || "Вас зовут во встречу"),
         info.room && h("span", { title: info.room }, info.room),
-        info.org && h("span", { title: info.org }, info.org),
+        info.organization && h("span", { title: info.organization }, info.organization),
       ),
       h("div", { class: "incoming-actions" },
         h("button", { class: "btn", on: { click: choose(false) } }, "Отклонить"),

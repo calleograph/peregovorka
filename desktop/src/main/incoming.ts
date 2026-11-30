@@ -36,18 +36,19 @@ export class IncomingCalls {
     if (this.current?.key === key) this.win?.destroy();
   }
 
-  data(): { id: string; caller: string; room: string; org: string } | null {
+  data(): { id: string; caller: string; room: string; organization: string } | null {
     if (!this.current) return null;
     const { org, call } = this.current;
-    if (this.ctx.eff().notifications.hideContent) return { id: call.id, caller: "", room: "", org: "" };
-    return { id: call.id, caller: call.caller, room: call.room, org: org.rec.name };
+    if (this.ctx.eff().notifications.hideContent) return { id: call.id, caller: "", room: "", organization: "" };
+    return { id: call.id, caller: call.caller, room: call.room, organization: org.rec.name };
   }
 
   choose(id: unknown, accept: unknown): void {
     const current = this.current;
     if (!current || id !== current.call.id || typeof accept !== "boolean") return;
+    const { org, call } = current;
     this.win?.destroy();
-    if (current.call.expiresAt > Date.now()) this.action(current.org, current.call.id, accept);
+    if (call.expiresAt > Date.now()) this.action(org, call.id, accept);
   }
 
   private next(): void {
