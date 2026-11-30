@@ -241,6 +241,14 @@ jobs:
           for c in docker nginx git; do if command -v "$c" >/dev/null 2>&1; then echo "::error::$c уже есть в чистом образе"; exit 1; fi; done
           cat /etc/os-release | head -3
       - uses: actions/checkout@v7
+      - name: Зеркало пакетов Ubuntu в Azure
+        if: startsWith(matrix.image, 'ubuntu:')
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+            if [ -f "$source" ]; then
+              sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$source"
+            fi
+          done
       - name: Установка зависимостей (как в install.sh)
         run: bash scripts/prereq.sh --install --profile standalone
       - name: Всё установлено
