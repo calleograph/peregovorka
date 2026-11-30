@@ -16,7 +16,7 @@ vblock() { awk '/^  livekit-egress:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$COMPOSE";
 t "video: compose — livekit-egress запускается только по профилю video" bash -c 'grep -q "profiles: \[\"video\"\]" <<<"$1"' _ "$(vblock)"
 t "video: compose — без публикуемых портов, host-сети и privileged" bash -c '! grep -Eq "^    ports:|network_mode: *host|privileged" <<<"$1"' _ "$(vblock)"
 t "video: compose — секреты из .env, том записей смонтирован как /out" bash -c 'grep -q "api_secret: \${LIVEKIT_API_SECRET" <<<"$1" && grep -q "password: \${REDIS_PASSWORD" <<<"$1" && grep -q "recordings:/out" <<<"$1"' _ "$(vblock)"
-t "video: compose — права ограничены SYS_ADMIN (песочница Chrome), остановка дописывает запись" bash -c 'grep -q "SYS_ADMIN" <<<"$1" && grep -q "stop_grace_period" <<<"$1"' _ "$(vblock)"
+t "video: compose — песочница Chrome через seccomp, остановка дописывает запись" bash -c '! grep -Eq "^    cap_add:|SYS_ADMIN" <<<"$1" && grep -q "enable_chrome_sandbox: true" <<<"$1" && grep -q "seccomp=./livekit/egress-chrome-seccomp.json" <<<"$1" && test -f "$2/deployment/livekit/egress-chrome-seccomp.json" && grep -q "stop_grace_period" <<<"$1"' _ "$(vblock)" "$ROOT"
 
 t "video.sh status при выключенной видеозаписи: объясняет, как включить" bash -c 'out="$(env -i PATH="$PATH" HOME="$TMP" bash "$1/scripts/video.sh" status --env "$2" 2>&1)"; grep -q "выключена" <<<"$out" && grep -q "video.sh enable" <<<"$out"' _ "$ROOT" "$VP/env"
 t "video.sh enable без root и без --yes отказывается" bash -c '[ "$(id -u)" -eq 0 ] && exit 0; ! env -i PATH="$PATH" HOME="$TMP" bash "$1/scripts/video.sh" enable --env "$2" >/dev/null 2>&1' _ "$ROOT" "$VP/env"
