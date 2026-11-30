@@ -192,6 +192,15 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 12px; backgroun
 .ind .btn.stop { background: #cc3535; border-color: #cc3535; color: #fff; }
 .ind .btn.stop:hover { background: #a52a22; }
 
+.incoming { display: grid; gap: 8px; padding: 16px; }
+.incoming h1 { font-size: 18px; }
+.incoming-details { display: grid; min-width: 0; line-height: 1.4; }
+.incoming-details > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.incoming-details span { color: var(--muted); }
+.incoming-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.btn.incoming-accept { color: #fff; background: #147443; border-color: #147443; }
+.btn.incoming-accept:hover:not(:disabled) { background: #105e36; border-color: #105e36; }
+
 /* узкое окно (малый экран или крупный масштаб Windows): вкладки настроек уже, при совсем узком — над разделом */
 @media (max-width: 880px) {
   .settings { grid-template-columns: 172px minmax(0, 1fr); }

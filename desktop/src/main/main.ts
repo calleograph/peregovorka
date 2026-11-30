@@ -1,6 +1,6 @@
 // Главный процесс Peregovorka для Windows. Схема доверия:
 //  • app://shell/* — доверенная локальная оболочка из пакета приложения (боковая панель, мастер, настройки, диагностика, выбор экрана) — preload-shell;
-//  • страницы серверов организаций — недоверенное удалённое содержимое в отдельных разделах, песочница, мост preload-org с тремя действиями;
+//  • страницы серверов организаций — недоверенное содержимое в отдельных разделах, песочница, ограниченный мост preload-org;
 //  • каждая IPC-команда проверяет отправителя: окно, главный фрейм и адрес (для организации — её origin).
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { execFile } from "node:child_process";
@@ -12,6 +12,7 @@ import { shellFile } from "../common/shellfile";
 import { normalizeServerUrl, safeRoute, sameOrigin, externalAllowed } from "../common/urls";
 import type { Ctx } from "./ctx";
 import { collect, type Devices } from "./diagnostics";
+import { IncomingCalls } from "./incoming";
 import { Log } from "./log";
 import { Notifier } from "./notify";
 import { Orgs, type Org, type PageState } from "./orgs";
@@ -120,6 +121,12 @@ async function boot(): Promise<void> {
   const picker = new ScreenPicker(ctx, () => main.win);
   const indicator = new Indicator(ctx);
   const notifier = new Notifier(ctx, (o, route) => { focusOrg(o); if (route) navigate(o, route); });
+  const incoming = new IncomingCalls(ctx, (o, callId, accept) => {
+    const wc = o.view?.webContents;
+    if (!wc || wc.isDestroyed() || !bridgeReady.has(wc.id) || o.status !== "online") return;
+    if (accept) focusOrg(o);
+    orgs.command(o, { type: accept ? "call-answer" : "call-decline", callId });
+  });
   const childWindows = new Set<BrowserWindow>();
   orgs = new Orgs(ctx, {
     attach: (v) => main.attach(v),
@@ -203,8 +210,9 @@ async function boot(): Promise<void> {
   }
 
   // ---------------------------------------------------------------- IPC: проверка отправителя
-  function shellSender(e: IpcMainEvent | IpcMainInvokeEvent, role: "main" | "picker" | "indicator"): boolean {
-    const w = role === "main" ? main.win : role === "picker" ? picker.win : indicator.win;
+  const shellWindows = { main, picker, indicator, incoming };
+  function shellSender(e: IpcMainEvent | IpcMainInvokeEvent, role: keyof typeof shellWindows): boolean {
+    const w = shellWindows[role].win;
     const f = e.senderFrame;
     const ok = !!w && !w.isDestroyed() && e.sender.id === w.webContents.id && !!f && f === e.sender.mainFrame && f.url.startsWith("app://shell/");
     if (!ok) log.warn("ipc.rejected", { role, url: (f?.url || "").slice(0, 80) });
@@ -216,7 +224,7 @@ async function boot(): Promise<void> {
     if (!o || !f || f !== e.sender.mainFrame || !sameOrigin(f.url, o.rec.origin)) { log.warn("ipc.org_rejected", { url: (f?.url || "").slice(0, 80) }); return null; }
     return o;
   }
-  const handle = (ch: string, role: "main" | "picker" | "indicator", fn: (e: IpcMainInvokeEvent, a: Record<string, unknown>) => unknown) =>
+  const handle = (ch: string, role: keyof typeof shellWindows, fn: (e: IpcMainInvokeEvent, a: Record<string, unknown>) => unknown) =>
     ipcMain.handle(ch, (e, a) => (shellSender(e, role) ? fn(e, (a && typeof a === "object" ? a : {}) as Record<string, unknown>) : null));
   const str = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : "");
 
@@ -312,6 +320,8 @@ async function boot(): Promise<void> {
   handle("shell:picker:data", "picker", () => picker.data());
   handle("shell:picker:choose", "picker", (_e, a) => picker.finish(typeof a.id === "string" ? a.id : null, a.audio === true));
   handle("shell:indicator:data", "indicator", () => indicator.info);
+  handle("shell:incoming:data", "incoming", () => incoming.data());
+  handle("shell:incoming:choose", "incoming", (_e, a) => incoming.choose(a.id, a.accept));
   handle("shell:indicator:act", "indicator", (_e, a) => {
     const call = orgs.list.find((o) => o.state.inCall || o.state.sharing);
     if (!call) return;
@@ -320,7 +330,17 @@ async function boot(): Promise<void> {
     else if (a.act === "leave") orgs.command(call, { type: "leave-meeting" });
   });
 
-  // мост страницы организации: уведомление, состояние, готовность к командам
+  // мост страницы организации: уведомления, вызовы, состояние, готовность к командам
+  ipcMain.on("org:call-present", (e, c) => {
+    const o = orgSender(e);
+    if (!o || o.view?.webContents !== e.sender || !bridgeReady.has(e.sender.id)) return;
+    if (orgs.active === o && main.page === "org" && main.win.isVisible() && !main.win.isMinimized() && main.win.isFocused()) return;
+    incoming.present(o, c);
+  });
+  ipcMain.on("org:call-dismiss", (e, id) => {
+    const o = orgSender(e);
+    if (o?.view?.webContents === e.sender) incoming.dismiss(o, id);
+  });
   ipcMain.on("org:notify", (e, n) => {
     const o = orgSender(e);
     if (!o || !n || typeof n !== "object") return;

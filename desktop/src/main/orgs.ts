@@ -469,7 +469,7 @@ export class Orgs {
   }
 
   /** Команда странице организации (переход, открыть чаты, покинуть встречу, остановить показ экрана). Путь проверяется ещё раз. */
-  command(o: Org, cmd: { type: string; route?: string }): void {
+  command(o: Org, cmd: { type: string; route?: string; callId?: string }): void {
     const wc = o.view?.webContents;
     if (!wc || wc.isDestroyed()) return;
     if (cmd.type === "navigate") {

@@ -40,7 +40,7 @@ await build({ ...common, entryPoints: [join(root, "src/main/main.ts")], outfile:
 for (const p of ["shell", "org"]) {
   await build({ ...common, entryPoints: [join(root, `src/preload/${p}.ts`)], outfile: join(out, `preload-${p}.js`), format: "cjs", external: ["electron"] });
 }
-for (const page of ["app", "picker", "indicator"]) {
+for (const page of ["app", "picker", "indicator", "incoming"]) {
   await build({ ...common, platform: "browser", target: "chrome130", entryPoints: [join(root, `src/shell/${page}.ts`)], outfile: join(out, "shell", `${page}.js`), format: "esm",
     loader: { ".woff2": "file", ".svg": "dataurl" }, assetNames: "fonts/[name]" });
 }

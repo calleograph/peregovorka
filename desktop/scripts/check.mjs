@@ -11,13 +11,16 @@
 //       запоминание выбора, понятная диагностика отказа микрофона, отсутствие ошибок в консоли. Настоящее оборудование (USB, Bluetooth, встроенный микрофон) здесь не проверяется
 //   node scripts/check.mjs caps     --app ...   встроенный Chromium умеет всё, что нужно встрече и трансляции: WebRTC (VP8/VP9/H.264/Opus), сквозное шифрование, показ экрана,
 //       MSE с H.264/AAC (просмотр эфира), AudioWorklet (шумоподавление), плавающее окно, версия Chromium не ниже порога. Сторож при обновлении Electron: сборка с «не тем» браузером не пройдёт
+//   node scripts/check.mjs incoming --app dev   вызов в фоновый клиент, кнопки ответа, приватность и срок действия (подставная страница организации)
 //   node scripts/check.mjs update   --app <exe> --pfx feed.pfx --feed dir --next X.Y.Z   (CI Windows) проверить → скачать → установить
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, createReadStream, existsSync } from "node:fs";
+import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { launch, page, sleep, ROOT } from "./cdp.mjs";
+import { launch, page, pages, sleep, ROOT } from "./cdp.mjs";
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = (k, d) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i + 1] : d; };
@@ -392,9 +395,80 @@ async function update() {
   }
 }
 
+async function incoming() {
+  if (APP !== "dev") throw new Error("incoming требует запуск из исходников");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end("<!doctype html><title>Тестовый сервер</title>");
+    } else if (req.url === "/api/v1/desktop/info" || req.url === "/api/v1/auth/me") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ product: "peregovorka", api: 1, server_version: "0.81.0", trust_days: 0, user: {} }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const app = launch(APP, { profile, extra: ["--allow-http-loopback", "--hidden"] });
+  const popupUrl = "app://shell/incoming.html";
+  try {
+    const shell = await page();
+    if (!(await shell.until(WELCOME, 10))) throw new Error("Первый запуск не завершился");
+    const added = await shell.js(`window.pg.call("shell:add", {url: ${JSON.stringify(origin)}, name: "Тестовая организация"})`);
+    if (!added?.ok) throw new Error(`Тестовая организация недоступна: ${JSON.stringify(added)}`);
+    const org = await page(9333, origin, 10);
+    if (!(await org.until("!!window.peregovorkaDesktop", 5))) throw new Error("Мост организации не загрузился");
+    await org.js("window.peregovorkaDesktop.onCommand(c => window.answer = c)");
+    const present = async (ms = 15_000) => {
+      const id = randomUUID();
+      await org.js(`window.peregovorkaDesktop.presentCall({id: "${id}", caller: "Алексей Тестов", room: "Отдел продаж", expiresAt: Date.now() + ${ms}})`);
+      return id;
+    };
+    const open = async () => {
+      const w = await page(9333, popupUrl, 10);
+      if (!(await w.until("!!document.querySelector('.incoming-accept')", 5))) throw new Error("Нет кнопки ответа");
+      return w;
+    };
+    const gone = async () => {
+      for (let i = 0; i < 30; i++) {
+        if (!(await pages(9333, popupUrl)).length) return true;
+        await sleep(100);
+      }
+      return false;
+    };
+    const first = await present();
+    let popup = await open();
+    check("вызов в скрытое окно: видны сотрудник и комната", (await popup.text()).includes("Алексей Тестов\nОтдел продаж"));
+    await popup.shot(join(OUT, "21-incoming.png"));
+    await popup.click("Отклонить");
+    check("отклонение передаёт исходный идентификатор", await org.until(`window.answer?.type === 'call-decline' && window.answer?.callId === '${first}'`, 5));
+    check("окно закрывается после ответа", await gone());
+    await shell.js("window.pg.call('shell:settings', { notifications: { hideContent: true, sound: false } })");
+    const cancelled = await present();
+    popup = await open();
+    check("при скрытых уведомлениях имя и комната не видны", !(await popup.text()).includes("Алексей Тестов") && !(await popup.text()).includes("Отдел продаж"));
+    await org.js(`window.peregovorkaDesktop.dismissCall("${cancelled}")`);
+    check("окно закрывается по отмене с сервера", await gone());
+    await present(2000);
+    await open();
+    check("просроченный звонок закрывается сам", await gone());
+    const accepted = await present();
+    popup = await open();
+    await popup.click("Принять");
+    check("кнопка принятия передаёт исходный идентификатор странице организации", await org.until(`window.answer?.type === 'call-answer' && window.answer?.callId === '${accepted}'`, 5));
+    check("окно принятого вызова закрывается", await gone());
+    org.close();
+    shell.close();
+  } finally {
+    app.kill();
+    server.close();
+  }
+}
+
 try {
-  const run = { firstrun, offline, shots, av, caps, update }[mode];
-  if (!run) throw new Error("режим: firstrun | offline | shots | av | caps | update");
+  const run = { firstrun, offline, shots, av, caps, update, incoming }[mode];
+  if (!run) throw new Error("режим: firstrun | offline | shots | av | caps | update | incoming");
   await run();
 } catch (e) {
   check("проверка выполнена без исключений", false, e?.stack ?? e);

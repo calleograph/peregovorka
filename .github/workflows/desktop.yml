@@ -49,6 +49,8 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: "24" }
       - run: npm ci
+      - name: Входящий вызов в фоновом клиенте
+        run: node build.mjs && node scripts/check.mjs incoming --app dev --out out/preview
       - name: Предварительная сборка и проверки (npm run preview)
         run: npm run preview
       - uses: actions/upload-artifact@v7

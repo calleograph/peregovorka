@@ -37,7 +37,7 @@ export class ScreenPicker {
       }
       return;
     }
-    sources = sources.filter((s) => !s.name.startsWith("Peregovorka — индикатор"));
+    sources = sources.filter((s) => !/^Peregovorka — (индикатор|входящий вызов)/.test(s.name));
     // Wayland: экран или окно человек уже выбрал в системном окне (XDG Desktop Portal, захват через PipeWire) — getSources вернул только выбранное.
     // Второе окно выбора не показываем; пусто — отказался в системном окне.
     if (waylandSession(process.env, process.platform) && sources.length <= 1) {
