@@ -431,6 +431,8 @@ async function incoming() {
       if (!(await w.until("!!document.querySelector('.incoming-accept')", 5))) throw new Error("Нет кнопки ответа");
       return w;
     };
+    // Дать CDP подтвердить выполнение до того, как обработчик кнопки уничтожит окно.
+    const choose = (w, accept) => w.js(`setTimeout(() => document.querySelector(${JSON.stringify(accept ? ".incoming-accept" : ".incoming-actions button")}).click(), 150)`);
     const gone = async () => {
       for (let i = 0; i < 30; i++) {
         if (!(await pages(port, popupUrl)).length) return true;
@@ -442,7 +444,7 @@ async function incoming() {
     let popup = await open();
     check("вызов в скрытое окно: видны сотрудник и комната", (await popup.text()).includes("Алексей Тестов\nОтдел продаж"));
     await popup.shot(join(OUT, "21-incoming.png"));
-    await popup.click("Отклонить");
+    await choose(popup, false);
     check("отклонение передаёт исходный идентификатор", await org.until(`window.answer?.type === 'call-decline' && window.answer?.callId === '${first}'`, 5));
     check("окно закрывается после ответа", await gone());
     await shell.js("window.pg.call('shell:settings', { notifications: { hideContent: true, sound: false } })");
@@ -456,7 +458,7 @@ async function incoming() {
     check("просроченный звонок закрывается сам", await gone());
     const accepted = await present();
     popup = await open();
-    await popup.click("Принять");
+    await choose(popup, true);
     check("кнопка принятия передаёт исходный идентификатор странице организации", await org.until(`window.answer?.type === 'call-answer' && window.answer?.callId === '${accepted}'`, 5));
     check("окно принятого вызова закрывается", await gone());
     org.close();
