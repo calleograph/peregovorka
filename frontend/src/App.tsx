@@ -1,3 +1,4 @@
+import { IncomingCalls } from "./calls/IncomingCalls";
 import { watchTables } from "./stackTables";
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -196,6 +197,7 @@ function StaffApp() {
       </div>
       {help && <HelpDialog onClose={() => setHelp(false)} />}
       <ChatHost userId={me.user.id} />
+      <IncomingCalls key={me.user.id} userId={me.user.id} />
       <CookieNotice />
     </div>
   );

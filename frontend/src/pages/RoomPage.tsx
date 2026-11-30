@@ -1,3 +1,4 @@
+import { InviteEmployee } from "../calls/InviteEmployee";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import MeetingClock from "../components/MeetingClock";
 import { useNavigate, useParams } from "react-router-dom";
@@ -107,7 +108,7 @@ function qualityTitle(q: QualityState): string {
   return parts.join(" · ") + ". Звук всегда в приоритете.";
 }
 
-export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: { guest?: GuestSession; selfName?: string; roomIdOverride?: string; roomInfo?: Room | null }) {
+export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, expectedMeeting, answeredCall }: { expectedMeeting?: string; answeredCall?: boolean; guest?: GuestSession; selfName?: string; roomIdOverride?: string; roomInfo?: Room | null }) {
   const { roomId: routeRoomId = "" } = useParams();
   // адрес в строке — технический идентификатор комнаты; для запросов к серверу RoomRoute передаёт её UUID
   const roomId = guest ? guest.info.room.id : (roomIdOverride ?? routeRoomId);
@@ -388,8 +389,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
       if (firstJoinRef.current) { firstJoinRef.current = false; return g.info; }
       return api.guest.rejoin();
     }
-    return api.join(roomId, pw);
-  }, [roomId]);
+    return api.join(roomId, pw, expectedMeeting);
+  }, [roomId, expectedMeeting]);
 
   useEffect(() => { leavingRef.current = false; return () => { void teardown(true); }; }, [teardown]);
 
@@ -829,7 +830,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
     // Критический путь — Room.connect. Всё независимое идёт рядом: микрофон (getUserMedia, включая запрос разрешения) начинается
     // немедленно и не ждёт подключения; канал событий (WebSocket) открывает TranscriptPanel при появлении комнаты.
     // микрофон при входе: руководитель презентации — как выбрал на экране входа (в том числе «выключен»); везде остальное — как раньше (по настройке комнаты)
-    const wantMic = wantMicOnJoin({ presentation: !!info.client.presentation, canManage: !!info.client.can_manage, muteOnJoin: !!info.client.mute_on_join, chosen: pre?.micOn });
+    const wantMic = !answeredCall && wantMicOnJoin({ presentation: !!info.client.presentation, canManage: !!info.client.can_manage, muteOnJoin: !!info.client.mute_on_join, chosen: pre?.micOn });
     tl.mark("gumStart");
     // «микрофон по умолчанию выключен» (настройка переговорки): звук не запрашиваем и не включаем — пользователь включит сам
     const mayPublishMic = (info.client.sources ?? ALL_SOURCES).includes("microphone") && !(info.client.presentation && !info.client.can_manage);        // выступающему со словом микрофон сам не включается и не запрашивается: он решает сам
@@ -859,7 +860,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
       if (wantMic && mayPublishMic) void enableMic();
       const lk = roomRef.current;
       if (lk && pre?.speakerId) void lk.switchActiveDevice("audiooutput", pre.speakerId).catch(() => undefined);
-      if (lk && pre?.camOn && info.room.camera_allowed && (info.client.sources ?? ALL_SOURCES).includes("camera")) void lk.localParticipant.setCameraEnabled(true, pre.camId ? { deviceId: pre.camId } : undefined).then(refresh).catch((e) => fail("camera", "cam", "camera_failed", e));
+      if (lk && !answeredCall && pre?.camOn && info.room.camera_allowed && (info.client.sources ?? ALL_SOURCES).includes("camera")) void lk.localParticipant.setCameraEnabled(true, pre.camId ? { deviceId: pre.camId } : undefined).then(refresh).catch((e) => fail("camera", "cam", "camera_failed", e));
     } catch (e) {
       const reached = signalReachedRef.current;
       const m = describeMediaError(e, "connect", { stage: reached ? "media" : "server" });
@@ -882,11 +883,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
 
   // Гость уже прошёл проверку оборудования — входим сразу. Отложенный запуск переживает двойной вызов эффектов (StrictMode).
   useEffect(() => {
-    if (!guest) return;
+    if (!guest && !answeredCall) return;
     const t = window.setTimeout(() => { void connect(); }, 0);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guest]);
+  }, [guest, answeredCall]);
 
   // Закрытие/перезагрузка вкладки во время встречи — только после подтверждения: соединение с комнатой оборвётся.
   useEffect(() => {
@@ -1281,6 +1282,18 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
   const onHw = (p: PreJoinHw & { micOk: boolean }) => setPreJoin({ micId: p.micId, speakerId: p.speakerId, camId: p.camId, camOn: p.camOn, micOn: p.micOn });
   const tl = timeline.current;
   const done = { prepare: tl.metrics().join_api_ms, server: tl.metrics().signaling_connect_ms, media: tl.metrics().ice_connect_ms };
+  if (!join && answeredCall) {
+    return <section className="prejoin card">
+      <h1>{roomInfo?.name || "Вход по вызову"}</h1>
+      {error && <p className="alert error" role="alert">{error}</p>}
+      {needPassword ? <form onSubmit={(e) => { e.preventDefault(); if (!busy) void connect(password); }}>
+        <label>Пароль переговорки<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <button className="btn primary" disabled={busy}>Войти во встречу</button>
+      </form> : busy || !error ? <p role="status">Подключаемся к встрече…</p> : <button className="btn primary" onClick={() => void connect()}>Повторить вход</button>}
+      <p className="muted small">Микрофон и камера при входе выключены.</p>
+      {!busy && <button className="btn ghost" onClick={() => navigate("/")}>К списку переговорок</button>}
+    </section>;
+  }
   if (!join && guest) {
     return (
       <section className="prejoin card">
@@ -1439,6 +1452,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo }: 
     <div className={`room-wrap ${tCollapsed ? "tcollapsed" : ""} ${focus ? "board-focus" : ""}`} style={style}>
       <section className={`stage ${recording && !ended ? "is-recording" : ""}`}>
         <div className="room-head row">
+          {!guest && !ended && <InviteEmployee key={join.meeting_id} meetingId={join.meeting_id} />}
           <RoomIcon name={room.name} icon={room.icon} size={28} className="room-head-icon" />
           <h1>{room.name}</h1>
           {room.lifetime === "temporary" && <span className="badge" title="Комната существует, пока идёт встреча, и закрывается сама через несколько минут после выхода всех. Материалы остаются в «Истории»">Временная переговорка</span>}

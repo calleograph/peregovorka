@@ -1,11 +1,13 @@
 // Платформенный слой приложения Peregovorka для Windows (desktop/). В браузере `desktop` = null и всё ниже ничего не делает.
 // Мост даёт странице только три действия: уведомление Windows, состояние (непрочитанные, встреча, показ экрана, тема) и приём команд приложения.
 
-export type DesktopCommand = { type: "navigate" | "chats" | "leave-meeting" | "stop-share" | string; route?: string };
+export type DesktopCommand = { type: "navigate" | "chats" | "leave-meeting" | "stop-share" | string; route?: string; callId?: string };
 type DesktopState = { unread?: number; inCall?: boolean; sharing?: boolean; mic?: boolean; theme?: "light" | "dark"; ws?: string };
 type Bridge = {
   api: number; version: string; platform: string;
   notify(n: { tag: string; title: string; body?: string; route?: string; kind?: "chat" | "mention" | "meeting" | "info" }): void;
+  presentCall?(call: { id: string; caller: string; room: string; expiresAt: number }): void;
+  dismissCall?(id: string): void;
   setState(s: DesktopState): void;
   onCommand(cb: (c: DesktopCommand) => void): void;
   /** Только в приложении версии с настройкой оборудования (1.3 и новее): выбранные устройства и обработка звука, системные настройки звука Windows. */

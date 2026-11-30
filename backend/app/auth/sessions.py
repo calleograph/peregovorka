@@ -148,20 +148,34 @@ class SessionStore:
     async def get(self, session_id: str | None, *, touch: bool = True) -> SessionData | None:
         if not session_id or len(session_id) > 200:
             return None
-        raw = await self._r.get(_key(session_id))
+        return await self._get_by_key(_key(session_id), touch=touch)
+
+    async def active_for_user(self, user_id: str) -> list[SessionData]:
+        """Внутренняя проверка доступа по сессиям сотрудника без обновления срока и без выдачи ключей."""
+        if await self._r.exists(f"user:inactive:{user_id}"):
+            return []
+        out = []
+        for key in await self._r.zrange(self._idx(user_id), 0, -1):
+            data = await self._get_by_key(key, touch=False)
+            if data is not None and data.user_id == user_id:
+                out.append(data)
+        return out
+
+    async def _get_by_key(self, key: str, *, touch: bool) -> SessionData | None:
+        raw = await self._r.get(key)
         if raw is None:
             return None
         data = SessionData(**json.loads(raw))
         now = time.time()
         if now - data.created_at > self._s.session_absolute_timeout_seconds or \
                 now - data.last_seen > self._s.session_idle_timeout_seconds:
-            await self._r.delete(_key(session_id))
+            await self._r.delete(key)
             return None
         if touch and now - data.last_seen > 30:  # не пишем в Redis на каждый запрос
             data.last_seen = now
             remaining = int(self._s.session_absolute_timeout_seconds - (now - data.created_at))
             ttl = max(1, min(self._s.session_idle_timeout_seconds, remaining))
-            await self._r.set(_key(session_id), json.dumps(asdict(data), ensure_ascii=False), ex=ttl)
+            await self._r.set(key, json.dumps(asdict(data), ensure_ascii=False), ex=ttl)
         return data
 
     async def destroy(self, session_id: str | None) -> None:

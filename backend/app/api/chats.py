@@ -141,7 +141,7 @@ async def people(request: Request, q: str = Query("", max_length=100), su: Sessi
     return await _people(request, db, su, q)
 
 
-async def _people(request: Request, db: AsyncSession, su: SessionUser, q: str) -> dict:
+async def _people(request: Request, db: AsyncSession, su: SessionUser, q: str, *, include_groups: bool = True) -> dict:
     q = q.strip()
     if len(q) < 2:
         return {"users": [], "groups": [], "directory": None}
@@ -156,8 +156,11 @@ async def _people(request: Request, db: AsyncSession, su: SessionUser, q: str) -
     groups: list[dict] = []
     directory_state = "ok"
     try:
-        found, groups = await asyncio.gather(asyncio.to_thread(request.app.state.directory.search, "user", q, 20),
-                                             asyncio.to_thread(request.app.state.directory.search, "group", q, 10))
+        if include_groups:
+            found, groups = await asyncio.gather(asyncio.to_thread(request.app.state.directory.search, "user", q, 20),
+                                                 asyncio.to_thread(request.app.state.directory.search, "group", q, 10))
+        else:
+            found = await asyncio.to_thread(request.app.state.directory.search, "user", q, 20)
         me = (await db.get(User, su.user_id))
         refs = [str(e.get("ref") or "").lower() for e in found if e.get("ref")]
         blocked = set((await db.execute(select(func.lower(User.ad_guid)).where(func.lower(User.ad_guid).in_(refs), User.is_active.is_(False)))).scalars()) if refs else set()

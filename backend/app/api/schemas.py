@@ -79,6 +79,7 @@ class RoomOut(BaseModel):
 
 class JoinIn(BaseModel):
     password: str | None = Field(default=None, max_length=256, repr=False)
+    expected_meeting_id: uuid.UUID | None = None
 
 
 class ClientConfig(BaseModel):

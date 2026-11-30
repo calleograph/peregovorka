@@ -1,3 +1,4 @@
+import { publishRoomCall, userChannelReady, type RoomCall } from "../calls/roomCalls";
 // Состояние чатов вкладки: список переписок, открытые ленты, непрочитанные, папки, сокет событий, присутствие, уведомления.
 // Один экземпляр на вкладку (useChats). Сокет — тот же /api/v1/ws, личный канал (`subscribe_user`); после обрыва — переподключение
 // с нарастающей паузой и догрузка пропущенного по REST (повторы отбрасываются по id).
@@ -54,6 +55,9 @@ class ChatStore {
     this.started = true;
     this.stopped = false;
     const gen = ++this.gen;
+    // Личный канал доставляет вызовы даже сотрудникам с отключёнными чатами.
+    window.addEventListener("online", this.retryNow);
+    this.connect();
     try {
       const config = await chatApi.config();
       if (gen !== this.gen) return;
@@ -61,11 +65,10 @@ class ChatStore {
       if (!config.enabled) return;
     } catch { if (gen === this.gen) this.set({ ready: true, enabled: false }); return; }
     await Promise.all([this.refreshList(), this.refreshFolders()]);
-    if (gen !== this.gen) return;            // за время загрузки запуск отменили или начали заново — сокет откроет новый запуск
+    if (gen !== this.gen) return;
     for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) window.addEventListener(ev, this.touch, { passive: true });
     document.addEventListener("visibilitychange", this.onVisible);
-    window.addEventListener("online", this.retryNow);
-    this.connect();
+    this.presence();
     const was = ss.get();
     if (was) this.openWindow(was.current && this.state.items.some((c) => c.id === was.current) ? was.current : null);
   }
@@ -81,7 +84,7 @@ class ChatStore {
     for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) window.removeEventListener(ev, this.touch);
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("online", this.retryNow);
-    this.set({ items: [], unread: 0, convs: {}, open: false, current: null, ready: false });
+    this.set({ items: [], unread: 0, convs: {}, open: false, current: null, ready: false, enabled: false, config: null, toasts: [] });
   }
 
   private touch = () => {
@@ -104,6 +107,7 @@ class ChatStore {
     this.ws = ws;
     ws.onopen = () => { ws.send(JSON.stringify({ type: "subscribe_user" })); };
     ws.onmessage = (e) => {
+      if (ws !== this.ws) return;
       let ev: Record<string, unknown>;
       try { ev = JSON.parse(String(e.data)); } catch { return; }
       if (ev.type === "subscribed_user") {
@@ -113,10 +117,12 @@ class ChatStore {
         window.clearInterval(this.pinger);
         this.pinger = window.setInterval(() => { this.wsSend({ type: "ping" }); this.presence(); }, PING_MS);
         this.presence();
-        if (resync) void this.resync();
+        userChannelReady();
+        if (resync && this.state.enabled) void this.resync();
         return;
       }
-      this.onEvent(ev);
+      if ((ev.type === "room_call" || ev.type === "room_call_update") && ev.call) publishRoomCall(ev.call as RoomCall);
+      else if (this.state.enabled) this.onEvent(ev);
     };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
@@ -137,7 +143,7 @@ class ChatStore {
 
   /** Присутствие: только при видимой вкладке и недавнем действии — действующая, но неактивная сессия «в сети» не делает. */
   private presence(): void {
-    if (document.visibilityState === "visible" && Date.now() - this.lastActivity < ACTIVE_MS) this.wsSend({ type: "presence", active: true });
+    if (this.state.enabled && document.visibilityState === "visible" && Date.now() - this.lastActivity < ACTIVE_MS) this.wsSend({ type: "presence", active: true });
   }
 
   /** После переподключения: список заново, в загруженных лентах — всё новее последнего известного сообщения. */

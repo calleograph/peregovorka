@@ -1,0 +1,16 @@
+.incoming-calls { position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); right: max(16px, env(safe-area-inset-right)); z-index: 100; width: min(365px, calc(100% - 32px)); display: grid; gap: 8px; max-height: 90dvh; overflow-y: auto; }
+.incoming-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.incoming-line, .call-progress, .call-people li { display: flex; align-items: center; gap: 10px; }
+.incoming-line svg { color: var(--accent); }
+.incoming-card p { margin: 8px 0 12px; }
+.call-picker { display: grid; gap: 10px; min-width: 0; }
+.call-picker label { display: grid; gap: 5px; }
+.call-picker input { width: 100%; }
+.call-picker p { margin: 0; }
+.call-progress { justify-content: space-between; flex-wrap: wrap; }
+.call-people { list-style: none; padding: 0; margin: 0; max-height: min(360px, 48vh); overflow: auto; }
+.call-people li { justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.call-people li > div { min-width: 0; overflow-wrap: anywhere; }
+.call-people small { display: block; color: var(--muted); }
+.invite-employee { display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 900px) { .invite-employee span { display: none; } }

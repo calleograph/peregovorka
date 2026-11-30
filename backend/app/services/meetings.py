@@ -106,7 +106,8 @@ class MeetingService:
             return None
         return (await self.settings_svc.get(db, "general")).temp_room_grace_minutes * 60      # type: ignore[attr-defined]
 
-    async def join(self, db: AsyncSession, room_id: uuid.UUID, su: SessionUser, password: str | None, *, client_id: str = "", device_kind: str = "") -> JoinResult:
+    async def join(self, db: AsyncSession, room_id: uuid.UUID, su: SessionUser, password: str | None, *, client_id: str = "", device_kind: str = "",
+                   expected_meeting_id: uuid.UUID | None = None) -> JoinResult:
         closed = await db.get(Room, room_id, options=(joinedload(Room.acl), joinedload(Room.moderators)))     # ACL и руководители — тем же запросом
         if closed is not None and closed.lifecycle == "closed" and acl_allows(closed, su):
             raise JoinError("room_closed", "Временная переговорка закрыта. Материалы встречи — в «Истории».", 410)
@@ -121,9 +122,11 @@ class MeetingService:
             # трансляционная комната: пароль выступающего нужен остальным; владелец, руководители и администраторы входят по своим правам (пароль им не выдаётся и не заменяет права)
             await self._check_room_password(room, su, password)
 
-        if await self._r.exists(self._kick_key(room.id, su.user_id)):
+        if await self.kicked(room.id, su.user_id):
             raise JoinError("removed_from_meeting", "Руководитель встречи удалил вас из комнаты. Попробуйте войти позже.", 403)
         meeting = await self._active_meeting(db, room.id)
+        if expected_meeting_id is not None and (meeting is None or meeting.id != expected_meeting_id):
+            raise JoinError("meeting_ended", "Встреча, на которую вас позвали, уже завершена.", 410)
         created = False
         if meeting is not None and await self.was_removed(db, meeting.id, su.user_id):
             raise JoinError("removed_from_meeting", "Руководитель удалил вас из этой встречи.", 403)
@@ -622,6 +625,9 @@ class MeetingService:
     @staticmethod
     def _kick_key(room_id: uuid.UUID | str, user_id: uuid.UUID | str) -> str:
         return f"kicked:{room_id}:{user_id}"
+
+    async def kicked(self, room_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        return bool(await self._r.exists(self._kick_key(room_id, user_id)))
 
     async def floor_has(self, meeting_id: uuid.UUID, identity: str) -> bool:
         return bool(await self._r.sismember(self._floor_key(meeting_id), identity))

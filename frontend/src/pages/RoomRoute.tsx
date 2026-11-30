@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type ApiError, type RoomRef } from "../api";
 import RoomPage from "./RoomPage";
 import BroadcastChooser from "../components/BroadcastChooser";
@@ -12,7 +12,10 @@ export default function RoomRoute({ selfName }: { selfName?: string }) {
   const { roomId: ref = "" } = useParams();
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
-  const [room, setRoom] = useState<RoomRef | null>(null);
+  const { search, state } = useLocation();
+  const expected = sp.get("meeting_id") || undefined;
+  const [resolved, setRoom] = useState<{ ref: string; room: RoomRef } | null>(null);
+  const room = resolved?.ref === ref ? resolved.room : null;
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -20,11 +23,11 @@ export default function RoomRoute({ selfName }: { selfName?: string }) {
     setError("");
     api.resolveRoom(ref).then((r) => {
       if (!alive) return;
-      setRoom(r);
-      if (!r.canonical) navigate(`/rooms/${r.slug}`, { replace: true });
+      setRoom({ ref, room: r });
+      if (!r.canonical) navigate(`/rooms/${r.slug}${search}`, { replace: true, state });
     }).catch((e) => { if (alive) setError((e as ApiError).message); });
     return () => { alive = false; };
-  }, [ref, navigate]);
+  }, [ref, navigate, search, state]);
 
   if (error) return <div className="alert error">{error} <Link to="/">К списку переговорок</Link></div>;
   if (!room) return <div className="muted">Загрузка…</div>;
@@ -34,7 +37,7 @@ export default function RoomRoute({ selfName }: { selfName?: string }) {
   // трансляционная комната: сначала роль — «Выступающий» (обычный вход, ссылка с ?as=speaker сразу ведёт сюда) или «Зритель» (лёгкая страница просмотра)
   if (room.room?.room_type === "broadcast" && room.room.live_enabled && sp.get("as") !== "speaker") {
     return <BroadcastChooser name={room.name} live={!!room.room.live} viewers={room.room.live_viewers ?? 0} watch={room.live_watch ?? null} hasPassword={!!room.room.has_password}
-      onSpeaker={() => setSp({ as: "speaker" }, { replace: true })} onViewer={() => room.live_watch && navigate(room.live_watch)} />;
+      onSpeaker={() => setSp((params) => { params.set("as", "speaker"); return params; }, { replace: true, state })} onViewer={() => room.live_watch && navigate(room.live_watch)} />;
   }
-  return <RoomPage key={room.id} roomIdOverride={room.id} roomInfo={room.room} selfName={selfName} />;
+  return <RoomPage key={room.id + (expected ?? "")} roomIdOverride={room.id} expectedMeeting={expected} answeredCall={!!expected && state?.answeredMeeting === expected} roomInfo={room.room} selfName={selfName} />;
 }

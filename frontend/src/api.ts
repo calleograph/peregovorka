@@ -1041,7 +1041,7 @@ export const api = {
   resolveRoom: (ref: string) => request<RoomRef>("GET", `/rooms/resolve/${encodeURIComponent(ref)}`),
   temporaryPolicy: () => request<TempRoomPolicy>("GET", "/rooms/temporary/policy"),
   createTemporaryRoom: (name: string) => request<Room>("POST", "/rooms/temporary", { name }),
-  join: (roomId: string, password?: string) => request<JoinInfo>("POST", `/rooms/${roomId}/join`, { password: password || null }),
+  join: (roomId: string, password?: string, expectedMeeting?: string) => request<JoinInfo>("POST", `/rooms/${roomId}/join`, { password: password || null, ...(expectedMeeting ? { expected_meeting_id: expectedMeeting } : {}) }),
   leave: (meetingId: string) => request<void>("POST", `/meetings/${meetingId}/leave`),
   /** Руководитель комнаты: выключить микрофоны у всех участников (кроме себя) или у одного. */
   muteAll: (meetingId: string) => request<{ muted: number }>("POST", `/meetings/${meetingId}/moderation/mute-all`),
