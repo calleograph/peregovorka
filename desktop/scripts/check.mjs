@@ -410,14 +410,15 @@ async function incoming() {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const app = launch(APP, { profile, extra: ["--allow-http-loopback", "--hidden"] });
+  const port = 9335;
+  const app = launch(APP, { port, profile, extra: ["--allow-http-loopback", "--hidden"] });
   const popupUrl = "app://shell/incoming.html";
   try {
-    const shell = await page();
+    const shell = await page(port);
     if (!(await shell.until(WELCOME, 10))) throw new Error("Первый запуск не завершился");
     const added = await shell.js(`window.pg.call("shell:add", {url: ${JSON.stringify(origin)}, name: "Тестовая организация"})`);
     if (!added?.ok) throw new Error(`Тестовая организация недоступна: ${JSON.stringify(added)}`);
-    const org = await page(9333, origin, 10);
+    const org = await page(port, origin, 10);
     if (!(await org.until("!!window.peregovorkaDesktop", 5))) throw new Error("Мост организации не загрузился");
     await org.js("window.peregovorkaDesktop.onCommand(c => window.answer = c)");
     const present = async (ms = 15_000) => {
@@ -426,13 +427,13 @@ async function incoming() {
       return id;
     };
     const open = async () => {
-      const w = await page(9333, popupUrl, 10);
+      const w = await page(port, popupUrl, 10);
       if (!(await w.until("!!document.querySelector('.incoming-accept')", 5))) throw new Error("Нет кнопки ответа");
       return w;
     };
     const gone = async () => {
       for (let i = 0; i < 30; i++) {
-        if (!(await pages(9333, popupUrl)).length) return true;
+        if (!(await pages(port, popupUrl)).length) return true;
         await sleep(100);
       }
       return false;
@@ -461,7 +462,10 @@ async function incoming() {
     org.close();
     shell.close();
   } finally {
-    app.kill();
+    if (process.platform === "win32" && app.pid && app.exitCode === null) {
+      // npm запускает Electron через cmd.exe. Завершение только cmd оставляет дочернее приложение.
+      try { execFileSync("taskkill.exe", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" }); } catch { app.kill(); }
+    } else app.kill();
     server.close();
   }
 }
