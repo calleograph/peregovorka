@@ -1,22 +1,19 @@
 import { useEffect, useState } from "react";
 import { api, type ApiError, type UpdateChanges } from "../../api";
 import { Modal } from "../../components/Dialogs";
-import { MarkdownInline } from "../../components/Markdown";
+import { Markdown, MarkdownInline } from "../../components/Markdown";
 
 const ALERT_TITLE: Record<string, string> = {
   db: "Схема базы данных", port: "Сетевые порты", restart: "Перезапуск LiveKit", manual: "Ручное действие", download: "Загрузка при обновлении", breaking: "Убирается прежнее поведение",
   config: "Конфигурация",
 };
 
-/** Что изменилось между установленной и доступной версиями (или в конкретном прошедшем обновлении): сначала важное, затем по смыслу. */
-export function ChangesView({ data }: { data: UpdateChanges }) {
+/** Сначала условия обновления, затем описание каждого выпуска. */
+export function ChangesView({ data, notes }: { data: UpdateChanges; notes?: string }) {
   const hasImportant = data.important.length > 0 || data.facts.length > 0;
+  const source = notes || data.notes;
   return (
     <div className="changes">
-      <p style={{ margin: "0 0 8px" }}>
-        Установлено: <b>{data.installed ?? "—"}</b> · Доступно: <b>{data.available ?? "—"}</b>
-        {data.versions.length > 1 && <span className="muted small"> · версии: {data.versions.slice().reverse().join(", ")}</span>}
-      </p>
       {hasImportant && (
         <div className="alert error" role="alert" style={{ marginBottom: 10 }}>
           <b>Обратите внимание перед обновлением</b>
@@ -28,22 +25,26 @@ export function ChangesView({ data }: { data: UpdateChanges }) {
           </ul>
         </div>
       )}
-      {data.empty && <p className="muted">В описании релиза изменений между этими версиями не найдено. Технический список — «Технический список» в разделе обновлений.</p>}
-      {data.groups.map((g) => (
-        <section key={g.id} style={{ marginBottom: 10 }}>
-          <h4 style={{ margin: "8px 0 2px" }}>{g.title}</h4>
-          <ul style={{ margin: 0, paddingLeft: 20 }}>
-            {g.items.map((it, i) => <li key={i}>{it.alerts.length > 0 && <span className="badge warn" title={it.alerts.map((k) => data.alert_text[k] ?? k).join(" ")}>важно </span>} <MarkdownInline source={it.text} /> <span className="muted small">({it.version})</span></li>)}
-          </ul>
-        </section>
-      ))}
-      <p className="muted small">Источник — CHANGELOG.md проекта (тот же текст, что в описании релиза на GitHub).</p>
+      {source ? <div className="changelog"><Markdown source={source} /></div>
+        : data.empty ? <p className="muted">Описания изменений для этого перехода нет.</p>
+        : data.versions.map((version) => (
+          <section key={version}>
+            <h3>Версия {version}</h3>
+            {data.groups.map((group) => {
+              const items = group.items.filter((item) => item.version === version);
+              return items.length > 0 && <section key={group.id}>
+                <h4>{group.title}</h4>
+                <ul>{items.map((item, i) => <li key={i}><MarkdownInline source={item.text} /></li>)}</ul>
+              </section>;
+            })}
+          </section>
+        ))}
     </div>
   );
 }
 
 /** Окно «Что нового»: текущие изменения (передаются готовыми) либо сохранённые для перехода версий из истории. */
-export default function ChangesDialog({ data, from, to, onClose, footer }: { data?: UpdateChanges | null; from?: string; to?: string; onClose: () => void; footer?: React.ReactNode }) {
+export default function ChangesDialog({ data, notes, from, to, onClose, footer }: { data?: UpdateChanges | null; notes?: string; from?: string; to?: string; onClose: () => void; footer?: React.ReactNode }) {
   const [saved, setSaved] = useState<UpdateChanges | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -55,7 +56,7 @@ export default function ChangesDialog({ data, from, to, onClose, footer }: { dat
     <Modal title={data ? "Что нового в обновлении" : `Что изменилось: ${from} → ${to}`} onClose={onClose} wide>
       {err && <div className="alert info">{err}</div>}
       {!d && !err && <div className="muted">Загрузка…</div>}
-      {d && <ChangesView data={d} />}
+      {d && <ChangesView data={d} notes={notes} />}
       <div className="row" style={{ marginTop: 10 }}>{footer}<button className="btn ghost" onClick={onClose}>Закрыть</button></div>
     </Modal>
   );

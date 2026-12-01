@@ -107,6 +107,10 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
   const healthFail = finishedBad && !isRepair && oc?.update === "ok" && oc?.health === "fail";
   const st = (v?: string) => (v === "ok" ? <span className="badge ok">успешно</span> : v === "fail" || v === "failed" ? <span className="badge warn">ошибка</span> : v === "skipped" ? <span className="badge">пропущено</span> : <span className="badge">нет данных</span>);
   const behind = rem?.behind ?? 0;
+  const releaseNotes = rem?.changelog?.trim() ?? "";
+  const [latestNotes, olderNotes] = releaseNotes.split(/\n(?=## \d+\.\d+\.\d+(?:\s|$))/, 2);
+  const previewNotes = latestNotes.replace(/^## \d+\.\d+\.\d+[^\S\n]*(?:\n+|$)/, "").trim();
+  const hasImportant = !!ov?.changes && (ov.changes.important.length > 0 || ov.changes.facts.length > 0);
 
   return (
     <section className="updates">
@@ -122,7 +126,7 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
           <div><div className="l">Установлено на сервере</div><div className="v small-v">{ov ? versionLabel(ov.installed.version, ov.installed.commit) : "—"}</div>
             {ov?.last_success && <div className="l">последнее успешное обновление: {fmt(new Date(ov.last_success.at * 1000).toISOString())} · {attemptRoute(ov.last_success)} · {ov.last_success.source === "web" ? "из веб-интерфейса" : "из терминала"}</div>}
             <div className="l">{unknownBuild ? <span className="badge warn" title="Образ собран без данных Git — вероятно, вручную командой docker compose build">собран вне штатного обновления</span> : ov?.installed.built_at && ov.installed.built_at !== "unknown" ? `сборка ${ov.installed.built_at}` : ""}</div></div>
-          <div><div className="l">Опубликовано на GitHub (ветка main)</div><div className="v small-v">{rem?.ok ? (rem.remote_version ? versionLabel(rem.remote_version, rem.remote) : shortCommit(rem.remote)) : "—"}</div>
+          <div><div className="l">Опубликовано на GitHub</div><div className="v small-v">{rem?.ok ? (rem.remote_version ? versionLabel(rem.remote_version, rem.remote) : shortCommit(rem.remote)) : "—"}</div>
             <div className="l">{rem ? `проверено ${ago(rem.age_s)}` : "проверка ещё не выполнялась"}</div></div>
           <div><div className="l">Помощник обновлений</div>
             <div className="v small-v"><HelperBadge h={ov?.helper} /></div>
@@ -145,16 +149,16 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
         {rem?.ok && behind === 0 && ov?.deploy.consistent && <div className="alert ok">Установлена актуальная редакция проекта{ov ? ` (версия ${ov.installed.version})` : ""}.</div>}
         {rem?.ok && behind > 0 && (
           <div className="upd-available">
-            <div className="alert info"><b>Доступно обновление{rem.remote_version && ov && rem.remote_version !== ov.installed.version ? `: версия ${ov.installed.version} → ${rem.remote_version}` : ""}</b>
-              {ov?.changes && !ov.changes.empty && (
-                <div className="changelog small">
-                  {ov.changes.groups.map((g) => `${g.title}: ${g.items.length}`).join(" · ")}
-                  {(ov.changes.important.length > 0 || ov.changes.facts.length > 0) && <b className="field-err"> · есть важные изменения — откройте «Что нового»</b>}
-                </div>
+            <section className="alert upd-release" aria-labelledby="available-update-title">
+              <h3 id="available-update-title" className="upd-available-title">Доступно обновление{rem.remote_version && ov && rem.remote_version !== ov.installed.version ? ` до версии ${rem.remote_version}` : ""}</h3>
+              {previewNotes ? <div className="changelog"><Markdown source={previewNotes} /></div>
+                : <p>Описание для этого обновления отсутствует. <a href="https://github.com/calleograph/peregovorka/releases" target="_blank" rel="noopener noreferrer">Описания выпусков на GitHub</a></p>}
+              {ov?.changes && (olderNotes || hasImportant) && (
+                <button className="btn mini" onClick={() => setChangesOpen(true)}>
+                  {hasImportant ? "Что учесть перед обновлением" : "Все изменения по версиям"}
+                </button>
               )}
-              {!ov?.changes && rem.changelog && <div className="changelog"><b>Что нового</b><Markdown source={rem.changelog} /></div>}
-              <details className="muted small"><summary>Технический список: {behind} {behind === 1 ? "изменение" : behind < 5 ? "изменения" : "изменений"} в репозитории</summary>
-              <ul className="commits">{rem.commits.slice(0, 12).map((c) => <li key={c.sha}><code>{c.sha}</code> <span className="muted small">{c.date}</span> {c.subject}</li>)}{behind > 12 && <li className="muted">…и ещё {behind - 12}</li>}</ul></details></div>
+            </section>
             <div className="row chips-info">
               {rem.migrations_changed > 0 && <span className="badge warn" title="Будет создана резервная копия базы, миграции применятся автоматически">изменения схемы БД: {rem.migrations_changed}</span>}
               {rem.env_example_changed && <span className="badge" title="Новые безопасные параметры дописываются в .env автоматически; остальные показываются списком">есть новые параметры .env</span>}
@@ -183,11 +187,8 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
         </div>
         {(ov?.active_meetings ?? 0) > 0 && <div className="alert error">Сейчас идут встречи: {ov?.active_meetings}. Обновление их прервёт.</div>}
         <div className="row">
-          {behind > 0 && ov?.changes && (
-            <button className="btn" onClick={() => setChangesOpen(true)} title="Что изменится между установленной и доступной версиями">Что нового{ov.changes.important.length + ov.changes.facts.length > 0 ? " ⚠" : ""}</button>
-          )}
           <button className="btn primary" disabled={!ov?.can_update || !!busy} onClick={() => setConfirm(true)}
-                  title={ov?.can_update ? "Запустить scripts/update.sh на сервере" : ov?.reasons.join(" ")}>⬆ Обновить проект{behind > 0 ? ` (${behind})` : ""}</button>
+                  title={ov?.can_update ? "Запустить обновление на сервере" : ov?.reasons.join(" ")}>Обновить проект</button>
           {behind === 0 && rem?.ok && ov?.can_update && <span className="muted small">{ov.deploy.consistent ? "Новых изменений нет; обновление пересоберёт и проверит текущую редакцию." : "Новых изменений нет; обновление завершит развёртывание текущей редакции."}</span>}
           {!ov?.can_update && ov?.reasons.map((r) => <span key={r} className="muted small">{r}</span>)}
         </div>
@@ -276,8 +277,8 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
       <div className="card"><ComponentsTable /></div>
 
       {changesOpen && ov?.changes && (
-        <ChangesDialog data={ov.changes} onClose={() => setChangesOpen(false)}
-          footer={<button className="btn primary" disabled={!ov.can_update || !!busy} onClick={() => { setChangesOpen(false); setConfirm(true); }}>⬆ Обновить проект</button>} />
+        <ChangesDialog data={ov.changes} notes={releaseNotes} onClose={() => setChangesOpen(false)}
+          footer={<button className="btn primary" disabled={!ov.can_update || !!busy} onClick={() => { setChangesOpen(false); setConfirm(true); }}>Обновить проект</button>} />
       )}
       {histChanges && <ChangesDialog from={histChanges.from} to={histChanges.to} onClose={() => setHistChanges(null)} />}
       {confirm && (

@@ -94,7 +94,7 @@ cmd_release() {
   if [ "$(changelog_top_version "$CL")" = "$new" ] && ! changelog_unreleased "$CL" | grep -q .; then
     :  # раздел новой версии уже написан вручную, накопленного в Unreleased нет
   elif changelog_has_unreleased "$CL"; then
-    [ -n "$(changelog_unreleased "$CL")" ] || die "раздел Unreleased в CHANGELOG.md пуст: опишите заметные изменения (или одну строку «Исправление отдельных ошибок.»)"
+    [ -n "$(changelog_unreleased "$CL")" ] || die "раздел Unreleased в CHANGELOG.md пуст: опишите, что конкретно изменится для пользователя или администратора"
     # накопленное попадает в раздел новой версии, а пустой «Unreleased» остаётся сверху для следующей
     local tmp; tmp="$(mktemp)"
     awk -v h="## $new ($today)" '/^## +([Uu]nreleased|[Нн]е выпущено)/ && !d { print; print ""; print h; d = 1; next } { print }' "$CL" > "$tmp" && cat "$tmp" > "$CL"; rm -f "$tmp"

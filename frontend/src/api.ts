@@ -756,7 +756,7 @@ export interface AutoUpdateInfo {
   from_version: string | null; to_version: string | null; last: AutoUpdateLast | null; next_run_at: string | null; installed: string;
 }
 export interface UpdateChanges {
-  installed: string | null; available: string | null; versions: string[]; empty: boolean; saved_at?: number; by?: string;
+  installed: string | null; available: string | null; versions: string[]; empty: boolean; notes?: string; saved_at?: number; by?: string;
   groups: { id: string; title: string; items: { version: string; text: string; alerts: string[] }[] }[];
   important: { version: string; kinds: string[]; text: string }[]; facts: { kind: string; text: string }[]; alert_text: Record<string, string>;
 }

@@ -394,7 +394,8 @@ def test_changelog_subheadings_set_the_group_and_continuations_join():
 def test_overview_has_changes_and_run_saves_them_for_the_history(client):
     d = chan(client)
     heartbeat(d)
-    remote(d, current_version="0.6.0", remote_version="0.6.1", changelog=CHANGELOG.split("## 0.6.0")[0])
+    notes = CHANGELOG.split("## 0.6.0")[0]
+    remote(d, current_version="0.6.0", remote_version="0.6.1", changelog=notes)
     login(client, "root")
     o = client.get(U).json()
     assert o["changes"]["installed"] == "0.6.0" and o["changes"]["available"] == "0.6.1" and o["changes"]["important"]
@@ -402,6 +403,7 @@ def test_overview_has_changes_and_run_saves_them_for_the_history(client):
     assert client.post(f"{U}/run", json={"confirm": True}).status_code == 200
     saved = client.get(f"{U}/changes", params={"from": "0.6.0", "to": "0.6.1"}).json()
     assert saved["by"] == "root" and saved["versions"] == ["0.6.1"] and saved["groups"]
+    assert saved["notes"] == notes
     row = {"at": time.time(), "started": time.time() - 60, "result": "ok", "stage": "", "from_version": "0.6.0", "to_version": "0.6.1",
            "from_commit": "a", "to_commit": "b", "source": "web", "by": "root"}
     (d / "history.ndjson").write_text(json.dumps(row) + "\n", encoding="utf-8")

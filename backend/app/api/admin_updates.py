@@ -124,9 +124,12 @@ async def run_update(request: Request, body: dict[str, Any] = Body(default_facto
         raise HTTPException(status_code=409, detail="Исполнитель обновлений на сервере не запущен — обновите командой ./scripts/update.sh на сервере")
     if st.get("state") in upd.BUSY_STATES or st["request_pending"]:
         raise HTTPException(status_code=409, detail="Обновление или исправление уже выполняется либо ожидает запуска")
-    ch_data = changes_of(ch.remote(), request.app.state.settings.app_version)
+    remote = ch.remote()
+    ch_data = changes_of(remote, request.app.state.settings.app_version)
     if ch_data and ch_data.get("installed") and ch_data.get("available"):
-        ch.save_changes(ch_data["installed"], ch_data["available"], {**ch_data, "saved_at": int(time.time()), "by": su.sam_account_name})      # для «Истории обновлений»
+        ch.save_changes(ch_data["installed"], ch_data["available"], {
+            **ch_data, "notes": str((remote or {}).get("changelog") or ""), "saved_at": int(time.time()), "by": su.sam_account_name,
+        })
     try:
         rid = ch.request("update", by=su.sam_account_name, force_build=force_build, pull=pull)
     except OSError as exc:
