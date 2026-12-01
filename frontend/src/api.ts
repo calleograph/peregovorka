@@ -850,12 +850,12 @@ export const leaveOnUnload = (meetingId: string): void => keepalivePost(guestTok
 /** Участник покинул страницу завершённой встречи: временный доступ к ней прекращается. grace: страницу скрыл браузер, это может быть и обновление (F5), сервер ждёт её возвращения. */
 export const releaseOnUnload = (meetingId: string, grace = false): void => keepalivePost(`/meetings/${meetingId}/release${grace ? "?grace=1" : ""}`);
 
-async function request<T>(method: string, path: string, body?: unknown, captcha?: string | CaptchaAnswer, attempt = 0): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, captcha?: string | CaptchaAnswer, attempt = 0, guestSession = guestToken): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json", "X-Client-Id": clientId() };
   if (typeof captcha === "string" && captcha) headers["X-Captcha"] = captcha;
   else if (captcha && typeof captcha === "object") { headers["X-Captcha-Id"] = captcha.id; headers["X-Captcha-Answer"] = captcha.answer; }
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (guestToken) headers["X-Guest-Token"] = guestToken;
+  if (guestSession) headers["X-Guest-Token"] = guestSession;
   else if (method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
   let res: Response;
   try {
@@ -863,7 +863,7 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
   } catch {
     throw new ApiError(0, "network", "Нет связи с сервером");
   }
-  if (res.status === 401 && !path.startsWith("/auth/")) onUnauthorized?.();
+  if (res.status === 401 && guestSession === guestToken && !path.startsWith("/auth/")) onUnauthorized?.();
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -877,7 +877,7 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
         // визуальная CAPTCHA: пользователь вводит символы с картинки; после неверного ответа сервер выдаёт новую картинку (до 5 попыток подряд)
         if (attempt < 5) {
           const given = await askCaptcha(d.challenge, captchaNote(d.reason));
-          if (given) return request<T>(method, path, body, given, attempt + 1);
+          if (given) return request<T>(method, path, body, given, attempt + 1, guestSession);
         }
         throw new ApiError(428, "captcha_cancelled", attempt >= 5 ? "Проверка не пройдена. Повторите попытку позже." : "Проверка «я не робот» не пройдена.", ra);
       }
@@ -885,7 +885,7 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
         // вычислительная CAPTCHA (если администратор выбрал её): решаем задачу в браузере (доли секунды) и повторяем запрос один раз
         let solved = "";
         try { solved = await solveCaptcha(d.challenge as CaptchaChallenge); } catch { /* ниже — обычная ошибка */ }
-        if (solved) return request<T>(method, path, body, solved, attempt + 1);
+        if (solved) return request<T>(method, path, body, solved, attempt + 1, guestSession);
       }
     }
     throw new ApiError(res.status, code, message ?? `Ошибка ${res.status}`, ra, typeof d === "object" && d ? (d as Record<string, unknown>) : undefined);
@@ -1292,7 +1292,7 @@ export const api = {
     join: (token: string, contact: { display_name: string; email: string | null; materials_consent: boolean }, password?: string, acceptedDocuments: string[] = []) =>
       request<GuestJoinInfo>("POST", `/guest/room/${encodeURIComponent(token)}/join`, { ...contact, password: password || null, accepted_documents: acceptedDocuments }),
     rejoin: () => request<GuestJoinInfo>("POST", "/guest/session/rejoin"),
-    leave: () => request<void>("POST", "/guest/session/leave"),
+    leave: (session?: string) => request<void>("POST", "/guest/session/leave", undefined, undefined, 0, session),
   },
 
   legal: {

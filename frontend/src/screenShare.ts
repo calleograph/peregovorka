@@ -42,8 +42,8 @@ function baseScreenShareOptions(profile: ScreenProfile, withAudio: boolean, ecoK
              publish: { ...o.publish, screenShareEncoding: { ...enc, maxBitrate: Math.round(enc.maxBitrate * 1.6) } } };
   }
   const p = ScreenSharePresets;
-  const common = { audio: withAudio, systemAudio: withAudio ? ("include" as const) : ("exclude" as const), surfaceSwitching: "include" as const,
-                   selfBrowserSurface: "exclude" as const, suppressLocalAudioPlayback: true };
+  const common = { audio: withAudio ? { restrictOwnAudio: true } : false, systemAudio: "exclude" as const, surfaceSwitching: "include" as const,
+                   selfBrowserSurface: "exclude" as const };
   switch (profile) {
     case "eco":
       return {
@@ -73,8 +73,10 @@ function baseScreenShareOptions(profile: ScreenProfile, withAudio: boolean, ecoK
 }
 
 /** Параметры показа экрана: всегда один слой (см. выше). */
-export function screenShareOptions(profile: ScreenProfile, withAudio: boolean, ecoKbps: number = ECO.kbps, maxHeight = 1080): ReturnType<typeof baseScreenShareOptions> {
+export function screenShareOptions(profile: ScreenProfile, withAudio: boolean, ecoKbps: number = ECO.kbps, maxHeight = 1080, desktopSystemAudio = false): ReturnType<typeof baseScreenShareOptions> {
   const o = baseScreenShareOptions(profile, withAudio, ecoKbps, maxHeight);
+  if (withAudio && desktopSystemAudio) o.capture.systemAudio = "include";
+  if (withAudio && !desktopSystemAudio) o.capture.surfaceSwitching = "exclude";
   return { ...o, publish: { ...o.publish, simulcast: false, screenShareSimulcastLayers: [] } };
 }
 

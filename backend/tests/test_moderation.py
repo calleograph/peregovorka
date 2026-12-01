@@ -37,7 +37,14 @@ def test_moderator_group_can_enter_and_gets_the_flag_while_participants_do_not(c
     assert _join(client, "root", room["id"])["client"]["can_moderate"] is True, "администратор сервера — руководитель любой комнаты"
 
 
-def test_mute_all_and_mute_one_by_moderator_and_admin(client, calls):
+def test_mute_all_and_mute_one_by_moderator_and_admin(client, calls, monkeypatch):
+    sent = []
+
+    async def publish(redis, meeting_id, event):
+        if event["type"] == "mic_stopped":
+            sent.append((str(meeting_id), event))
+
+    monkeypatch.setattr("app.api.moderation.events.publish", publish)
     room = room_with_moderator(client)
     a = _join(client, "alice", room["id"])
     c = _join(client, "carol", room["id"])
@@ -46,8 +53,10 @@ def test_mute_all_and_mute_one_by_moderator_and_admin(client, calls):
     r = client.post(f"/api/v1/meetings/{mid}/moderation/mute-all")
     assert r.status_code == 200 and r.json() == {"muted": 2}
     assert calls[-1]["exclude"] == {c["identity"]}, "сам руководитель не заглушается"
+    assert sent[-1][0] == mid and sent[-1][1]["identities"] == ["u-fake1", "u-fake2"]
     r = client.post(f"/api/v1/meetings/{mid}/moderation/mute", json={"identity": a["identity"]})
     assert r.status_code == 200 and calls[-1]["only"] == {a["identity"]}
+    assert sent[-1][0] == mid and sent[-1][1]["identities"] == [a["identity"]]
     login(client, "root")
     assert client.post(f"/api/v1/meetings/{mid}/moderation/mute-all").status_code == 200
     actions = [x["action"] for x in client.get("/api/v1/admin/audit").json()]

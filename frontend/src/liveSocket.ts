@@ -22,10 +22,11 @@ export type LiveEvent =
   | { type: "share_stopped"; identity: string; by: string; blocked: boolean; was_sharing?: boolean; reason?: "limit"; limit?: number }
   | { type: "share_permission"; identity: string; allowed: boolean; by: string }
   | { type: "camera_stopped"; identity: string; by: string }
+  | { type: "mic_stopped"; identities: string[]; by: string }
   | { type: "mic_owner"; user_id: string; identity: string }
   | { type: "live_question"; id: string; status?: "new" | "done" | "hidden" };
 
-export const EVENT_TYPES = new Set(["mic_owner", "segment", "participant_joined", "participant_left", "meeting_ended", "recording_changed", "live_changed", "video_recording_changed", "transcription_changed", "floor_changed", "chat_message", "chat_typing", "chat_reaction", "hand_changed", "whiteboard_patch", "whiteboard_saved", "stage_changed", "share_stopped", "share_permission", "camera_stopped", "live_question"]);
+export const EVENT_TYPES = new Set(["mic_owner", "mic_stopped", "segment", "participant_joined", "participant_left", "meeting_ended", "recording_changed", "live_changed", "video_recording_changed", "transcription_changed", "floor_changed", "chat_message", "chat_typing", "chat_reaction", "hand_changed", "whiteboard_patch", "whiteboard_saved", "stage_changed", "share_stopped", "share_permission", "camera_stopped", "live_question"]);
 // Каждый тип из LiveEvent обязан быть здесь, иначе событие молча отбрасывается (так «рука» и «печатает» годами не доходили до остальных; охрана — liveEvents.test.ts)
 
 /** Подписчики событий встречи: чат и доска получают события от единственного сокета комнаты. */

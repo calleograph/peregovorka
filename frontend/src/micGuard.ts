@@ -31,6 +31,7 @@ export class MicGuard {
   private running = false;
   private busy = false;
   private reason = "";
+  private generation = 0;
 
   constructor(private readonly d: MicGuardDeps) {}
 
@@ -65,6 +66,7 @@ export class MicGuard {
   }
 
   stop(): void {
+    this.generation++;
     clearTimeout(this.timer); clearTimeout(this.silentTimer);
     this.running = false; this.busy = false; this.attempt = 0;
   }
@@ -79,18 +81,21 @@ export class MicGuard {
     if (!this.running || this.busy) return;
     if (!this.d.wanted()) { this.stop(); return; }
     this.busy = true;
+    const generation = this.generation;
     this.attempt++;
     try {
       await this.d.reopen();
     } catch (error) {
+      if (this.generation !== generation) return;
       this.busy = false;
-      if (!this.running) return;
+      if (!this.d.wanted()) { this.stop(); return; }
       if (this.attempt >= this.delays.length) { const attempts = this.attempt; this.stop(); this.d.onState({ phase: "failed", error, attempts }); return; }
       this.schedule();
       return;
     }
+    if (this.generation !== generation) return;
     this.busy = false;
-    if (!this.running) return;
+    if (!this.d.wanted()) { this.stop(); return; }
     const attempts = this.attempt;
     this.stop();
     this.d.onState({ phase: "recovered", attempts });

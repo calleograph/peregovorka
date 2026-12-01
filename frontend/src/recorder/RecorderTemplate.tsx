@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Room, RoomEvent, Track, type Participant, type RemoteTrack } from "livekit-client";
+import { Room, RoomEvent, Track, type Participant, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
+import { RemotePlayback } from "../audio/remotePlayback";
 import DrawioFrame, { DRAWIO_SRC_BARE, type FrameHandle } from "../board/DrawioFrame";
 import { BoardSync } from "../board/whiteboardSync";
 import { pickScene, type StageItem } from "./scene";
@@ -30,7 +31,6 @@ export default function RecorderTemplate() {
   const syncRef = useRef<BoardSync | null>(null);
   const lastSeq = useRef(0);
   const stateRef = useRef<SceneState | null>(null);
-  const audio = useRef(new Map<string, HTMLMediaElement>());
   const slot = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
@@ -51,14 +51,30 @@ export default function RecorderTemplate() {
   useEffect(() => {
     document.title = "Запись встречи";
     const url = q.get("url") ?? "", token = q.get("token") ?? "";
-    const onSub = (t: RemoteTrack) => { if (t.kind === Track.Kind.Audio) { const el = t.attach() as HTMLMediaElement; el.autoplay = true; document.body.appendChild(el); audio.current.set(t.sid ?? "", el); } bump(); };
-    const onUnsub = (t: RemoteTrack) => { t.detach().forEach((el) => el.remove()); audio.current.delete(t.sid ?? ""); bump(); };
-    room.on(RoomEvent.TrackSubscribed, onSub).on(RoomEvent.TrackUnsubscribed, onUnsub).on(RoomEvent.ParticipantConnected, bump).on(RoomEvent.ParticipantDisconnected, bump)
-        .on(RoomEvent.TrackMuted, bump).on(RoomEvent.TrackUnmuted, bump).on(RoomEvent.TrackPublished, bump).on(RoomEvent.TrackUnpublished, bump)
-        .on(RoomEvent.ActiveSpeakersChanged, bump)
-        .on(RoomEvent.Disconnected, () => { console.log("END_RECORDING"); });
-    room.connect(url, token, { autoSubscribe: true }).then(() => setConnected(true)).catch((e) => { console.error("rec: нет подключения к комнате", String(e)); });
-    return () => { void room.disconnect(); };
+    const playback = new RemotePlayback(() => document.body, () => false);
+    const onSub = (track: RemoteTrack, pub: RemoteTrackPublication, participant: Participant) => {
+      if (pub.track !== track) return;
+      playback.subscribe(track, pub, participant.identity);
+      bump();
+    };
+    const onUnsub = (track: RemoteTrack, pub: RemoteTrackPublication) => {
+      if (track.kind === Track.Kind.Audio) playback.unsubscribe(pub.trackSid, track);
+      bump();
+    };
+    const onDisconnect = () => { playback.clear(); console.log("END_RECORDING"); };
+    const sceneEvents = [RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.TrackMuted, RoomEvent.TrackUnmuted,
+      RoomEvent.TrackPublished, RoomEvent.TrackUnpublished, RoomEvent.ActiveSpeakersChanged] as const;
+    for (const event of sceneEvents) room.on(event, bump);
+    room.on(RoomEvent.TrackSubscribed, onSub).on(RoomEvent.TrackUnsubscribed, onUnsub).on(RoomEvent.Disconnected, onDisconnect);
+    let active = true;
+    room.connect(url, token, { autoSubscribe: true }).then(() => { if (active) setConnected(true); }).catch((e) => { if (active) console.error("rec: нет подключения к комнате", String(e)); });
+    return () => {
+      active = false;
+      room.off(RoomEvent.TrackSubscribed, onSub).off(RoomEvent.TrackUnsubscribed, onUnsub).off(RoomEvent.Disconnected, onDisconnect);
+      for (const event of sceneEvents) room.off(event, bump);
+      playback.clear();
+      void room.disconnect();
+    };
   }, [room, q]);
 
   // --- сцена: опрос сервера (устойчив к обрывам: пропущенный опрос — следующий приносит то же состояние)

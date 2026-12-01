@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.82.0",
- "reviewed_at": "2026-11-30",
+ "release": "0.83.0",
+ "reviewed_at": "2026-12-01",
  "components": [
   {
    "key": "livekit_server",
@@ -1620,7 +1620,7 @@
     "repo": "library/node",
     "suffix": "-alpine"
    },
-   "digest": "sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5",
+   "digest": "sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c",
    "note": "Вместе с Node поставляется npm 11.",
    "deferred": {
     "version": "26",
@@ -1963,7 +1963,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-11-30",
+  "checked_at": "2026-12-01",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [

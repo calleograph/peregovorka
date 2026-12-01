@@ -57,6 +57,25 @@ describe("восстановление микрофона", () => {
     expect(phases().at(-1)).toBe("recovered");
   });
 
+  it("устаревшая попытка после выключения не завершает новый цикл", async () => {
+    let complete!: () => void;
+    const reopen = vi.fn(() => new Promise<void>((resolve) => { complete = resolve; }));
+    const { g, phases } = setup(reopen);
+    g.lost("device_lost");
+    await vi.advanceTimersByTimeAsync(100);
+    const finishOld = complete;
+    g.stop();
+    g.lost("device_lost_again");
+    finishOld();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phases()).toEqual(["lost", "lost"]);
+    expect(g.active).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phases()).toEqual(["lost", "lost", "recovered"]);
+  });
+
   it("тишину от системы сообщает только после порога и снимает, когда звук вернулся", async () => {
     const { g, phases } = setup(async () => undefined);
     g.silent(true);

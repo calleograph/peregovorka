@@ -16,8 +16,10 @@ describe("screen share profiles", () => {
     expect(o.capture.contentHint).toBe("motion");
     expect(o.publish.degradationPreference).toBe("maintain-framerate");
     expect(o.publish.screenShareEncoding?.maxFramerate).toBe(30);
-    expect(o.capture.audio).toBe(true);
-    expect(o.capture.systemAudio).toBe("include");
+    expect(o.capture.audio).toEqual({ restrictOwnAudio: true });
+    expect(o.capture.systemAudio).toBe("exclude");
+    expect(screenShareOptions("motion", true, 800, 1080, true).capture.systemAudio).toBe("include");
+    expect(screenShareOptions("motion", false, 800, 1080, true).capture.systemAudio).toBe("exclude");
   });
 
   it("the three classic profiles use VP9 (unchanged by the eco profile)", () => {

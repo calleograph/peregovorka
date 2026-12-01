@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Room as LkRoom } from "livekit-client";
+import { Room as LkRoom, RoomEvent } from "livekit-client";
 import { reportEvent } from "../diagnostics";
 import { describeMediaError } from "../mediaErrors";
 import type { MicPrefs } from "../micPrefs";
@@ -12,32 +12,46 @@ const LABELS: Record<Kind, string> = { audioinput: "Микрофон", audiooutp
 const ACTION: Record<Kind, "mic" | "camera" | "device"> = { audioinput: "mic", videoinput: "camera", audiooutput: "device" };
 
 /** Выбор устройств во время встречи: микрофон, динамики (где поддерживается), камера. Ошибка показывается у самого списка. */
-export default function DevicePanel({ room, prefs, onPrefs, inline = false }: { room: LkRoom; prefs?: MicPrefs; onPrefs?: (p: MicPrefs, changed: string) => void; inline?: boolean }) {
+export default function DevicePanel({ room, selected, onDevice, prefs, onPrefs, inline = false }: {
+  room: LkRoom;
+  selected: Partial<Record<MediaDeviceKind, string>>;
+  onDevice: (room: LkRoom, kind: MediaDeviceKind, id: string) => Promise<boolean>;
+  prefs?: MicPrefs;
+  onPrefs?: (p: MicPrefs, changed: string) => void;
+  inline?: boolean;
+}) {
   const [devices, setDevices] = useState<Record<Kind, MediaDeviceInfo[]>>({ audioinput: [], audiooutput: [], videoinput: [] });
   const [active, setActive] = useState<Partial<Record<Kind, string>>>({});
   const [errs, setErrs] = useState<Partial<Record<Kind, string>>>({});
+  const [switching, setSwitching] = useState<Partial<Record<Kind, boolean>>>({});
 
   const load = useCallback(async () => {
     const kinds: Kind[] = ["audioinput", "audiooutput", "videoinput"];
     const lists = await Promise.all(kinds.map((k) => LkRoom.getLocalDevices(k, false).catch(() => [] as MediaDeviceInfo[])));
     setDevices({ audioinput: lists[0], audiooutput: lists[1], videoinput: lists[2] });
-    setActive(Object.fromEntries(kinds.map((k) => [k, room.getActiveDevice(k)])) as Partial<Record<Kind, string>>);
-  }, [room]);
+    setActive(Object.fromEntries(kinds.map((k) => [k, room.getActiveDevice(k) ?? selected[k]])) as Partial<Record<Kind, string>>);
+  }, [room, selected]);
 
   useEffect(() => {
     void load();
+    const update = (kind: MediaDeviceKind, id: string) => setActive((a) => ({ ...a, [kind]: id }));
+    room.on(RoomEvent.ActiveDeviceChanged, update);
     navigator.mediaDevices?.addEventListener?.("devicechange", load);
-    return () => navigator.mediaDevices?.removeEventListener?.("devicechange", load);
-  }, [load]);
+    return () => {
+      room.off(RoomEvent.ActiveDeviceChanged, update);
+      navigator.mediaDevices?.removeEventListener?.("devicechange", load);
+    };
+  }, [load, room]);
 
   const pick = async (kind: Kind, id: string) => {
     setErrs((e) => ({ ...e, [kind]: undefined }));
-    try { await room.switchActiveDevice(kind, id); setActive((a) => ({ ...a, [kind]: id })); }
+    setSwitching((s) => ({ ...s, [kind]: true }));
+    try { if (await onDevice(room, kind, id)) setActive((a) => ({ ...a, [kind]: id })); }
     catch (e) {
       const info = describeMediaError(e, ACTION[kind]);
       setErrs((x) => ({ ...x, [kind]: `Не удалось переключить «${LABELS[kind].toLowerCase()}»: ${info.message}` }));
       reportEvent("device_error", { reason: info.reason, detail: `switch ${kind}: ${String((e as Error)?.message ?? e)}` });
-    }
+    } finally { setSwitching((s) => ({ ...s, [kind]: false })); }
   };
 
   const kinds = (Object.keys(LABELS) as Kind[]).filter((k) => devices[k].length > 0 && (k !== "audiooutput" || "setSinkId" in HTMLMediaElement.prototype));
@@ -48,7 +62,7 @@ export default function DevicePanel({ room, prefs, onPrefs, inline = false }: { 
       <div className="cols">
         {kinds.map((k) => (
           <label key={k}>{LABELS[k]}
-            <select value={active[k] ?? ""} onChange={(e) => pick(k, e.target.value)}>
+            <select value={active[k] ?? ""} disabled={switching[k]} onChange={(e) => pick(k, e.target.value)}>
               {devices[k].map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `${LABELS[k]} ${i + 1}`}</option>)}
             </select>
             {errs[k] && <span className="field-err" role="alert">{errs[k]}</span>}

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth.deps import SessionUser, client_ip, get_db, require_user
 from ..auth.guests import Actor, require_actor
 from ..models import MEETING_LITE, Meeting
-from ..services import roles
+from ..services import events, roles
 from ..services.access import can_access_meeting, can_access_meeting_actor
 from ..services.audit import write_audit
 from ..services.meetings import JoinError
@@ -36,6 +36,8 @@ async def mute_all(meeting_id: uuid.UUID, request: Request, su: SessionUser = De
     done = await mute_microphones(request.app.state.settings, meeting.livekit_room, exclude={user_identity(su.user_id)})
     if done is None:
         raise HTTPException(status_code=503, detail="Сервер звонков недоступен — микрофоны не выключены")
+    if done:
+        await events.publish(request.app.state.redis, meeting.id, {"type": "mic_stopped", "identities": done, "by": su.display_name})
     request.app.state.journal.emit("room", "moderator_mute_all", user=su.sam_account_name, room=meeting.room.name, meeting_id=str(meeting.id),
                                    ip=client_ip(request), message=f"выключено микрофонов: {len(done)}", data={"muted": len(done)})
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="meeting.mute_all", target_type="meeting",
@@ -56,6 +58,8 @@ async def mute_one(meeting_id: uuid.UUID, request: Request, body: dict[str, Any]
     done = await mute_microphones(request.app.state.settings, meeting.livekit_room, only={identity})
     if done is None:
         raise HTTPException(status_code=503, detail="Сервер звонков недоступен — микрофон не выключен")
+    if done:
+        await events.publish(request.app.state.redis, meeting.id, {"type": "mic_stopped", "identities": done, "by": su.display_name})
     request.app.state.journal.emit("room", "moderator_mute", user=su.sam_account_name, room=meeting.room.name, meeting_id=str(meeting.id),
                                    ip=client_ip(request), message=f"участник {identity[:12]}: {'выключен' if done else 'микрофон уже был выключен'}",
                                    data={"target": identity, "muted": bool(done)})

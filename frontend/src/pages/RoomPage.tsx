@@ -28,6 +28,7 @@ import { FreezeDetector, JoinTimeline, RateMeter, metricsBody, publisherStats, n
 import { buildRoomOptions } from "../roomOptions";
 import { captureOptions, loadMicPrefs, saveMicPrefs, type MicPrefs } from "../micPrefs";
 import { MicGuard, type MicGuardState } from "../micGuard";
+import { publishPreparedMic, RoomMicOperations } from "../roomMic";
 import { applyNoiseMode, NOISE_HINT, NOISE_LABEL, NOISE_MODES } from "../audio/noiseMode";
 import { LEVELS, LEVEL_LABEL } from "../quality/adaptive";
 import { inDesktopClient } from "../clientInfo";
@@ -50,7 +51,9 @@ import { describeMediaError, isDeviceBusyError, isTransientConnectError, SCREEN_
 import { PROFILE_LABELS, PROFILE_ORDER, applyProfileLive, ecoReport, loadProfile, measureScreen, saveProfile, screenShareOptions, type ScreenProfile } from "../screenShare";
 import AudiencePanel from "../components/room/AudiencePanel";
 import { audienceLabel, sameList, splitStage } from "../presentation";
-import { desktopState, onDesktopCommand } from "../desktop";
+import { RemotePlayback } from "../audio/remotePlayback";
+import { ScreenCapture } from "../screenCapture";
+import { desktop, desktopState, onDesktopCommand } from "../desktop";
 
 // диалог настроек нужен только руководителю — грузится по требованию (вместе с общим для администрирования выбором доступа)
 const RoomManageDialog = lazy(() => import("../components/RoomManageDialog"));
@@ -67,8 +70,25 @@ const sharesFullText = (max: number) => max <= 1 ? "Сейчас экран уж
   : `Сейчас экран показывают ${max} участников — это предел. Место освободится, как только кто-то завершит показ.`;
 setLogLevel(LogLevel.warn);
 
+const desktopSystemAudio = desktop?.platform === "win32";
 const ALL_SOURCES = ["microphone", "camera", "screen_share", "screen_share_audio"];
 const MAX_REJOIN = 6;
+const joinOwners = new Map<string, symbol>();
+const micTrack = (room: LkRoom) => room.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack;
+const captureTrack = (track: LocalAudioTrack) => track.mediaStream?.getAudioTracks()[0] ?? track.mediaStreamTrack;
+const micIsLive = (room: LkRoom) => {
+  const track = micTrack(room);
+  return !!track && !track.isMuted && captureTrack(track).readyState === "live";
+};
+const micOptions = (prefs: MicPrefs, deviceId?: string) => ({ ...captureOptions(prefs), ...(deviceId ? { deviceId: { exact: deviceId } } : {}) });
+const deviceGone = (e: unknown) => e instanceof Error && (e.name === "NotFoundError" || e.name === "OverconstrainedError");
+const stopMicTransmission = (room: LkRoom) => {
+  const track = micTrack(room);
+  if (!track) return;
+  // Stop sending immediately, including while a processor change is in flight.
+  captureTrack(track).enabled = false;
+  return track.mute().catch(() => undefined);
+};
 /** Корзина участника 0..19 по идентификатору: стабильна, не требует случайных чисел. */
 const statBucket = (identity: string): number => { let h = 0; for (let i = 0; i < identity.length; i++) h = (h * 31 + identity.charCodeAt(i)) >>> 0; return h % 20; };
 const REFRESH_MS = 60;         // события звонка (вход, выход, дорожки, говорящий) сливаются в одно обновление списка: при сотнях участников — не по перерисовке на каждое
@@ -112,6 +132,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const { roomId: routeRoomId = "" } = useParams();
   // адрес в строке — технический идентификатор комнаты; для запросов к серверу RoomRoute передаёт её UUID
   const roomId = guest ? guest.info.room.id : (roomIdOverride ?? routeRoomId);
+  const joinKey = guest ? `guest:${guest.info.guest_id}` : roomId;
   const navigate = useNavigate();
   const bus = useMemo(() => new LiveBus(), []);
   const [boardMounted, setBoardMounted] = useState(false);
@@ -244,7 +265,9 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const [micFail, setMicFail] = useState<"busy" | "denied" | "other" | null>(null);
   const [notice, setNotice] = useState<{ kind: "info" | "ok" | "warn"; text: string } | null>(null);
   const [welcome, setWelcome] = useState<string | null>(null);
-  const lastMicToggle = useRef(0);
+  const micPrefsRef = useRef(micPrefs);
+  const appliedMicPrefs = useRef(new WeakMap<LocalAudioTrack, MicPrefs>());
+  const devicesRef = useRef<Partial<Record<MediaDeviceKind, string>>>({});
   const [connectTry, setConnectTry] = useState<{ attempt: number; max: number } | null>(null);
   // Сцена встречи: раскладка отделена от медиа (LiveKit) и от модерации (сервер); см. stage/stageModel.ts
   const [mobile, setMobile] = useState(() => typeof window.matchMedia === "function" && window.matchMedia(`(max-width: ${MOBILE_W}px)`).matches);
@@ -275,7 +298,19 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   useEffect(() => { if (st.boardItem) setBoardMounted(true); }, [st.boardItem]);     // ведущий показал доску всем — редактор нужен и тем, кто её не открывал
 
   const roomRef = useRef<LkRoom | null>(null);
-  const audioBox = useRef<HTMLDivElement>(null);
+  const audioBox = useRef<HTMLDivElement | null>(null);
+  const playbackRef = useRef<RemotePlayback | null>(null);
+  const [screenCapture] = useState(() => new ScreenCapture());
+  const bindAudioBox = useCallback((root: HTMLDivElement | null) => {
+    if (audioBox.current === root) return;
+    playbackRef.current?.clear();
+    audioBox.current = root;
+    if (root) roomRef.current?.remoteParticipants.forEach((participant) => {
+      participant.audioTrackPublications.forEach((pub) => {
+        if (pub.track) playbackRef.current?.subscribe(pub.track, pub, participant.identity);
+      });
+    });
+  }, []);
   const meetingRef = useRef<string | null>(null);
   const infoRef = useRef<JoinInfo | null>(null);
   const timeline = useRef(new JoinTimeline());
@@ -285,6 +320,10 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const screenIntendedRef = useRef(false);
   const screenStoppedOnceRef = useRef(false);
   const micWantedRef = useRef(false);
+  const micOperations = useRef(new RoomMicOperations());
+  const micIntent = useRef(0);
+  const joinGeneration = useRef(0);
+  const joinOwner = useRef(Symbol());
   const leavingRef = useRef(false);
   const endedRef = useRef(false);
   const rejoinTimer = useRef<number | undefined>(undefined);
@@ -319,7 +358,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       const net = stepNet(nets.get(p.identity), raw, now);
       nets.set(p.identity, net);
       return {
-        identity: p.identity, name: tileName(p.identity, p.name, p.attributes), local: p.isLocal, mic: p.isMicrophoneEnabled, cam: p.isCameraEnabled,
+        identity: p.identity, name: tileName(p.identity, p.name, p.attributes), local: p.isLocal, mic: p.isLocal ? micIsLive(r) : p.isMicrophoneEnabled, cam: p.isCameraEnabled,
         screen: p.isScreenShareEnabled, speaking: p.isSpeaking, participant: p, net, netKey: `${net.level}${net.lost ? "x" : ""}`,
       };
     });
@@ -348,7 +387,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, [dlog, setErr]);
 
   const stopScreenBookkeeping = useCallback((reason: ScreenStopReason) => {
-    if (!screenIntendedRef.current && reason !== "user_button") return;
+    if (!screenIntendedRef.current) return;
     screenIntendedRef.current = false;
     screenStoppedOnceRef.current = true;
     userStopRef.current = false;
@@ -360,37 +399,75 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     if (reason !== "user_button") setErr("screen", SCREEN_STOP_TEXT[reason]);
   }, [dlog, setErr]);
 
+  const disposePreparedMic = useCallback(() => {
+    const prep = prepMicRef.current;
+    prepMicRef.current = null;
+    void prep?.then((track) => { if (!(track instanceof Error)) track.stop(); });
+  }, []);
+  const setMicWanted = useCallback((wanted: boolean) => {
+    if (micWantedRef.current !== wanted) micIntent.current++;
+    micWantedRef.current = wanted;
+    if (!wanted) {
+      disposePreparedMic();
+      micGuardRef.current?.stop();
+      const room = roomRef.current;
+      const track = room && micTrack(room);
+      if (track) appliedMicPrefs.current.delete(track);
+    }
+  }, [disposePreparedMic]);
+  const isCurrentRoom = useCallback((room: LkRoom) => roomRef.current === room && !leavingRef.current && !endedRef.current, []);
+  const isCurrentJoin = useCallback((generation: number) => generation === joinGeneration.current && !leavingRef.current && !endedRef.current, []);
+  const releaseRoster = useCallback((mid: string) => {
+    if (joinOwners.has(joinKey)) return Promise.resolve();
+    return (guest ? api.guest.leave(guest.info.guest_token) : api.leave(mid)).catch(() => undefined);
+  }, [guest, joinKey]);
+
   const teardown = useCallback(async (notify: boolean) => {
     leavingRef.current = true;
+    joinGeneration.current++;
+    if (joinOwners.get(joinKey) === joinOwner.current) joinOwners.delete(joinKey);
     window.clearTimeout(rejoinTimer.current);
     window.clearTimeout(refreshTimer.current); refreshTimer.current = undefined;
     window.clearTimeout(floorTimer.current); floorTimer.current = undefined;
     const r = roomRef.current;
+    const mid = meetingRef.current;
     roomRef.current = null;
-    qualityRef.current?.stop(); qualityRef.current = null; setQuality(null);
-    micGuardRef.current?.stop();
-    e2eeWorkerRef.current?.terminate(); e2eeWorkerRef.current = null; setE2eeActive(false);
-    const prep = prepMicRef.current;
-    prepMicRef.current = null;
-    void prep?.then((t) => { if (!(t instanceof Error)) t.stop(); });
-    if (r) reportRoomPhase("ROOM_DISPOSE", instanceRef.current, meetingRef.current ?? undefined);
-    await r?.disconnect().catch(() => undefined);
-    audioBox.current?.replaceChildren();
-    if (notify && meetingRef.current) await (guestRef.current ? api.guest.leave() : api.leave(meetingRef.current)).catch(() => undefined);
     meetingRef.current = null;
-    setActiveMeeting(null);
-    setParticipants([]);
-  }, []);
-
-  /** Данные для входа: сотрудник — запрос /join; гость — уже выданные при входе по ссылке, а при повторном входе — новый токен по сессии гостя. */
-  const fetchJoin = useCallback(async (pw?: string): Promise<JoinInfo> => {
-    const g = guestRef.current;
-    if (g) {
-      if (firstJoinRef.current) { firstJoinRef.current = false; return g.info; }
-      return api.guest.rejoin();
+    qualityRef.current?.stop(); qualityRef.current = null; setQuality(null);
+    setMicWanted(false);
+    e2eeWorkerRef.current?.terminate(); e2eeWorkerRef.current = null; setE2eeActive(false);
+    if (r) {
+      reportRoomPhase("ROOM_DISPOSE", instanceRef.current, mid ?? undefined);
+      void stopMicTransmission(r);
     }
-    return api.join(roomId, pw, expectedMeeting);
-  }, [roomId, expectedMeeting]);
+    const disconnect = r?.disconnect().catch(() => undefined);
+    playbackRef.current?.clear();
+    playbackRef.current = null;
+    void screenCapture.stop();
+    setActiveMeeting(null);
+    setRejoin(null);
+    setParticipants([]);
+    await disconnect;
+    if (notify && mid) await releaseRoster(mid);
+  }, [joinKey, releaseRoster, setMicWanted, screenCapture]);
+
+  const onMeetingEnded = useCallback(() => {
+    endedRef.current = true;
+    setEnded(true);
+    if (!guestRef.current) setRedirectIn(6);
+    void teardown(false);
+  }, [teardown]);
+
+  /** A delayed join response may still have added the device to the server roster. */
+  const fetchJoin = useCallback(async (generation: number, pw?: string, expected = expectedMeeting): Promise<JoinInfo | null> => {
+    const g = guestRef.current;
+    const first = g && firstJoinRef.current;
+    if (first) firstJoinRef.current = false;
+    const info = g ? first ? g.info : await api.guest.rejoin() : await api.join(roomId, pw, expected);
+    if (isCurrentJoin(generation)) return info;
+    if (leavingRef.current) void releaseRoster(info.meeting_id);
+    return null;
+  }, [roomId, expectedMeeting, isCurrentJoin, releaseRoster]);
 
   useEffect(() => { leavingRef.current = false; return () => { void teardown(true); }; }, [teardown]);
 
@@ -460,18 +537,20 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     });
   }, []);
 
-  const noiseRestoreRef = useRef<() => void>(() => undefined);
+  const setupMicRef = useRef<(room: LkRoom) => Promise<void>>(async () => undefined);
   // Потеря микрофона посреди встречи (устройство отключили, его занял другой звонок): LiveKit пробует один раз и молча выключает микрофон — здесь повторные попытки и понятное сообщение
   const SILENT_MIC_TEXT = "Звук с микрофона не поступает. Проверьте кнопку выключения на гарнитуре или клавише ноутбука и уровень входа в Windows; закройте программы, которые могли занять микрофон.";
   const micGuardUi = useRef<(s: MicGuardState) => void>(() => undefined);
   micGuardUi.current = (st) => {
     if (st.phase === "lost") {
+      refresh();
       setNotice({ kind: "warn", text: `Микрофон перестал работать: устройство отключено или занято другой программой. Включаем снова — попытка ${st.attempt} из ${st.max}…` });
       if (st.attempt === 1) reportEvent("mic_lost", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: st.reason });
     } else if (st.phase === "recovered") {
-      setNotice({ kind: "ok", text: "Микрофон снова работает." }); setErr("mic", undefined); setMicFail(null); refresh(); noiseRestoreRef.current();
+      setNotice({ kind: "ok", text: "Микрофон снова работает." }); setErr("mic", undefined); setMicFail(null); refresh();
       reportEvent("mic_recovered", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: String(st.attempts) });
     } else if (st.phase === "failed") {
+      refresh();
       const info = fail("mic", "mic", "mic_recovery_failed", st.error);
       setNotice(null); setMicFail(isDeviceBusyError(st.error) ? "busy" : "other");
       setErr("mic", `${info.message} Вы остаётесь в комнате без микрофона — включить его можно кнопкой «Повторить» или «Микрофон».`);
@@ -482,92 +561,163 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       setNotice((n) => (n?.text === SILENT_MIC_TEXT ? null : n));
     }
   };
+  const captureMic = useCallback(async (room: LkRoom, wanted: () => boolean, device = devicesRef.current.audioinput) => {
+    const lp = room.localParticipant;
+    const options = micOptions(micPrefsRef.current, device);
+    const track = micTrack(room);
+    if (track) {
+      if (!track.isMuted && captureTrack(track).readyState !== "live") {
+        await track.restartTrack(options);
+        appliedMicPrefs.current.delete(track);
+      } else {
+        await lp.setMicrophoneEnabled(true, options);
+      }
+      if (!wanted()) await lp.setMicrophoneEnabled(false);
+      return;
+    }
+    const prep = prepMicRef.current ?? createLocalAudioTrack(options).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
+    prepMicRef.current = prep;
+    try {
+      await publishPreparedMic(prep, wanted,
+        async (track) => {
+          if (captureTrack(track).readyState !== "live") throw new Error("microphone_capture_lost");
+          await lp.publishTrack(track, { source: Track.Source.Microphone, name: "microphone" });
+        },
+        async (track) => { await lp.unpublishTrack(track).catch(() => undefined); });
+    } finally {
+      if (prepMicRef.current === prep) prepMicRef.current = null;
+    }
+  }, []);
   const micGuardRef = useRef<MicGuard | null>(null);
   if (!micGuardRef.current) micGuardRef.current = new MicGuard({
     wanted: () => micWantedRef.current && !leavingRef.current && !endedRef.current,
     onState: (st) => micGuardUi.current(st),
     reopen: async () => {
-      const lp = roomRef.current?.localParticipant;
-      if (!lp) throw new Error("room_closed");
-      const pub = lp.getTrackPublication(Track.Source.Microphone);
-      if (pub?.audioTrack && !pub.isMuted && pub.audioTrack.mediaStreamTrack.readyState === "live") return;           // LiveKit уже справился сам
-      try { await lp.setMicrophoneEnabled(true, captureOptions(loadMicPrefs())); }
-      catch (e) {
-        const gone = (e as Error)?.name === "NotFoundError" || (e as Error)?.name === "OverconstrainedError";           // выбранного устройства больше нет — берём устройство Windows по умолчанию
-        if (!gone || !pub?.audioTrack) throw e;
-        await pub.audioTrack.setDeviceId("default");
-        await lp.setMicrophoneEnabled(true, captureOptions(loadMicPrefs()));
-      }
+      const room = roomRef.current;
+      if (!room) return;
+      const intent = micIntent.current;
+      await micOperations.current.run(room, async () => {
+        const wanted = () => isCurrentRoom(room) && micWantedRef.current && micIntent.current === intent;
+        if (!wanted()) return;
+        if (room.state !== ConnectionState.Connected) throw new Error("room_reconnecting");
+        const lp = room.localParticipant;
+        const track = micTrack(room);
+        const selected = devicesRef.current.audioinput;
+        const prefs = micPrefsRef.current;
+        try {
+          if (track && !track.isMuted && (captureTrack(track).readyState !== "live" || (selected && track.getSourceTrackSettings().deviceId !== selected))) {
+            await track.restartTrack(micOptions(prefs, selected));
+            appliedMicPrefs.current.delete(track);
+          } else if (track && track.isMuted && selected) {
+            await track.setDeviceId({ exact: selected });
+          }
+          if (!wanted()) return;
+          if (!lp.isMicrophoneEnabled) await captureMic(room, wanted, selected);
+        } catch (e) {
+          if (!wanted() || !selected || !deviceGone(e)) throw e;
+          devicesRef.current.audioinput = undefined;
+          if (track?.isMuted) await track.setDeviceId({ ideal: "default" });
+          else if (track) { await track.restartTrack(micOptions(prefs)); appliedMicPrefs.current.delete(track); }
+          if (!wanted()) return;
+          if (!lp.isMicrophoneEnabled) await captureMic(room, wanted);
+        }
+        if (!wanted()) return;
+        const current = micTrack(room);
+        if (!current || captureTrack(current).readyState !== "live") throw new Error("microphone_capture_lost");
+        await setupMicRef.current(room);
+      });
     },
   });
-  /** Следим за дорожкой микрофона: завершение (устройство пропало) и «mute» от системы (звук не поступает). Обработчики устойчивы по ссылке — повторный вызов их не дублирует. */
-  const micWatch = useRef((() => {
-    const seen = new WeakSet<MediaStreamTrack>();
-    const h = {
-      ended: () => micGuardRef.current?.lost("track_ended"),
-      restarted: (t: LocalAudioTrack) => h.watch(t),
-      watch: (t: LocalAudioTrack) => {
-        t.off(TrackEvent.Ended, h.ended); t.on(TrackEvent.Ended, h.ended);
-        t.off(TrackEvent.Restarted, h.restarted); t.on(TrackEvent.Restarted, h.restarted);
-        const ms = t.mediaStreamTrack;
-        if (!seen.has(ms)) {
-          seen.add(ms);
-          ms.addEventListener("mute", () => micGuardRef.current?.silent(true));
-          ms.addEventListener("unmute", () => micGuardRef.current?.silent(false));
-        }
-      },
+  const watchedMics = useRef(new WeakSet<LocalAudioTrack>());
+  const watchMic = useCallback((room: LkRoom, track: LocalAudioTrack) => {
+    if (watchedMics.current.has(track)) return;
+    watchedMics.current.add(track);
+    const current = () => isCurrentRoom(room) && micTrack(room) === track;
+    let watchedSource: MediaStreamTrack | undefined;
+    const watchCapture = () => {
+      const raw = captureTrack(track);
+      if (watchedSource === raw) return;
+      watchedSource = raw;
+      const active = () => current() && captureTrack(track) === raw;
+      raw.addEventListener("mute", () => { if (active()) micGuardRef.current?.silent(true); });
+      raw.addEventListener("unmute", () => { if (active()) micGuardRef.current?.silent(false); });
     };
-    return h;
-  })());
-  const enableMic = useCallback(async () => {
-    const lp = roomRef.current?.localParticipant;
-    if (!lp) return;
-    const tl = timeline.current;
-    tl.mark("micStart");
+    track.on(TrackEvent.Ended, () => { if (current()) micGuardRef.current?.lost("track_ended"); });
+    track.on(TrackEvent.Restarted, watchCapture);
+    watchCapture();
+  }, [isCurrentRoom]);
+
+  const enableMic = useCallback(async (manual = false) => {
+    const room = roomRef.current;
+    if (!room || !isCurrentRoom(room)) return;
+    const lp = room.localParticipant;
+    const ownMicElsewhere = () => [...room.remoteParticipants.values()].some((p) => sameUser(p.identity, lp.identity) && p.isMicrophoneEnabled);
+    if (!manual && ownMicElsewhere()) {
+      setMicWanted(false);
+      setNotice({ kind: "info", text: "Вы уже во встрече с другого устройства, поэтому микрофон здесь выключен. Включите его кнопкой «Микрофон» — на другом устройстве он выключится сам." });
+      sendJoinReport();
+      return;
+    }
+    setMicWanted(true);
+    const intent = micIntent.current;
+    const wanted = () => isCurrentRoom(room) && micWantedRef.current && micIntent.current === intent;
     try {
-      const prep = prepMicRef.current;
-      prepMicRef.current = null;
-      const ownMicElsewhere = [...(roomRef.current?.remoteParticipants.values() ?? [])].some((p) => sameUser(p.identity, lp.identity) && p.isMicrophoneEnabled);
-      if (ownMicElsewhere) {
-        // вы уже говорите с другого устройства: здесь микрофон не включаем (подготовленный поток освобождаем), чтобы не было эха и двойной стенограммы
-        const track = prep ? await prep : null;
-        if (track && !(track instanceof Error)) track.stop();
-        micWantedRef.current = false;
-        setNotice({ kind: "info", text: "Вы уже во встрече с другого устройства, поэтому микрофон здесь выключен. Включите его кнопкой «Микрофон» — на другом устройстве он выключится сам." });
+      await micOperations.current.run(room, async () => {
+        if (!wanted()) return;
+        timeline.current.mark("micStart");
+        if (!micIsLive(room)) await captureMic(room, wanted);
+        if (!wanted()) return;
+        timeline.current.mark("micPublished");
+        micGuardRef.current?.stop();
+        setErr("mic", undefined);
+        setMicFail(null);
         refresh();
-        return;
-      }
-      if (prep) {
-        const track = await prep; // getUserMedia начался сразу после /join и шёл параллельно с подключением
-        if (track instanceof Error) throw track;
-        await lp.publishTrack(track, { source: Track.Source.Microphone, name: "microphone" });
-      } else {
-        await lp.setMicrophoneEnabled(true, captureOptions(loadMicPrefs()));
-      }
-      tl.mark("micPublished");
-      micWantedRef.current = true;
-      micGuardRef.current?.stop();
-      setErr("mic", undefined);
-      setMicFail(null);
-      refresh();
+        if (manual && ownMicElsewhere() && meetingRef.current)
+          void api.micOwner(meetingRef.current, lp.identity).catch(() => undefined);
+        await setupMicRef.current(room);
+      });
     } catch (e) {
+      if (!wanted()) return;
+      setMicWanted(false);
       const info = fail("mic", "mic", "mic_failed", e);
       const kind = isDeviceBusyError(e) ? "busy" : info.reason === "NotAllowedError" || info.reason === "PermissionDeniedError" ? "denied" : "other";
       setMicFail(kind);
       setErr("mic", `${info.message} Вы остаётесь в комнате без микрофона — его можно включить позже кнопкой «Микрофон».`);
-      // сведения для разбора: сколько микрофонов видит браузер, их названия и состояние разрешений
       void collectAll().then((data) => reportEvent(kind === "busy" ? "mic_busy" : kind === "denied" ? "mic_permission_denied" : "mic_failed", {
         meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: info.reason, detail: String((e as Error)?.message ?? e), data }));
       reportEvent("join_without_mic", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: kind });
     }
-    sendJoinReport();
-  }, [fail, refresh, sendJoinReport, setErr]);
+    if (isCurrentRoom(room)) sendJoinReport();
+  }, [captureMic, fail, isCurrentRoom, refresh, sendJoinReport, setErr, setMicWanted]);
 
-  const connectLivekit = useCallback(async (info: JoinInfo, kind: "initial" | "rejoin" | "retry") => {
+  const disableMic = useCallback(async () => {
+    setMicWanted(false);
+    const room = roomRef.current;
+    if (!room) return;
+    const intent = micIntent.current;
+    await stopMicTransmission(room);
+    if (!isCurrentRoom(room)) return;
+    refresh();
+    await micOperations.current.run(room, async () => {
+      if (!isCurrentRoom(room) || micIntent.current !== intent) return;
+      await room.localParticipant.setMicrophoneEnabled(false);
+      const track = micTrack(room);
+      // A capture restart already underway may have adopted a new muted source.
+      if (track?.stopOnMute && !track.isUserProvided) captureTrack(track).stop();
+      refresh();
+    });
+  }, [isCurrentRoom, refresh, setMicWanted]);
+
+  const connectLivekit = useCallback(async (info: JoinInfo, kind: "initial" | "rejoin" | "retry", generation: number) => {
+    if (!isCurrentJoin(generation)) return;
     const tl = timeline.current;
     setStage("server");
     signalReachedRef.current = false;
-    const opts = buildRoomOptions();
+    const selected = devicesRef.current;
+    const opts = buildRoomOptions(micPrefsRef.current);
+    opts.audioCaptureDefaults = micOptions(micPrefsRef.current, selected.audioinput);
+    if (selected.audiooutput) opts.audioOutput = { deviceId: selected.audiooutput };
+    if (selected.videoinput) opts.videoCaptureDefaults = { ...opts.videoCaptureDefaults, deviceId: { exact: selected.videoinput } };
     let e2eeKeys: ExternalE2EEKeyProvider | null = null;
     e2eeWorkerRef.current?.terminate();
     e2eeWorkerRef.current = null;
@@ -582,6 +732,10 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     instanceRef.current = newInstanceId();
     setInstance(instanceRef.current);
     setRoomsCreated((n) => n + 1);
+    playbackRef.current?.clear();
+    void screenCapture.stop();
+    const playback = new RemotePlayback(() => audioBox.current, (id) => isSilenced(id, localMutedRef.current, room.localParticipant.identity, soundOffRef.current));
+    playbackRef.current = playback;
     roomRef.current = room;
     tl.mark("roomCreated");
     phase("ROOM_CREATE", `reason=${kind}`);
@@ -591,61 +745,60 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     room
       .on(RoomEvent.ParticipantConnected, refresh).on(RoomEvent.ParticipantDisconnected, refresh)
       .on(RoomEvent.TrackMuted, (pub, who) => {
+        if (!isCurrentRoom(room)) return;
+        // If the app socket missed a moderator event, LiveKit still delivers the mute.
+        // Local intent is already false for UI actions. An ended capture starts MicGuard before SDK mute.
+        if (who.isLocal && pub.source === Track.Source.Microphone && !micGuardRef.current?.active) setMicWanted(false);
         refresh();
-        // микрофон выключили не мы сами (кнопкой) — значит, руководитель комнаты
-        if (who.isLocal && pub.source === Track.Source.Microphone && Date.now() - lastMicToggle.current > 2500) {
-          setNotice({ kind: "warn", text: "Руководитель выключил ваш микрофон. Когда будете готовы говорить, нажмите «Микрофон»." });
-          reportEvent("muted_by_moderator", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name });
-        }
       }).on(RoomEvent.TrackUnmuted, refresh)
       .on(RoomEvent.TrackPublished, refresh).on(RoomEvent.TrackUnpublished, refresh)
       .on(RoomEvent.LocalTrackPublished, (pub) => {
+        if (!isCurrentRoom(room)) return;
         refresh();
-        if (pub.source === Track.Source.Microphone) { tl.mark("micPublished"); dlog("микрофон опубликован"); if (pub.audioTrack) micWatch.current.watch(pub.audioTrack as LocalAudioTrack); void qualityRef.current?.onCameraPublished(); noiseRestoreRef.current(); }
+        if (pub.source === Track.Source.Microphone && pub.audioTrack) {
+          tl.mark("micPublished");
+          dlog("микрофон опубликован");
+          watchMic(room, pub.audioTrack);
+        }
         if (pub.source === Track.Source.Camera) void qualityRef.current?.onCameraPublished();
-        if (pub.source === Track.Source.ScreenShare) {
+        if (pub.source === Track.Source.ScreenShare && screenCapture.owns(pub.track)) {
           screenIntendedRef.current = true;
           reportEvent("screen_track_published", { meetingId: meetingRef.current ?? undefined });
           screenPhase("SCREEN_PUBLISH_OK");
           const ms = pub.track?.mediaStreamTrack;
           const st = ms?.getSettings?.();
           dlog(`экран опубликован ${st?.width ?? "?"}×${st?.height ?? "?"}@${Math.round(st?.frameRate ?? 0) || "?"} звук=${pub.track && room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio) ? "да" : "нет"}`);
-          ms?.addEventListener("ended", () => {
-            reportEvent("screen_track_ended", { meetingId: meetingRef.current ?? undefined, reason: userStopRef.current ? "user_button" : "browser_or_source_closed" });
-            screenPhase("SCREEN_TRACK_ENDED", userStopRef.current ? "reason=user_button" : "reason=browser_or_source_closed");
-            dlog("трек экрана завершён (ended)");
-          }, { once: true });
         }
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub) => {
+        if (roomRef.current !== room) return;
         refresh();
         if (pub.source !== Track.Source.ScreenShare) return;
+        if (screenCapture.active && !screenCapture.owns(pub.track)) return;
+        const replacement = room.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track;
+        if (replacement && replacement !== pub.track) return;
+        // A full SDK reconnect temporarily unpublishes live tracks before sending them again.
+        if (room.state === ConnectionState.Reconnecting && pub.track?.mediaStreamTrack.readyState === "live") return;
+        screenCapture.unpublished(pub.track);
         screenPhase("SCREEN_UNPUBLISH");
         const connected = roomRef.current?.state === ConnectionState.Connected;
         stopScreenBookkeeping(userStopRef.current ? "user_button" : connected ? "browser_stop" : "connection_lost");
       })
       .on(RoomEvent.TrackSubscribed, (track, pub, participant) => {
-        if (track.kind === Track.Kind.Audio && audioBox.current) {
-          const el = track.attach();
-          el.dataset.identity = participant.identity;
-          const identity = participant.identity;
-          // своё другое устройство не воспроизводится (нет акустической петли); заглушённый для себя и общий «Звук выкл.» держатся и после переподключения/перезагрузки
-          const reapply = () => { el.muted = isSilenced(identity, localMutedRef.current, roomRef.current?.localParticipant.identity ?? "", soundOffRef.current); };
-          reapply();
-          el.addEventListener("loadedmetadata", reapply); el.addEventListener("playing", reapply);          // LiveKit при старте воспроизведения сам сбрасывает muted
-          audioBox.current.appendChild(el);
-          window.setTimeout(reapply, 500);
-        }
+        if (roomRef.current !== room || pub.track !== track) return;
+        playback.subscribe(track, pub, participant.identity);
         if (pub.source === Track.Source.ScreenShare) dlog("получен экран участника");
         refresh();
       })
       .on(RoomEvent.TrackUnsubscribed, (track, pub) => {
-        track.detach().forEach((el) => el.remove());
+        if (roomRef.current !== room) return;
+        if (track.kind === Track.Kind.Audio) playback.unsubscribe(pub.trackSid, track);
         if (pub.source === Track.Source.ScreenShare) dlog("экран участника больше не приходит");
         refresh();
       })
       .on(RoomEvent.ActiveSpeakersChanged, refresh)
       .on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        if (roomRef.current !== room) return;
         const blocked = !room.canPlaybackAudio;
         setAudioBlocked(blocked);
         if (blocked) reportEvent("autoplay_blocked", { meetingId: meetingRef.current ?? undefined });
@@ -653,11 +806,20 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       .on(RoomEvent.ParticipantPermissionsChanged, (_prev, p) => { if (p?.isLocal) setPubAllowed(!!p.permissions?.canPublish); })
       .on(RoomEvent.MediaDevicesError, (e) => { fail("device", "device", "device_error", e); })
       .on(RoomEvent.MediaDevicesChanged, () => micGuardRef.current?.retryNow())
-      .on(RoomEvent.SignalConnected, () => { signalReachedRef.current = true; tl.mark("signalConnected"); setStage("media"); phase("SIGNALING_CONNECTED"); })
+      .on(RoomEvent.SignalConnected, () => {
+        if (!isCurrentRoom(room)) return;
+        signalReachedRef.current = true; tl.mark("signalConnected"); setStage("media"); phase("SIGNALING_CONNECTED");
+      })
       .on(RoomEvent.ConnectionQualityChanged, () => refresh())            // оценку канала каждого участника рассылает сервер LiveKit — опроса нет
-      .on(RoomEvent.ConnectionStateChanged, (s) => { setState(s); refresh(); })
+      .on(RoomEvent.ConnectionStateChanged, (s) => { if (isCurrentRoom(room)) { setState(s); refresh(); } })
       .on(RoomEvent.Reconnecting, () => { phase("RECONNECTING"); reportEvent("reconnecting", { meetingId: meetingRef.current ?? undefined }); })
       .on(RoomEvent.Reconnected, () => {
+        if (!isCurrentRoom(room)) return;
+        const track = micTrack(room);
+        if (micWantedRef.current) {
+          if (!track || track.isMuted || captureTrack(track).readyState !== "live") micGuardRef.current?.lost("reconnect");
+          else void micOperations.current.run(room, () => setupMicRef.current(room));
+        }
         phase("RECONNECTED");
         reportEvent("reconnected", { meetingId: meetingRef.current ?? undefined });
         if (screenIntendedRef.current && !room.localParticipant.isScreenShareEnabled) stopScreenBookkeeping("connection_lost");
@@ -666,10 +828,15 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       .on(RoomEvent.ParticipantEncryptionStatusChanged, (enabled, participant) => { if (participant?.isLocal) setE2eeActive(!!e2eeKeys && enabled); })
       .on(RoomEvent.EncryptionError, () => setE2eeActive(false))
       .on(RoomEvent.Disconnected, (reason) => {
+        if (roomRef.current !== room) return;
+        playback.clear();
+        void screenCapture.stop();
+        if (!isCurrentRoom(room)) return;
+        micGuardRef.current?.stop();
         setState(ConnectionState.Disconnected);
         phase("DISCONNECTED", `reason=${reason ?? "unknown"}`);
         reportEvent("disconnected", { meetingId: meetingRef.current ?? undefined, reason: String(reason ?? "") });
-        if (roomRef.current !== room || !connectedOnce) return; // старая комната после повторного входа / подключение ещё не состоялось
+        if (!connectedOnce) return; // первое подключение обрабатывает вызывающий код
         if (screenIntendedRef.current) stopScreenBookkeeping("connection_lost");
         if (leavingRef.current || endedRef.current || reason === DisconnectReason.CLIENT_INITIATED) return;
         if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
@@ -687,9 +854,15 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       });
     if (e2eeKeys && info.e2ee) {
       await e2eeKeys.setKey(info.e2ee.key);
+      if (!isCurrentRoom(room)) return;
       await room.setE2EEEnabled(true);                    // до подключения: ни один кадр не уйдёт в открытом виде
     }
+    if (!isCurrentRoom(room)) return;
     await room.connect(info.livekit_url, info.token);
+    if (!isCurrentJoin(generation) || !isCurrentRoom(room)) {
+      await room.disconnect().catch(() => undefined);
+      return;
+    }
     connectedOnce = true;
     setE2eeActive(!!e2eeKeys && room.isE2EEEnabled);
     qualityRef.current?.stop();
@@ -718,10 +891,10 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     }
     phase("CONNECT_OK", `total=${tl.metrics().total_join_ms ?? "?"}ms`);
     // startAudio не должен задерживать публикацию микрофона и показ комнаты
-    void room.startAudio().catch(() => undefined).then(() => setAudioBlocked(!room.canPlaybackAudio));
+    void playback.start(room).catch(() => undefined).then(() => { if (roomRef.current === room) setAudioBlocked(!room.canPlaybackAudio); });
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dlog, fail, phase, refresh, screenPhase, setErr, stopScreenBookkeeping]);
+  }, [dlog, fail, isCurrentJoin, isCurrentRoom, phase, refresh, screenPhase, setErr, setMicWanted, stopScreenBookkeeping, watchMic]);
 
   /** Права на публикацию и доску приходят вместе с токеном; после повторного входа применяются заново (слово сохраняется на сервере). */
   const applyClient = useCallback((info: JoinInfo) => {
@@ -733,8 +906,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, []);
 
   const loadFloor = useCallback((mid: string) => {
-    api.floor(mid).then((f) => { setFloorIds(new Set(f.floor)); setLeaderIds(new Set(f.leaders)); }).catch(() => undefined);
-    api.hands(mid).then((r) => setHands(r.hands)).catch(() => undefined);
+    api.floor(mid).then((f) => { if (meetingRef.current === mid) { setFloorIds(new Set(f.floor)); setLeaderIds(new Set(f.leaders)); } }).catch(() => undefined);
+    api.hands(mid).then((r) => { if (meetingRef.current === mid) setHands(r.hands); }).catch(() => undefined);
   }, []);
   /** Приход руководителя меняет список руководителей: перечитываем его не сразу и не чаще раза в несколько секунд (со случайной паузой, чтобы клиенты не били в сервер одновременно). */
   const floorTimer = useRef<number | undefined>(undefined);
@@ -748,40 +921,53 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
 
   const scheduleRejoin = useCallback((attempt: number) => {
     window.clearTimeout(rejoinTimer.current);
+    const mid = meetingRef.current;
+    if (!mid || leavingRef.current || endedRef.current) return;
+    const generation = ++joinGeneration.current;
     if (attempt >= MAX_REJOIN) {
       setRejoin(null);
       setErr("general", "Не удалось восстановить соединение с комнатой. Проверьте сеть и нажмите «Войти снова».");
-      reportEvent("rejoin_failed", { meetingId: meetingRef.current ?? undefined, reason: "attempts_exhausted" });
+      reportEvent("rejoin_failed", { meetingId: mid, reason: "attempts_exhausted" });
       return;
     }
     setRejoin({ attempt: attempt + 1 });
     const delay = backoffDelay(attempt);
     dlog(`повторный вход: попытка ${attempt + 1} через ${Math.round(delay / 100) / 10} с`);
     rejoinTimer.current = window.setTimeout(async () => {
-      if (leavingRef.current || endedRef.current) return;
-      reportEvent("rejoin_started", { meetingId: meetingRef.current ?? undefined, reason: String(attempt + 1) });
+      if (!isCurrentJoin(generation)) return;
+      reportEvent("rejoin_started", { meetingId: mid, reason: String(attempt + 1) });
       try {
-        await roomRef.current?.disconnect().catch(() => undefined);
-        const info = await fetchJoin(pwRef.current); // свежий токен: прежний мог устареть
+        const previous = roomRef.current;
+        roomRef.current = null;
+        disposePreparedMic();
+        if (previous) void stopMicTransmission(previous);
+        await previous?.disconnect().catch(() => undefined);
+        if (!isCurrentJoin(generation)) return;
+        const info = await fetchJoin(generation, pwRef.current, mid);
+        if (!info) return;
         infoRef.current = info;
         applyClient(info);
-        await connectLivekit(info, "rejoin");
-        if (micWantedRef.current) void enableMic();
+        setJoin(info);
+        await connectLivekit(info, "rejoin", generation);
+        if (!isCurrentJoin(generation)) return;
+        if (micWantedRef.current && (info.client.sources ?? ALL_SOURCES).includes("microphone")) void enableMic();
         setRejoin(null);
         setErr("general", undefined);
         dlog("повторный вход выполнен");
       } catch (e) {
+        if (!isCurrentJoin(generation)) return;
         const ae = e as ApiError;
         if (ae instanceof ApiError && ae.status >= 400 && ae.status < 500 && ae.status !== 429) {
           setRejoin(null);
+          if (ae.code === "meeting_ended" || ae.code === "room_closed") { onMeetingEnded(); return; }
           setErr("general", `Повторный вход невозможен: ${ae.message}`);
-          reportEvent("rejoin_failed", { meetingId: meetingRef.current ?? undefined, reason: ae.code, detail: ae.message });
+          reportEvent("rejoin_failed", { meetingId: mid, reason: ae.code, detail: ae.message });
           return;
         }
         scheduleRejoin(attempt + 1);
       }
     }, delay);
-  }, [applyClient, connectLivekit, dlog, enableMic, fetchJoin, setErr]);
+  }, [applyClient, connectLivekit, disposePreparedMic, dlog, enableMic, fetchJoin, isCurrentJoin, onMeetingEnded, setErr]);
 
   const connect = async (pw?: string) => {
     setBusy(true);
@@ -789,12 +975,17 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     setCtlErr({});
     const tl = timeline.current;
     tl.reset(); joinReportedRef.current = false; leavingRef.current = false; endedRef.current = false;
+    joinOwners.set(joinKey, joinOwner.current);
+    const generation = ++joinGeneration.current;
     tl.mark("click"); tl.mark("joinStart");
     setStage("prepare");
     let info: JoinInfo;
     try {
-      info = await fetchJoin(pw);
+      const joined = await fetchJoin(generation, pw);
+      if (!joined) return;
+      info = joined;
     } catch (e) {
+      if (!isCurrentJoin(generation)) return;
       const ae = e as ApiError;
       if (ae.code === "room_password_required" || ae.code === "room_password_invalid") {
         setNeedPassword(true);
@@ -813,11 +1004,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     applyClient(info);
     setFloorIds(new Set()); setLeaderIds(new Set()); setHands([]);
     loadFloor(info.meeting_id);
-    if (!guestRef.current) api.videoState(info.meeting_id).then(setVideo).catch(() => setVideo(null));   // гостю закрыто: 401 выбросил бы его из встречи
+    if (!guestRef.current) api.videoState(info.meeting_id).then((v) => { if (isCurrentJoin(generation)) setVideo(v); }).catch(() => { if (isCurrentJoin(generation)) setVideo(null); });   // гостю закрыто: 401 выбросил бы его из встречи
     setAsrReady(info.asr_ready);
     asrWasReadyRef.current = info.asr_ready;
     setAsrLost(false);
-    setWithAudio(info.client.screen_share_audio);
+    setWithAudio(false);
     setNeedPassword(false);
     setWelcome(info.client.welcome_message ?? null);
     setNotice(info.client.presentation && !(info.client.sources ?? []).length
@@ -826,6 +1017,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     setJoin(info); // комната и канал событий открываются сразу — параллельно с подключением к LiveKit
     setActiveMeeting(info.meeting_id); // верхняя панель с этого момента открывает разделы в новых вкладках
     const pre = takePreJoin(); // устройства, выбранные на проверке оборудования (гость)
+    if (pre) devicesRef.current = { audioinput: pre.micId, audiooutput: pre.speakerId, videoinput: pre.camId };
     setBusy(false);
     // Критический путь — Room.connect. Всё независимое идёт рядом: микрофон (getUserMedia, включая запрос разрешения) начинается
     // немедленно и не ждёт подключения; канал событий (WebSocket) открывает TranscriptPanel при появлении комнаты.
@@ -834,15 +1026,21 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     tl.mark("gumStart");
     // «микрофон по умолчанию выключен» (настройка переговорки): звук не запрашиваем и не включаем — пользователь включит сам
     const mayPublishMic = (info.client.sources ?? ALL_SOURCES).includes("microphone") && !(info.client.presentation && !info.client.can_manage);        // выступающему со словом микрофон сам не включается и не запрашивается: он решает сам
-    if (wantMic && mayPublishMic) prepMicRef.current = createLocalAudioTrack({ ...captureOptions(loadMicPrefs()), ...(pre?.micId ? { deviceId: pre.micId } : {}) }).then((t) => { tl.mark("gumEnd"); return t; }, (e: unknown) => { tl.mark("gumEnd"); return e instanceof Error ? e : new Error(String(e)); });
+    setMicWanted(wantMic && mayPublishMic);
+    if (micWantedRef.current) prepMicRef.current = createLocalAudioTrack(micOptions(micPrefsRef.current, devicesRef.current.audioinput)).then(
+      (track) => { if (isCurrentJoin(generation)) tl.mark("gumEnd"); return track; },
+      (e: unknown) => { if (isCurrentJoin(generation)) tl.mark("gumEnd"); return e instanceof Error ? e : new Error(String(e)); },
+    );
     void collectAll().then((data) => reportEvent("join_attempt", { meetingId: info.meeting_id, room: info.room.name, data }));
     try {
       // Первое подключение переживает кратковременные сбои сети/ICE: до MAX_CONNECT_TRIES попыток с нарастающей паузой и свежим токеном
       for (let attempt = 1; ; attempt++) {
         try {
-          await connectLivekit(info, attempt === 1 ? "initial" : "retry");
+          await connectLivekit(info, attempt === 1 ? "initial" : "retry", generation);
+          if (!isCurrentJoin(generation)) return;
           break;
         } catch (e) {
+          if (!isCurrentJoin(generation)) return;
           const stage: FailStage = failStage(e, signalReachedRef.current ? "media" : "server");
           const m = describeMediaError(e, "connect", { stage: signalReachedRef.current ? "media" : "server" });
           if (attempt >= MAX_CONNECT_TRIES || !isTransientConnectError(e) || leavingRef.current) throw e;
@@ -853,15 +1051,26 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
           roomRef.current = null;
           await failed?.disconnect().catch(() => undefined);
           await sleep(1200 * attempt);
-          try { info = await fetchJoin(pw); infoRef.current = info; meetingRef.current = info.meeting_id; } catch { /* прежний токен ещё может подойти */ }
+          if (!isCurrentJoin(generation)) return;
+          try {
+            const fresh = await fetchJoin(generation, pw, info.meeting_id);
+            if (!fresh) return;
+            info = fresh;
+            infoRef.current = info;
+          } catch (e) {
+            if (!isCurrentJoin(generation)) return;
+            if (e instanceof ApiError && (e.code === "meeting_ended" || e.code === "room_closed")) throw e;
+            // Прежний токен ещё может подойти.
+          }
         }
       }
       setConnectTry(null);
-      if (wantMic && mayPublishMic) void enableMic();
+      if (micWantedRef.current) void enableMic();
       const lk = roomRef.current;
-      if (lk && pre?.speakerId) void lk.switchActiveDevice("audiooutput", pre.speakerId).catch(() => undefined);
       if (lk && !answeredCall && pre?.camOn && info.room.camera_allowed && (info.client.sources ?? ALL_SOURCES).includes("camera")) void lk.localParticipant.setCameraEnabled(true, pre.camId ? { deviceId: pre.camId } : undefined).then(refresh).catch((e) => fail("camera", "cam", "camera_failed", e));
     } catch (e) {
+      if (!isCurrentJoin(generation)) return;
+      setMicWanted(false);
       const reached = signalReachedRef.current;
       const m = describeMediaError(e, "connect", { stage: reached ? "media" : "server" });
       const stage: FailStage = failStage(e, reached ? "media" : "server");
@@ -869,6 +1078,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       reportEvent("join_failed", { meetingId: info.meeting_id, room: info.room.name, reason: m.reason, detail: String((e as Error)?.message ?? e) });
       // проверяем сигнальный сервер отдельным HTTPS-запросом: отличает «сеть режет соединение» от «сервер звонков не запущен/прокси сломан»
       const probe: SignalProbe | null = stage === "signal" ? await probeSignal(info.livekit_url) : null;
+      if (!isCurrentJoin(generation)) return;
       const tm = timeline.current.metrics();
       void collectAll().then((data) => reportEvent(m.reason === "IceFailed" ? "ice_failed" : "connect_failed", {
         meetingId: info.meeting_id, room: info.room.name, reason: m.reason, detail: String((e as Error)?.message ?? e),
@@ -922,38 +1132,46 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const othersSharing = new Set(participants.filter((p) => p.screen && !p.local).map((p) => p.identity)).size;
 
   const toggle = async (what: "mic" | "cam" | "screen") => {
-    const lp = roomRef.current?.localParticipant;
+    const room = roomRef.current;
+    const lp = room?.localParticipant;
     if (!lp || !join) return;
-    if (what === "mic") { lastMicToggle.current = Date.now(); setNotice(null); }
+    if (what === "mic") setNotice(null);
     setErr(what === "cam" ? "cam" : what, undefined);
     try {
       if (what === "mic") {
-        await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled);
-        micWantedRef.current = lp.isMicrophoneEnabled;
-        micGuardRef.current?.stop();                                    // ручное включение/выключение главнее автоматического восстановления
-        // один микрофон на человека: включили здесь — другие ваши устройства в этой встрече выключат свои (событие через сервер, без опроса)
-        if (lp.isMicrophoneEnabled && [...(roomRef.current?.remoteParticipants.values() ?? [])].some((p) => sameUser(p.identity, lp.identity) && p.isMicrophoneEnabled))
-          void api.micOwner(join.meeting_id, lp.identity).catch(() => undefined);
+        if (micGuardRef.current?.active || (room && micIsLive(room))) await disableMic();
+        else await enableMic(true);
       }
       if (what === "cam") await lp.setCameraEnabled(!lp.isCameraEnabled);
       if (what === "screen") {
         if (lp.isScreenShareEnabled) {
           userStopRef.current = true;
-          await lp.setScreenShareEnabled(false);
+          await screenCapture.stop();
+          if (roomRef.current?.localParticipant !== lp || screenCapture.active) return;
           stopScreenBookkeeping("user_button");
         } else {
           const maxSharers = join.client.max_sharers ?? (join.client.one_sharer_at_a_time ? 1 : 5);
           if (othersSharing >= maxSharers) { setErr("screen", sharesFullText(maxSharers)); return; }
           const profile = loadProfile(join.client.screen_profile);
-          const o = screenShareOptions(profile, join.client.screen_share_audio && withAudio, join.client.screen_eco_kbps, join.client.screen_max_height);
+          const o = screenShareOptions(profile, join.client.screen_share_audio && (desktopSystemAudio || withAudio), join.client.screen_eco_kbps, join.client.screen_max_height, desktopSystemAudio);
+          setWithAudio(false);
           userStopRef.current = false;
           screenPhase("SCREEN_CREATE", `profile=${profile} audio=${o.capture.audio ? "yes" : "no"}`);
           screenPhase("SCREEN_PUBLISH_START");
-          await lp.setScreenShareEnabled(true, o.capture, o.publish);
+          const started = await screenCapture.start(lp, o.capture, o.publish, desktopSystemAudio, () => {
+            if (roomRef.current?.localParticipant !== lp) return;
+            reportEvent("screen_track_ended", { meetingId: join.meeting_id, reason: "browser_or_source_closed" });
+            screenPhase("SCREEN_TRACK_ENDED", "reason=browser_or_source_closed");
+            dlog("трек экрана завершён (ended)");
+          });
+          if (!started || roomRef.current?.localParticipant !== lp) return;
           // SDK для VP9 ставит подсказку «движение»: тогда при узком канале браузер уменьшает разрешение (текст «кубиками»), а не частоту кадров
           const scr = lp.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack;
           if (scr && o.capture.contentHint) scr.contentHint = o.capture.contentHint;
-          reportEvent(screenStoppedOnceRef.current ? "screen_share_restarted" : "screen_share_started", { meetingId: join.meeting_id, detail: `${profile}, audio=${o.capture.audio}` });
+          const hasAudio = !!lp.getTrackPublication(Track.Source.ScreenShareAudio);
+          if (!desktopSystemAudio && o.capture.audio && !hasAudio) setNotice({ kind: "info", text:
+            "Показ начался без звука. Чтобы передать звук, выберите вкладку и разрешите браузеру передавать её звук." });
+          reportEvent(screenStoppedOnceRef.current ? "screen_share_restarted" : "screen_share_started", { meetingId: join.meeting_id, detail: `${profile}, audio=${hasAudio}` });
           if (profile === "eco") void enforceEco(join.client.screen_eco_kbps);
         }
       }
@@ -997,34 +1215,84 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     if (pr === "eco") void enforceEco(kbps);
   }, [enforceEco]);
 
-  /** Применяет настройки микрофона: сохраняет в браузере и «на лету» перезапускает захват (без повторного входа в комнату). */
+  const noteNoiseFallback = useCallback((reason?: string) => {
+    reportEvent("noise_suppression_fallback", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: reason ?? "unknown" });
+    setNotice({ kind: "warn", text: "Усиленное шумоподавление не удалось запустить на этом устройстве — включено стандартное." });
+  }, []);
+  const configureMic = useCallback(async (room: LkRoom) => {
+    const next = micPrefsRef.current;
+    const track = micTrack(room);
+    if (!track || !micWantedRef.current || track.isMuted || appliedMicPrefs.current.get(track) === next) return;
+    const intent = micIntent.current;
+    const current = () => isCurrentRoom(room) && micIntent.current === intent && micWantedRef.current && micPrefsRef.current === next && micTrack(room) === track && !track.isMuted;
+    if (!current()) return;
+    try {
+      const result = await applyNoiseMode(track, next.noiseMode, async (noiseSuppression) => {
+        if (!current()) return;
+        const settings = track.getSourceTrackSettings();
+        if (settings.noiseSuppression === noiseSuppression && settings.echoCancellation === next.echoCancellation && settings.autoGainControl === next.autoGainControl) return;
+        await track.applyConstraints({ noiseSuppression, echoCancellation: next.echoCancellation, autoGainControl: next.autoGainControl });
+      }, (reason) => {
+        if (!current()) return;
+        void micOperations.current.run(room, async () => {
+          if (!current()) return;
+          const fallback = { ...next, noiseMode: "standard" as const };
+          micPrefsRef.current = fallback;
+          await setupMicRef.current(room);
+          if (micPrefsRef.current !== fallback) return;
+          if (appliedMicPrefs.current.get(track) !== fallback) {
+            micPrefsRef.current = next;
+            return;
+          }
+          setMicPrefs(fallback); saveMicPrefs(fallback);
+          noteNoiseFallback(reason);
+        });
+      }, current);
+      if (!result || !current()) return;
+      if (result.fellBack) {
+        const fallback = { ...next, noiseMode: result.mode };
+        micPrefsRef.current = fallback;
+        setMicPrefs(fallback); saveMicPrefs(fallback);
+        appliedMicPrefs.current.set(track, fallback);
+        noteNoiseFallback(result.reason);
+      } else {
+        appliedMicPrefs.current.set(track, next);
+      }
+      setErr("mic", undefined);
+    } catch (e) {
+      if (current()) fail("mic", "mic", "mic_failed", e);
+    }
+  }, [fail, isCurrentRoom, noteNoiseFallback, setErr]);
+  setupMicRef.current = configureMic;
   const applyMicPrefs = useCallback(async (next: MicPrefs, changed: string) => {
+    micPrefsRef.current = next;
     setMicPrefs(next);
     saveMicPrefs(next);
     reportEvent("noise_suppression_changed", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: changed, data: { ...next } });
-    const pub = roomRef.current?.localParticipant.getTrackPublication(Track.Source.Microphone);
-    const track = pub?.audioTrack as LocalAudioTrack | undefined;
-    if (!track) return;
-    try {
-      const res = await applyNoiseMode(track, next.noiseMode, (ns) => track.restartTrack({ ...captureOptions(next), noiseSuppression: ns }), () => void rollbackNoise(next, "worklet_failed"));
-      if (res.fellBack) { const n = { ...next, noiseMode: res.mode }; setMicPrefs(n); saveMicPrefs(n); noteNoiseFallback(res.reason); }
-      setErr("mic", undefined);
-    } catch (e) { fail("mic", "mic", "mic_failed", e); }
-  }, [fail, setErr]);
-  /** Усиленный режим не запустился или упал на ходу: остаёмся на стандартном, разговор не прерывается. */
-  const noteNoiseFallback = (reason?: string) => {
-    reportEvent("noise_suppression_fallback", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: reason ?? "unknown" });
-    setNotice({ kind: "warn", text: "Усиленное шумоподавление не удалось запустить на этом устройстве — включено стандартное." });
-  };
-  // сохранённый «усиленный» режим применяется к КАЖДОМУ опубликованному микрофону: при входе, после включения с освобождением устройства, при переподключении
-  noiseRestoreRef.current = () => {
-    const p = loadMicPrefs();
-    if (p.noiseMode !== "enhanced") return;
-    const t = roomRef.current?.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack as LocalAudioTrack | undefined;
-    if (!t || t.getProcessor()) return;
-    void applyMicPrefs(p, "restore_after_publish");
-  };
-  const rollbackNoise = (cur: MicPrefs, why: string) => { void applyMicPrefs({ ...cur, noiseMode: "standard" }, `noise_fallback_${why}`); noteNoiseFallback(why); };
+    const room = roomRef.current;
+    if (room) await micOperations.current.run(room, () => configureMic(room));
+  }, [configureMic]);
+
+  const chooseDevice = useCallback(async (room: LkRoom, kind: MediaDeviceKind, id: string) => {
+    const change = async () => {
+      if (!isCurrentRoom(room)) return false;
+      const track = kind === "audioinput" ? micTrack(room) : undefined;
+      const previous = devicesRef.current[kind] ?? room.getActiveDevice(kind) ?? track?.getSourceTrackSettings().deviceId;
+      try {
+        if (!await room.switchActiveDevice(kind, id)) throw new Error("device_switch_failed");
+      } catch (e) {
+        if (track && isCurrentRoom(room)) {
+          try { await room.switchActiveDevice(kind, previous ?? "default"); }
+          catch { micGuardRef.current?.lost("device_switch_failed"); }
+        }
+        throw e;
+      }
+      if (!isCurrentRoom(room)) return false;
+      devicesRef.current[kind] = id;
+      return true;
+    };
+    return kind === "audioinput" ? micOperations.current.run(room, change) : change();
+  }, [isCurrentRoom]);
 
   /** Руководитель: выключить микрофоны у всех или у одного участника. */
   const moderate = async (who?: PView) => {
@@ -1111,16 +1379,21 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       const lp = roomRef.current?.localParticipant;
       if (lp) {   // новые публикации сервер уже запретил; активные выключаем сами, не дожидаясь отзыва
         userStopRef.current = true;
-        void Promise.allSettled([lp.setMicrophoneEnabled(false), lp.setCameraEnabled(false), lp.setScreenShareEnabled(false)]).then(refresh);
+        void Promise.allSettled([disableMic(), lp.setCameraEnabled(false), screenCapture.stop()]).then(refresh);
       }
-      micWantedRef.current = false;
+      if (!lp) setMicWanted(false);
       setNotice({ kind: "info", text: "Руководитель забрал слово: микрофон, камера и показ экрана выключены." });
     }
-  }, [refresh]);
+  }, [disableMic, refresh, setMicWanted]);
 
   const enableAudio = async () => {
-    try { await roomRef.current?.startAudio(); setAudioBlocked(!(roomRef.current?.canPlaybackAudio ?? true)); setErr("audio", undefined); }
-    catch (e) { fail("playback", "audio", "device_error", e); }
+    const room = roomRef.current;
+    const playback = playbackRef.current;
+    if (!room || !playback) return;
+    try {
+      await playback.start(room);
+      if (roomRef.current === room) { setAudioBlocked(!room.canPlaybackAudio); setErr("audio", undefined); }
+    } catch (e) { if (roomRef.current === room) fail("playback", "audio", "device_error", e); }
   };
 
   const onSocketStatus = useCallback((st: SocketStatus) => {
@@ -1130,10 +1403,17 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, []);
   const onLive = useCallback((e: LiveEvent) => {
     if (e.type === "mic_owner") {
-      const lp = roomRef.current?.localParticipant;
-      if (lp && e.identity !== lp.identity && sameUser(e.identity, lp.identity) && lp.isMicrophoneEnabled) {
-        micWantedRef.current = false;
-        void lp.setMicrophoneEnabled(false).then(() => { refresh(); setNotice({ kind: "info", text: "Вы включили микрофон на другом своём устройстве — здесь он выключен, чтобы не было эха и двойной стенограммы." }); });
+      const me = roomRef.current?.localParticipant.identity || infoRef.current?.identity;
+      if (me && e.identity !== me && sameUser(e.identity, me) && micWantedRef.current) {
+        void disableMic().catch(() => undefined);
+        setNotice({ kind: "info", text: "Вы включили микрофон на другом своём устройстве — здесь он выключен, чтобы не было эха и двойной стенограммы." });
+      }
+    } else if (e.type === "mic_stopped") {
+      const me = roomRef.current?.localParticipant.identity || infoRef.current?.identity;
+      if (me && e.identities.includes(me)) {
+        void disableMic().catch(() => undefined);
+        setNotice({ kind: "warn", text: `${e.by || "Руководитель"} выключил ваш микрофон. Когда будете готовы говорить, нажмите «Микрофон».` });
+        reportEvent("muted_by_moderator", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name });
       }
     } else if (e.type === "recording_changed") setRecording(e.enabled);
     else if (e.type === "live_question" && !e.status && tCollapsedRef.current) {
@@ -1170,7 +1450,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       if (e.type === "share_stopped") {
         // сервер звонков уже выключил дорожку; прекращаем захват у себя, чтобы браузер перестал показывать «идёт трансляция»
         const lp = roomRef.current?.localParticipant;
-        if (lp?.getTrackPublication(Track.Source.ScreenShare)) { userStopRef.current = true; void lp.setScreenShareEnabled(false).catch(() => undefined).then(() => { stopScreenBookkeeping("user_button"); refresh(); }); }
+        if (lp && screenCapture.active) { userStopRef.current = true; void screenCapture.stop().then(() => { if (roomRef.current?.localParticipant === lp && !screenCapture.active) { stopScreenBookkeeping("user_button"); refresh(); } }); }
         if (e.blocked) setSources((s) => s.filter((x) => x !== "screen_share" && x !== "screen_share_audio"));
         if (e.reason === "limit") { setErr("screen", sharesFullText(e.limit ?? 5)); reportEvent("screen_share_stopped", { meetingId: meetingRef.current ?? undefined, reason: "limit" }); return; }
         setNotice({ kind: "warn", text: `${e.by || "Руководитель"} остановил ваш показ экрана.${e.blocked ? " Повторный показ в этой встрече запрещён — его может разрешить руководитель." : " Его можно начать снова."}` });
@@ -1186,7 +1466,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       setNotice({ kind: "warn", text: `${e.by || "Руководитель"} выключил вашу камеру. Её можно включить снова кнопкой «Камера».` });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [floorSoon, onMyFloor, st.applyServer, refresh, stopScreenBookkeeping]);
+  }, [disableMic, floorSoon, onMyFloor, st.applyServer, refresh, stopScreenBookkeeping]);
 
   // после переподключения канала событий состояние слова могло измениться — читаем заново
   useEffect(() => {
@@ -1244,13 +1524,6 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   // завершала «забытую» встречу, пока человек говорил с телефона, и приложение на телефоне выбрасывало из встречи
   const ownActive = participants.some((p) => (p.local || sameUser(p.identity, selfId)) && (p.speaking || p.screen));
   const idle = useIdleEnd(idleMinutes(join?.client), alone, ended || stage !== "ready" || state !== ConnectionState.Connected || !!lv.state?.live, ownActive, (q) => void idleEnd(q));
-  const onMeetingEnded = useCallback(() => {
-    endedRef.current = true;
-    setEnded(true);
-    if (!guestRef.current) setRedirectIn(6);
-    void teardown(false);
-  }, [teardown]);
-
   // после завершения — к странице встречи (там формируется протокол, пока участник на ней)
   useEffect(() => {
     if (redirectIn === null) return;
@@ -1430,7 +1703,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         ...LEVELS.map((lv) => ({ id: `vq-${lv}`, label: LEVEL_LABEL[lv], checked: !!quality?.manual && quality.level === lv, onSelect: () => void qualityRef.current?.setManual(lv) })),
       ] },
     { id: "sauto", label: `${quality?.screenAuto !== false ? "✓ " : ""}Автоподстройка показа экрана`, icon: "screen", hint: "Если канал не тянет, качество показа снижается по ступеням (звук и зрители не страдают) и возвращается, когда связь стабильна", hidden: !(showScreen && canScreen) || !quality, onSelect: () => void qualityRef.current?.setScreenAuto(quality?.screenAuto === false) },
-    { id: "saudio", label: `${withAudio ? "✓ " : ""}Показ экрана со звуком`, icon: "screen", hint: "Звук вкладки или системы при следующем показе экрана", hidden: !(showScreen && join.client.screen_share_audio) || !!me?.screen, onSelect: () => setWithAudio((v) => !v) },
+    { id: "saudio", label: `${withAudio ? "✓ " : ""}Звук вкладки при следующем показе`, icon: "screen", hint: "Выберите вкладку и разрешите её звук в браузере. Окно и весь экран передаются без звука.", hidden: desktopSystemAudio || !(showScreen && join.client.screen_share_audio) || !!me?.screen, onSelect: () => setWithAudio((v) => !v) },
     { id: "sp", label: "Профиль показа экрана", icon: "screen", hint: "Запоминается в этом браузере; во время показа применяется без остановки то, что позволяет браузер", hidden: !(showScreen && canScreen), onSelect: () => undefined,
       submenu: PROFILE_ORDER.map((pr) => ({ id: `sp-${pr}`, label: PROFILE_LABELS[pr], checked: curProfile === pr,
         hint: pr === "eco" ? "1280×720, 10 к/с, до 800 кбит/с: слайды читаются, трафик минимальный. Меняется и во время показа" : undefined, onSelect: () => void chooseProfile(pr) })) },
@@ -1591,11 +1864,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
          <div className="rbar-main">
           <Ctl error={ctlErr.mic} onClose={() => setErr("mic")} extra={micFail && !ended ? (
             <div className="row tight small">
-              <button className="btn mini primary" onClick={() => { setErr("mic", undefined); setMicFail(null); void enableMic(); }}>Повторить</button>
+              <button className="btn mini primary" onClick={() => { setErr("mic", undefined); setMicFail(null); void enableMic(true); }}>Повторить</button>
               {micFail === "busy" && <span className="muted">Устройство занято — закройте другую программу или выберите другой микрофон через стрелку у кнопки.</span>}
             </div>) : undefined}>
             <RoundButton icon={me?.mic ? "mic" : "micOff"} label={!canMic ? "Слушаете" : me?.mic ? "Микрофон" : "Микрофон выкл."} short={!canMic ? "Слушаете" : "Микрофон"} tone={me?.mic ? "on" : "off"} pressed={!!me?.mic} pulse={!!me?.mic && !!me?.speaking}
-                         title={!canMic ? listenerHint : me?.mic ? "Выключить микрофон" : "Включить микрофон"} disabled={ended || stage !== "ready" || !canMic} onClick={() => { setMicFail(null); void toggle("mic"); }}
+                         title={!canMic ? listenerHint : micGuardRef.current?.active ? "Остановить восстановление микрофона" : me?.mic ? "Выключить микрофон" : "Включить микрофон"} disabled={ended || stage !== "ready" || !canMic} onClick={() => { setMicFail(null); void toggle("mic"); }}
                          onMore={roomRef.current ? openDevices : undefined} moreLabel="Выбор микрофона, динамиков и камеры" />
           </Ctl>
           {!mobile && <Ctl onClose={() => undefined}>
@@ -1654,7 +1927,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         {devPop && roomRef.current && (
           <div className="dev-pop" role="dialog" aria-label="Устройства" style={{ left: devPop.left, bottom: devPop.bottom, maxHeight: `min(560px, calc(100dvh - ${devPop.bottom}px - var(--hdr, 57px) - 8px))` }}>
             <div className="dev-head"><span>Устройства</span><button type="button" className="icon-btn" onClick={() => setDevPop(null)} aria-label="Закрыть"><Icon name="close" size={16} /></button></div>
-            <DevicePanel room={roomRef.current} prefs={micPrefs} onPrefs={applyMicPrefs} inline />
+            <DevicePanel room={roomRef.current} selected={devicesRef.current} onDevice={chooseDevice} prefs={micPrefs} onPrefs={applyMicPrefs} inline />
           </div>
         )}
         {confirmOffAir && <ConfirmDialog title="Завершить эфир?" confirmLabel="Да, завершить эфир" onClose={() => setConfirmOffAir(false)}
@@ -1663,7 +1936,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         {confirmEnd && <ConfirmDialog title="Завершить встречу для всех?" confirmLabel="Да, завершить" onClose={() => setConfirmEnd(false)}
                                       body={<p>Встреча закончится у всех участников. Стенограмма и материалы сохранятся.</p>} onConfirm={endForAll} />}
         {ctlErr.device && <div className="alert error" role="alert">Устройство: {ctlErr.device} <button className="btn mini" onClick={() => setErr("device")}>Закрыть</button></div>}
-        <div ref={audioBox} className="hidden-audio" aria-hidden />
+        <div ref={bindAudioBox} className="hidden-audio" aria-hidden />
       </section>
       <div className="splitter" role="separator" aria-orientation="vertical" aria-label="Изменить ширину транскрипции (стрелки влево/вправо)" tabIndex={0}
            onPointerDown={tCollapsed ? undefined : onSplitDown} onKeyDown={tCollapsed ? undefined : onSplitKey} hidden={tCollapsed} />
