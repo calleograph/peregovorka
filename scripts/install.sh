@@ -3,6 +3,7 @@
 #
 #   scripts/install.sh --profile shared-host|standalone [--env FILE] [--dry-run]
 #       [--from ЭТАП] [--force-build] [--adopt-images] [--skip-preflight] [--skip-models] [--models-from КАТАЛОГ] [--skip-admin]
+#       [--allow-docker-recovery] # разрешить один перезапуск Docker и containerd при сбое очистки
 #       [--skip-start] [--configure-firewall]
 #
 # Этапы (в этом порядке):
@@ -33,7 +34,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 STAGES=(prerequisites preflight dirs kernel models pull build database migrations services healthcheck nginx firewall verify helper report)
 PROFILE_ARG=""; SKIP_PREFLIGHT=0; SKIP_START=0; FIREWALL=0; SKIP_MODELS=0; FROM_STAGE=""; MODELS_FROM=""; SKIP_ADMIN=0
-FORCE_BUILD=0; ADOPT=0
+FORCE_BUILD=0; ADOPT=0; ALLOW_DOCKER_RECOVERY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFILE_ARG="$2"; shift 2 ;;
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
     --force-build) FORCE_BUILD=1; shift ;;
     --adopt-images) ADOPT=1; shift ;;
     --skip-preflight) SKIP_PREFLIGHT=1; shift ;;
+    --allow-docker-recovery) ALLOW_DOCKER_RECOVERY=1; shift ;;
     --skip-models) SKIP_MODELS=1; shift ;;
     --models-from) MODELS_FROM="$2"; shift 2 ;;
     --skip-admin) SKIP_ADMIN=1; shift ;;
@@ -133,6 +135,10 @@ stage_prerequisites() {
 
 stage_preflight() {
   if [ "$SKIP_PREFLIGHT" -eq 1 ]; then warn "Preflight пропущен по --skip-preflight"; return 0; fi
+  if [ "$DRY_RUN" != 1 ]; then
+    upd_prepare_disk "$ALLOW_DOCKER_RECOVERY" install ||
+      fail_stage preflight "Разовое восстановление Docker не выполнено или свободного места пока недостаточно. См. журнал выше."
+  fi
   info "Preflight (read-only)…"
   if ! "$REPO_ROOT/scripts/preflight.sh" --env "$ENV_FILE" --profile "$PROFILE"; then
     if [ "$DRY_RUN" = "1" ]; then warn "Preflight не пройден — реальная установка будет отклонена."; else fail_stage preflight "Preflight не пройден (пункты FAIL выше)."; fi

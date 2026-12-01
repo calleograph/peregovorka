@@ -23,6 +23,11 @@ echo "Обновление (подставное)"; echo "[1/3] Проверка
 echo "[2/3] Сборка образов"; sleep "${FAKE_SLEEP:-1}"; echo "[3/3] Запуск"
 exit "$(cat "${FAKE_RC_FILE:-/dev/null}" 2>/dev/null || echo 0)"
 FAKE
+    cat >> scripts/lib/dockerrecovery.sh <<'FAKE'
+docker_recovery_json() { printf '{"checked_at":%s,"docker_available":true}\n' "$(date +%s)"; }
+docker_recovery_prune() { echo "Очищен только тестовый кэш"; }
+docker_recovery_restart() { [ "$5" = upd_docker_no_active_meetings ] && echo "Тестовое восстановление"; }
+FAKE
     chmod +x scripts/update.sh; git add -A; git commit -qm "подставной update.sh"; git push -q origin main 2>/dev/null )
   git -C "$TMP/cl" pull -q --ff-only 2>/dev/null
   rm -rf "$TMP/upd-data"; mkdir -p "$TMP/upd-data"
@@ -31,7 +36,10 @@ FAKE
   export UPDATER_PASS_ENV="FAKE_ARGS_FILE FAKE_RC_FILE FAKE_ENV_FILE FAKE_SLEEP"
 }
 mkreq() { # mkreq ID ДЕЙСТВИЕ FORCE PULL ВОЗРАСТ_С [BY]
-  printf 'id=%s\naction=%s\nforce_build=%s\npull=%s\nby=%s\nat=%s\n' "$1" "$2" "$3" "$4" "${6:-admin}" "$(( $(date +%s) - $5 ))" > "$CHD/request.txt"
+  local tmp
+  tmp="$(mktemp "$CHD/.test-request.XXXXXX")" || return 1
+  printf 'id=%s\naction=%s\nforce_build=%s\npull=%s\nby=%s\nat=%s\n%s\n' "$1" "$2" "$3" "$4" "${6:-admin}" "$(( $(date +%s) - $5 ))" "${7:-}" > "$tmp"
+  mv -fT "$tmp" "$CHD/request.txt"
 }
 waitfor() { # waitfor СЕК команда... — ждать, пока команда не вернёт 0
   local n="$1" i; shift
@@ -68,6 +76,23 @@ if [ -n "$PYJ" ]; then
   t "update: после обновления remote.json пересчитан автоматически" waitfor 15 bash -c '[ "$(jget "$1/remote.json" "d[\"checked_at\"]")" -ge "$(jget "$1/status.json" "d[\"finished_at\"]")" ] || [ "$(jget "$1/remote.json" "d[\"ok\"]")" = false ]' _ "$CHD"
   t "update: окружение update.sh стерильное — посторонние ASR_*, NGINX_*, STRAY_* не унаследованы, .env задан через ENV_FILE" bash -c 'grep -q "^ENV_FILE=" "$1" && grep -q "^UPDATE_SOURCE=web" "$1" && ! grep -Eq "^(ASR_|NGINX_|LIVEKIT_|STRAY_VAR_TEST)" "$1"' _ "$FAKE_ENV_FILE"
   t "status.json: указан uid исполнителя (веб-интерфейс по нему судит о правах помощника)" bash -c '[ "$(jget "$1/status.json" "d[\"uid\"]")" = "$(id -u)" ]' _ "$CHD"
+  t "обновление без явного согласия не получает флаг перезапуска Docker" bash -c '! grep -q -- "--allow-docker-recovery" "$1"' _ "$FAKE_ARGS_FILE"
+  mkreq a111111111111111 docker 0 0 1 admin 'op=diagnose'
+  t "Docker: диагностика возвращает отчёт и не стирает журнал обновления" waitfor 20 bash -c '
+    [ "$(jget "$1/status.json" "d[\"docker_op\"]")" = diagnose ] &&
+    [ "$(jget "$1/status.json" "d[\"result\"]")" = ok ] &&
+    [ "$(jget "$1/docker.json" "d[\"docker_available\"]")" = true ] &&
+    grep -q "Обновление завершено" "$1/update.log"' _ "$CHD"
+  mkreq a222222222222222 docker 0 0 1 admin 'op=recover'
+  t "Docker: разрешённая операция выполняется через специальный путь с проверкой встреч" waitfor 20 bash -c '
+    [ "$(jget "$1/status.json" "d[\"docker_op\"]")" = recover ] &&
+    [ "$(jget "$1/status.json" "d[\"result\"]")" = ok ] &&
+    grep -q "Тестовое восстановление" "$1/update.log"' _ "$CHD"
+  mkreq a333333333333333 update 0 0 1 admin 'allow_docker_recovery=1'
+  t "Docker: разрешение передаётся только в указанный запуск обновления" waitfor 30 bash -c '
+    [ "$(jget "$1/status.json" "d[\"request_id\"]")" = a333333333333333 ] &&
+    [ "$(jget "$1/status.json" "d[\"result\"]")" = ok ] &&
+    grep -q -- "--allow-docker-recovery" "$2"' _ "$CHD" "$FAKE_ARGS_FILE"
   t "scan: repairs.json создан исполнителем при запуске и после обновления" waitfor 15 bash -c '[ "$(jget "$1/repairs.json" "type(d[\"items\"]).__name__")" = list ] && [ "$(jget "$1/repairs.json" "d[\"uid\"]")" = "$(id -u)" ]' _ "$CHD"
   # код 3 = обновление и сервисы в порядке, но интеграции (LDAP) не прошли проверку: это успех обновления, а не сбой
   echo 3 > "$FAKE_RC_FILE"; : > "$FAKE_ARGS_FILE"

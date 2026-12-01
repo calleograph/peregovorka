@@ -6,6 +6,7 @@
 #
 #   scripts/update.sh [--env FILE] [--ref SHA|TAG] [--pull] [--force-build] [--yes] [--dry-run]
 #                     [--stash] [--no-backup] [--skip-models] [--skip-preflight] [--no-nginx] [--skip-smoke] [--wait СЕК]
+#                     [--allow-docker-recovery] # разрешить один перезапуск Docker и containerd при сбое очистки
 #
 # Что делает (по порядку): определяет проект и текущий commit → git fetch и список новых commit'ов → локальные изменения файлов проекта
 # СОХРАНЯЕТ (scripts/lib/autorepair.sh: патч, архив, git stash — в BACKUP_DIR/local-changes-*) и продолжает → резервная копия .env и сравнение с новым .env.example (только имена, без значений) →
@@ -26,6 +27,7 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 REF=""; PULL=0; YES=0; FORCE=0; NO_BACKUP=0; SKIP_SMOKE=0; SKIP_MODELS=0; SKIP_PREFLIGHT=0; NO_NGINX=0; STASH=0; WAIT=180; PHASE=1; SKIP_NETCHECK=0
+ALLOW_DOCKER_RECOVERY=0
 ARGV=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
     --no-backup) NO_BACKUP=1; shift ;;
     --skip-models) SKIP_MODELS=1; shift ;;
     --skip-preflight) SKIP_PREFLIGHT=1; shift ;;
+    --allow-docker-recovery) ALLOW_DOCKER_RECOVERY=1; shift ;;
     --no-nginx) NO_NGINX=1; shift ;;
     --skip-smoke) SKIP_SMOKE=1; shift ;;
     --skip-netcheck) SKIP_NETCHECK=1; shift ;;
@@ -68,7 +71,8 @@ upd_advice() {
     *"Источники сборки"*|*"registry-network"*|*"источник зависимостей"*) netcheck_advice | head -3 | tr '\n' ' '; echo "После устранения повторите обновление: уже собранные компоненты повторно не собираются." ;;
     *"git fetch"*) echo "Нет доступа к репозиторию проекта: проверьте сеть/прокси сервера до GitHub и повторите обновление." ;;
     *"Сборка образов"*) echo "См. журнал сборки компонента в отчёте; если это ошибка проекта — обновитесь до исправленной версии." ;;
-    *"Preflight"*) echo "Посмотрите проваленные пункты Preflight в журнале. Если это место на диске: обновление уже очистило кэш сборки Docker и старые образы проекта (данные, модели, резервные копии и образы отката не удаляются) — освободите место на сервере и повторите." ;;
+    *"восстановление Docker"*|*"Места для сборки"*) echo "Откройте «Docker и свободное место» или проверьте docker system df и df -h на сервере. Сверьте состояние Docker, контейнеров и свободное место перед повторным запуском." ;;
+    *"Preflight"*) echo "Посмотрите пункты FAIL в журнале. Если мало места, проверьте разделы данных, Docker и containerd. Диагностика доступна в «Обновления и версии → Docker и свободное место»." ;;
     *"Резервная копия БД"*) echo "Проверьте место на диске в каталоге резервных копий и состояние PostgreSQL (scripts/logs.sh postgres), затем повторите." ;;
     *"healthy"*|*"не стали"*) echo "Посмотрите журнал сервиса из отчёта (scripts/logs.sh <сервис>); прежняя версия восстановлена автоматически, если это было возможно (см. «Автоматические действия»)." ;;
     *) echo "Повторите обновление; если остановка повторится — передайте этот отчёт в поддержку." ;;
@@ -311,11 +315,16 @@ phase2() {
   host_version_info
 
   step "Место на диске: обслуживание кэша сборки Docker"
-  upd_disk_maintenance || warn "Места мало — Preflight покажет, хватит ли его для обновления"
+  if [ "$SKIP_PREFLIGHT" -eq 1 ]; then
+    upd_disk_maintenance || true
+  else
+    upd_prepare_disk "$ALLOW_DOCKER_RECOVERY" update ||
+      stop_update "Разовое восстановление Docker не выполнено или свободного места пока недостаточно. См. результат проверки служб и диска выше."
+  fi
 
   step "Preflight новой версии"
   if [ "$SKIP_PREFLIGHT" -eq 1 ]; then warn "Preflight пропущен (--skip-preflight)"
-  else "$REPO_ROOT/scripts/preflight.sh" --env "$ENV_FILE" --skip-network || stop_update "Preflight не пройден (код уже обновлён до ${TARGET:0:12}; контейнеры не тронуты)"; fi
+  else "$REPO_ROOT/scripts/preflight.sh" --env "$ENV_FILE" --skip-network || stop_update "Preflight не пройден (код уже обновлён до ${TARGET:0:12})"; fi
 
   step "Модели (ничего не скачивается повторно)"
   upd_models_check
@@ -333,7 +342,8 @@ phase2() {
   upd_ensure_data_dirs
 
   step "Сборка образов (retry сети, fallback BuildKit → legacy, commit ${APP_GIT_COMMIT} в образах)"
-  upd_disk_maintenance || true          # модели и образы видеозаписи могли занять место после Preflight
+  # Модели и образы видеозаписи могли занять место после Preflight.
+  upd_disk_maintenance || true
   info "Сборка ASR (torch, pip install gigaam с GitHub) может занимать 15+ минут — это не зависание; каждую минуту печатается прогресс."
   pull_base_images || stop_update "Образы PostgreSQL/Redis не загружены ни с Docker Hub, ни с зеркал (причина выше) — контейнеры не тронуты, прежняя версия продолжает работать"
   build_images || stop_update "Сборка образов не удалась (код и контейнеры не тронуты; лог: $DATA_ROOT/state/build-*.log). Уже собранные сервисы повторно не собираются."

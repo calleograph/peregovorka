@@ -25,7 +25,7 @@
 set -euo pipefail
 
 REPO_URL="${PEREGOVORKA_REPO:-https://github.com/calleograph/peregovorka.git}"
-DIR="/opt/peregovorka"; DATA=""; HOST=""; PORT="443"; REF=""; SKIP_MODELS=0; YES=0
+DIR="/opt/peregovorka"; DATA=""; HOST=""; PORT="443"; REF=""; SKIP_MODELS=0; YES=0; ALLOW_DOCKER_RECOVERY=0
 
 if [ -t 1 ]; then B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; O=$'\033[0m'; else B=''; G=''; Y=''; R=''; O=''; fi
 say()  { printf '%s\n' "$*"; }
@@ -43,6 +43,7 @@ while [ $# -gt 0 ]; do
     --data) DATA="${2:?}"; shift 2 ;;
     --ref) REF="${2:?}"; shift 2 ;;
     --skip-models) SKIP_MODELS=1; shift ;;
+    --allow-docker-recovery) ALLOW_DOCKER_RECOVERY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) die "Неизвестный параметр: $1 (справка: ./install.sh --help)" ;;
@@ -69,7 +70,7 @@ FREE_GB="$(df -Pk "$(dirname "$DIR")" 2>/dev/null | awk 'NR==2 {printf "%d", $4/
 say "    процессоров: $CPUS, памяти: ${MEM_MB} МБ, свободно на диске: ${FREE_GB} ГБ"
 [ "$CPUS" -ge 2 ] || warn "Мало процессоров ($CPUS): распознавание речи будет медленным (рекомендуется от 4)."
 [ "$MEM_MB" -ge 6000 ] || warn "Мало памяти (${MEM_MB} МБ): рекомендуется от 8 ГБ."
-[ "$FREE_GB" -ge 30 ] || warn "Мало свободного места (${FREE_GB} ГБ): нужно не менее 30 ГБ (образы, модель, записи); проверка перед установкой остановится."
+[ "$FREE_GB" -ge 30 ] || warn "Свободно ${FREE_GB} ГиБ. Установщик проверит разделы данных и Docker перед сборкой."
 command -v systemctl >/dev/null 2>&1 || warn "systemd не найден — автозапуск Docker и nginx придётся настроить самостоятельно."
 
 # --- уже установлено? Признак завершённой установки — запись установщика в DATA_ROOT/state (её делает scripts/install.sh в самом конце)
@@ -141,6 +142,7 @@ args=(--auto --https-port "$PORT" --name peregovorka)
 [ -n "$HOST" ] && args+=(--host "$HOST")
 [ -n "$DATA" ] && args+=(--data "$DATA") || args+=(--data /srv/peregovorka-data)
 [ "$SKIP_MODELS" -eq 1 ] && args+=(--skip-models)
+[ "$ALLOW_DOCKER_RECOVERY" -eq 1 ] && args+=(--allow-docker-recovery)
 cd "$DIR"
 chmod +x scripts/*.sh scripts/lib/*.sh 2>/dev/null || true
 if [ "$APT" -eq 1 ]; then

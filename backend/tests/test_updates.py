@@ -13,7 +13,7 @@ from app.services import changelog as chlog
 from app.services import components as comp
 from app.services import updates as upd
 
-from .conftest import login, make_settings, running_app
+from .conftest import login, make_room, make_settings, running_app
 
 U = "/api/v1/admin/updates"
 REPO = Path(__file__).resolve().parents[2]
@@ -42,7 +42,7 @@ def remote(d: Path, **over):
 
 def test_everything_requires_admin(client):
     login(client, "alice")
-    for m, path in (("get", ""), ("post", "/check"), ("post", "/run"), ("get", "/log"), ("get", "/components")):
+    for m, path in (("get", ""), ("post", "/check"), ("post", "/run"), ("post", "/docker"), ("get", "/log"), ("get", "/components")):
         assert getattr(client, m)(U + path).status_code == 403, path
 
 
@@ -150,6 +150,60 @@ def test_run_is_refused_while_an_update_is_in_progress(client):
     assert o["can_update"] is False and any("уже выполняется" in x for x in o["reasons"])
     assert client.post(f"{U}/run", json={"confirm": True}).status_code == 409
     assert not (d / "request.txt").exists()
+
+
+def test_docker_actions_are_audited_and_serialized(client):
+    d = chan(client)
+    heartbeat(d, uid=0, docker_recovery_supported=True)
+    login(client, "root")
+    assert client.post(f"{U}/docker", json={"op": "restart;rm", "confirm": True}).status_code == 422
+    assert client.post(f"{U}/docker", json={"op": "prune"}).status_code == 422
+    assert client.post(f"{U}/docker", json={"op": "recover", "confirm": 1}).status_code == 422
+    assert not (d / "request.txt").exists()
+    result = client.post(f"{U}/docker", json={"op": "prune", "confirm": True})
+    assert result.status_code == 200
+    req = dict(line.split("=", 1) for line in (d / "request.txt").read_text().splitlines())
+    assert req["id"] == result.json()["request_id"] and req["action"] == "docker" and req["op"] == "prune"
+    assert "system.docker_maintenance" in [a["action"] for a in client.get("/api/v1/admin/audit").json()]
+    assert client.post(f"{U}/docker", json={"op": "diagnose"}).status_code == 409
+    (d / "request.txt").unlink()
+    heartbeat(d, uid=0, state="maintaining_docker", action="docker", docker_op="prune", docker_recovery_supported=True)
+    assert client.post(f"{U}/run", json={"confirm": True}).status_code == 409
+    diag = {"checked_at": time.time(), "docker_available": True, "mount_candidates": 62}
+    (d / "docker.json").write_text(json.dumps(diag))
+    overview = client.get(U).json()
+    assert overview["docker"] == diag and overview["updater"]["docker_op"] == "prune" and overview["outcome"] is None
+    assert overview["updater"]["docker_recovery_supported"] is True
+
+
+def test_docker_recovery_requires_root_and_no_active_meetings(client):
+    d = chan(client)
+    request_path = d / "request.txt"
+    run = {"confirm": True, "allow_docker_recovery": True}
+    restart = {"op": "recover", "confirm": True}
+    login(client, "root")
+    heartbeat(d, uid=0)
+    assert client.post(f"{U}/docker", json=restart).status_code == 409
+    assert client.post(f"{U}/run", json=run).status_code == 409
+    heartbeat(d, uid=1000, docker_recovery_supported=True)
+    assert client.post(f"{U}/docker", json=restart).status_code == 409
+    assert client.post(f"{U}/run", json=run).status_code == 409
+    heartbeat(d, uid=0, docker_recovery_supported=True)
+    assert client.post(f"{U}/run", json={**run, "allow_docker_recovery": "yes"}).status_code == 422
+    assert client.post(f"{U}/run", json=run).status_code == 200
+    assert "allow_docker_recovery=1" in request_path.read_text().splitlines()
+    request_path.unlink()
+    assert client.post(f"{U}/docker", json=restart).status_code == 200
+    request_path.unlink()
+    room = make_room(client)
+    assert client.post(f"/api/v1/rooms/{room['id']}/join", json={}).status_code == 200
+    assert client.post(f"{U}/docker", json=restart).status_code == 409
+    assert client.post(f"{U}/run", json=run).status_code == 409
+    assert not request_path.exists()
+    assert client.post(f"{U}/docker", json={"op": "diagnose"}).status_code == 200
+    request_path.unlink()
+    assert client.post(f"{U}/run", json={"confirm": True}).status_code == 200
+    assert "allow_docker_recovery" not in request_path.read_text()
 
 
 def test_request_author_is_sanitized(client):

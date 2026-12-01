@@ -161,6 +161,7 @@ source "$ROOT/tests/scripts/part_build.sh"
 source "$ROOT/tests/scripts/part_update.sh"
 # shellcheck source=part_disk.sh
 source "$ROOT/tests/scripts/part_disk.sh"
+t "Docker: диагностика, ограничения области действия и восстановление" bash "$ROOT/tests/scripts/part_docker_recovery.sh"
 # shellcheck source=part_updater.sh
 source "$ROOT/tests/scripts/part_updater.sh"
 # shellcheck source=part_updater_race.sh

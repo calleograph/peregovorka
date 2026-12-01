@@ -15,6 +15,7 @@
 #   check   — сверка с GitHub;      update — штатный scripts/update.sh --yes (флаги из белого списка);
 #   repair  — одно исправление из белого списка scripts/lib/repairlib.sh («Исправить автоматически»);   scan — обнаружить проблемы;
 #   component — одно действие с дополнительным компонентом из белого списка scripts/lib/complib.sh (включить видеоподсистему, перезапустить Egress…);
+#   docker — диагностика, очистка кэша сборки или контролируемое восстановление Docker и containerd;
 #   volume — подключить или снять внешний том (scripts/lib/vollib.sh): путь проверяется по белому списку корней, команда mount собирается здесь.
 # Произвольные команды и пути из веб-интерфейса выполнить нельзя: запрос — простые строки key=value, каждое значение проверяется.
 # Дочерние команды запускаются в СТЕРИЛЬНОМ окружении (env -i): настройки берутся только из .env, а не из унаследованных ASR_*/NGINX_*/LIVEKIT_*.
@@ -74,7 +75,7 @@ jesc() { # экранирование строки для JSON
 atomic_write() { # atomic_write ФАЙЛ  (содержимое — со stdin). Случайное имя временного файла: каталог открыт на запись всем (контейнер пишет
   local f="$1" tmp                       # request.txt), а служба работает от root — предсказуемое имя позволило бы подложить symlink на системный файл.
   tmp="$(mktemp "$CH/.w.XXXXXXXX")" || return 1
-  cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+  cat > "$tmp" && chmod 644 "$tmp" && mv -fT -- "$tmp" "$f" || { rm -f "$tmp"; return 1; }
 }
 reset_log() {     # noclobber = O_EXCL: файл создаётся заново, ссылка на этом имени не примет запись. Если приложение успело занять имя, удаляем и повторяем.
   local i; for i in 1 2 3; do rm -f "$LOG"; ( set -C; umask 022; : > "$LOG" ) 2>/dev/null && return 0; done; :
@@ -92,10 +93,10 @@ clean_exec() {
 fresh_env() { sanitize_project_env; load_env "$ENV_FILE"; }
 
 STATE="idle"; REQ_ID=""; STEP_NO=0; STEP_TOTAL=$STEPS_DEFAULT; STEP_NAME=""; STARTED=0; FINISHED=0; EXIT_CODE=null; RESULT=""; BY=""
-ACTION=""; REPAIR_ID=""; ST_UPDATE=""; ST_DEPLOY=""; ST_HEALTH=""; ST_INTEG=""; ST_ISSUES=""; ST_REASON=""; PING_ID=""; PING_AT=0
+ACTION=""; REPAIR_ID=""; DOCKER_OP=""; ST_UPDATE=""; ST_DEPLOY=""; ST_HEALTH=""; ST_INTEG=""; ST_ISSUES=""; ST_REASON=""; PING_ID=""; PING_AT=0
 write_status() {
-  printf '{"ts":%s,"pid":%s,"uid":%s,"state":"%s","action":"%s","repair_id":"%s","request_id":"%s","step_no":%s,"step_total":%s,"step_name":"%s","started_at":%s,"finished_at":%s,"exit_code":%s,"result":"%s","update_status":"%s","deploy_status":"%s","health_status":"%s","integration_status":"%s","integration_issues":"%s","health_reason":"%s","by":"%s","ping_id":"%s","ping_at":%s,"project":"%s"}\n' \
-    "$(date +%s)" "$$" "$(id -u)" "$STATE" "$ACTION" "$REPAIR_ID" "$REQ_ID" "$STEP_NO" "$STEP_TOTAL" "$(jesc "$STEP_NAME")" "$STARTED" "$FINISHED" "$EXIT_CODE" "$RESULT" \
+  printf '{"ts":%s,"pid":%s,"uid":%s,"state":"%s","action":"%s","repair_id":"%s","docker_op":"%s","docker_recovery_supported":true,"request_id":"%s","step_no":%s,"step_total":%s,"step_name":"%s","started_at":%s,"finished_at":%s,"exit_code":%s,"result":"%s","update_status":"%s","deploy_status":"%s","health_status":"%s","integration_status":"%s","integration_issues":"%s","health_reason":"%s","by":"%s","ping_id":"%s","ping_at":%s,"project":"%s"}\n' \
+    "$(date +%s)" "$$" "$(id -u)" "$STATE" "$ACTION" "$REPAIR_ID" "$DOCKER_OP" "$REQ_ID" "$STEP_NO" "$STEP_TOTAL" "$(jesc "$STEP_NAME")" "$STARTED" "$FINISHED" "$EXIT_CODE" "$RESULT" \
     "$ST_UPDATE" "$ST_DEPLOY" "$ST_HEALTH" "$ST_INTEG" "$(jesc "$ST_ISSUES")" "$(jesc "$ST_REASON")" "$(jesc "$BY")" "$PING_ID" "$PING_AT" "$COMPOSE_PROJECT_NAME" \
     | atomic_write "$CH/status.json"
 }
@@ -189,10 +190,11 @@ read_update_statuses() {
   ST_INTEG="$(upd_state_get integration_status)"; ST_ISSUES="$(upd_state_get integration_issues)"; ST_REASON="$(upd_state_get health_reason)"
 }
 
-do_update() { # do_update FORCE PULL
-  local force="$1" pull="$2" rc line args=(--yes --env "$ENV_FILE")
+do_update() { # do_update FORCE PULL ALLOW_DOCKER_RECOVERY
+  local force="$1" pull="$2" recovery="${3:-0}" rc line args=(--yes --env "$ENV_FILE")
   [ "$force" = 1 ] && args+=(--force-build)
   [ "$pull" = 1 ] && args+=(--pull)
+  [ "$recovery" = 1 ] && args+=(--allow-docker-recovery)
   ACTION="update"; REPAIR_ID=""; ST_UPDATE=""; ST_DEPLOY=""; ST_HEALTH=""; ST_INTEG=""; ST_ISSUES=""; ST_REASON=""
   STATE="updating"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_NAME="запуск"; write_status
   reset_log
@@ -214,6 +216,7 @@ do_update() { # do_update FORCE PULL
   "$REPO_ROOT/scripts/updater.sh" sync-unit --env "$ENV_FILE" --quiet >> "$LOG" 2>&1 || warn "Не удалось сверить службу помощника с новой версией (см. $LOG): sudo ./scripts/updater.sh install --yes"
   do_scan || true
   do_check || true
+  [ "$recovery" = 0 ] || do_docker_report || true
   return "$rc"
 }
 
@@ -277,39 +280,95 @@ do_repair() { # do_repair ID — одно исправление из белог
   return "$rc"
 }
 
+do_docker_report() {
+  local data
+  data="$(fresh_env; docker_recovery_json "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}")" || return 1
+  printf '%s\n' "$data" | atomic_write "$CH/docker.json"
+}
+
+do_docker() {
+  local op="$1" rc
+  ACTION="docker"; REPAIR_ID=""; DOCKER_OP="$op"; ST_UPDATE=""; ST_DEPLOY=""; ST_HEALTH=""; ST_INTEG=""; ST_ISSUES=""; ST_REASON=""
+  STATE="maintaining_docker"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_TOTAL=1
+  case "$op" in
+    diagnose) STEP_NAME="Проверка Docker, containerd и диска" ;;
+    prune) STEP_NAME="Очистка неиспользуемого кэша сборки" ;;
+    recover) STEP_NAME="Перезапуск Docker и containerd" ;;
+    *) return 2 ;;
+  esac
+  write_status
+  rc=0
+  if [ "$op" = diagnose ]; then
+    do_docker_report || rc=$?
+  else
+    reset_log
+    printf '=== %s (%s) ===\n' "$STEP_NAME" "${BY:-?}" >> "$LOG"
+    (
+      fresh_env
+      if [ "$op" = prune ]; then
+        docker_recovery_prune "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}"
+      else
+        docker_recovery_restart "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}" upd_docker_no_active_meetings
+      fi
+    ) 2>&1 | strip_ansi | mask_stream | pump_log
+    rc="${PIPESTATUS[0]}"
+    do_docker_report || warn "Не удалось обновить сведения о диске и Docker"
+  fi
+  FINISHED="$(date +%s)"; EXIT_CODE="$rc"; STATE="idle"; STEP_NO=1
+  if [ "$rc" -eq 0 ]; then RESULT="ok"; else RESULT="failed"; fi
+  [ "$op" = diagnose ] || printf '=== Действие завершено, код %s ===\n' "$rc" >> "$LOG"
+  write_status
+  return "$rc"
+}
+
 # ------------------------------------------------------------------------------------------------ запросы
-req_get() { sed -n "s/^$1=//p" "$CH/request.txt" 2>/dev/null | head -1 | tr -d '\r'; }
+req_get() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -1 | tr -d '\r'; }
 
 handle_request() {
-  local f="$CH/request.txt" action rid force pull by at now repair op
-  [ -f "$f" ] || return 0
+  local f="$CH/request.txt" action rid force pull by at now repair op arg recovery dir claimed owner size
+  { [ -f "$f" ] || [ -L "$f" ]; } || return 0
   # Каталог обмена открыт на запись (1777: контейнер backend пишет туда от uid 10001), поэтому на общем сервере положить файл мог бы и любой локальный пользователь.
-  # Берём запрос только от своих: символьная ссылка отклоняется, владелец — root, сам исполнитель или пользователь контейнера backend.
-  local owner; owner="$(stat -c %u "$f" 2>/dev/null || echo -1)"
-  if [ -L "$f" ] || ! [[ "$owner" =~ ^(0|$(id -u)|${BACKEND_UID:-10001})$ ]]; then
-    warn "Запрос отклонён: файл — символьная ссылка или создан посторонним пользователем (uid $owner)"; rm -f "$f"; return 0
+  # Проверка владельца и чтение относятся к одному файлу после переноса в закрытый каталог.
+  dir="$(mktemp -d "$CH/.request.XXXXXXXX")" || return 0
+  claimed="$dir/body"
+  if ! mv -T -- "$f" "$claimed"; then rmdir "$dir"; return 0; fi
+  owner="$(stat -c %u "$claimed" 2>/dev/null || true)"
+  size="$(stat -c %s "$claimed" 2>/dev/null || true)"
+  if [ -L "$claimed" ] || [ ! -f "$claimed" ] || ! [[ "$size" =~ ^[0-9]{1,4}$ ]] || [ "$size" -gt 4096 ] ||
+     ! [[ "$owner" = 0 || "$owner" = "$(id -u)" || "$owner" = "${BACKEND_UID:-10001}" ]]; then
+    warn "Запрос отклонён: неверный тип, размер или владелец файла (uid $owner)"
+    if [ -d "$claimed" ] && [ ! -L "$claimed" ]; then rmdir "$claimed" 2>/dev/null || true; else rm -f -- "$claimed"; fi
+    rmdir "$dir" 2>/dev/null || true
+    return 0
   fi
-  rid="$(req_get id)"; action="$(req_get action)"; force="$(req_get force_build)"; pull="$(req_get pull)"; by="$(req_get by)"; at="$(req_get at)"; repair="$(req_get repair)"; op="$(req_get op)"; local arg; arg="$(req_get arg)"
-  rm -f "$f"   # запрос выполняется один раз (rm удаляет и symlink, не следуя за ним)
+  rid="$(req_get id "$claimed")"; action="$(req_get action "$claimed")"; force="$(req_get force_build "$claimed")"; pull="$(req_get pull "$claimed")"
+  by="$(req_get by "$claimed")"; at="$(req_get at "$claimed")"; repair="$(req_get repair "$claimed")"; op="$(req_get op "$claimed")"
+  arg="$(req_get arg "$claimed")"; recovery="$(req_get allow_docker_recovery "$claimed")"
+  rm -f -- "$claimed"; rmdir "$dir"
   [[ "$rid" =~ ^[a-f0-9]{8,32}$ ]] || { warn "Запрос отклонён: некорректный id"; return 0; }
-  [[ "$at" =~ ^[0-9]+$ ]] || { warn "Запрос отклонён: нет времени"; return 0; }
+  [[ "$at" =~ ^[1-9][0-9]{0,10}$ ]] || { warn "Запрос отклонён: нет времени"; return 0; }
   now="$(date +%s)"
   if [ $((now - at)) -gt 600 ] || [ $((at - now)) -gt 120 ]; then warn "Запрос $rid устарел или из будущего — пропущен"; return 0; fi
   [[ "$by" =~ ^[A-Za-z0-9._-]{0,60}$ ]] || by="?"
   [[ "$force" =~ ^[01]$ ]] || force=0; [[ "$pull" =~ ^[01]$ ]] || pull=0
+  [ "$recovery" = 1 ] || recovery=0
   if [ "$action" = ping ]; then            # проверка связи: ничего не выполняет, лишь отмечает ответ в status.json (не трогая итог последнего обновления)
     PING_ID="$rid"; PING_AT="$(date +%s)"; write_status; return 0
   fi
   REQ_ID="$rid"; BY="$by"
   case "$action" in
     check) info "Проверка по запросу ($by)"; do_check || true ;;
-    update) info "Обновление по запросу ($by): пересборка=$force базовые образы=$pull"; do_update "$force" "$pull" || warn "Обновление завершилось с кодом $? — см. $LOG" ;;
+    update) info "Обновление по запросу ($by): пересборка=$force базовые образы=$pull разрешение перезапуска Docker=$recovery"; do_update "$force" "$pull" "$recovery" || warn "Обновление завершилось с кодом $? — см. $LOG" ;;
     scan) info "Поиск проблем по запросу ($by)"; do_scan || true ;;
     repair) if [[ "$repair" =~ ^[a-z_]{3,30}$ ]] && repair_id_valid "$repair"; then info "Исправление «$repair» по запросу ($by)"; do_repair "$repair" || warn "Исправление «$repair» не удалось — см. $LOG"
             else warn "Запрос $rid: исправление «$repair» не из белого списка — отклонён"; fi ;;
     component) if [[ "$op" =~ ^[a-z_]{3,30}$ ]] && comp_op_valid "$op"; then info "Компонент: «$op» по запросу ($by)"; do_component "$op" || warn "Действие «$op» не выполнено — см. $LOG"
                else warn "Запрос $rid: действие «$op» не из белого списка — отклонён"; fi ;;
     volume) info "Внешний том: $op по запросу ($by)"; do_volume "$rid" "$op" "$arg" ;;
+    docker) case "$op" in
+              diagnose|prune|recover) do_docker "$op" || warn "Действие Docker не выполнено — см. $LOG" ;;
+              *) warn "Запрос $rid: неизвестное действие Docker — отклонён" ;;
+            esac ;;
     *) warn "Неизвестное действие запроса: $action" ;;
   esac
 }
@@ -317,7 +376,7 @@ handle_request() {
 # После обновления файл этого скрипта мог измениться (git merge): запущенный процесс помнит старый код, поэтому перезапускаем себя новой версией
 # (иначе новые исправления и проверки заработали бы только после перезапуска службы). Блокировка снимается перед exec.
 SELF_SUM=""
-self_sum() { sha256sum "${BASH_SOURCE[0]}" "$REPO_ROOT/scripts/lib/repairlib.sh" "$REPO_ROOT/scripts/lib/prereqlib.sh" "$REPO_ROOT/scripts/lib/complib.sh" "$REPO_ROOT/scripts/lib/vollib.sh" 2>/dev/null | cut -d' ' -f1 | tr -d '\n'; }
+self_sum() { sha256sum "${BASH_SOURCE[0]}" "$REPO_ROOT/scripts/lib/repairlib.sh" "$REPO_ROOT/scripts/lib/prereqlib.sh" "$REPO_ROOT/scripts/lib/complib.sh" "$REPO_ROOT/scripts/lib/vollib.sh" "$REPO_ROOT/scripts/lib/dockerrecovery.sh" 2>/dev/null | cut -d' ' -f1 | tr -d '\n'; }
 reload_if_changed() {
   [ -n "$SELF_SUM" ] || return 0
   [ "$(self_sum)" = "$SELF_SUM" ] && return 0
@@ -381,7 +440,7 @@ lock_holders() { # PID исполнителей (`updater.sh run`), держащ
 }
 
 helper_busy() { # идёт обновление или исправление (по свежему состоянию)
-  case "$(st_field state)" in updating|repairing) ;; *) return 1 ;; esac
+  case "$(st_field state)" in updating|repairing|maintaining_docker) ;; *) return 1 ;; esac
   local ts; ts="$(st_field ts)"; [ -n "$ts" ] || return 1
   [ $(( $(date +%s) - ts )) -le 1800 ]
 }

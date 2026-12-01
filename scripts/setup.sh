@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # setup.sh — «мастер» первой установки на сервере одной командой. Ничего не делает молча.
 #
-#   scripts/setup.sh [--profile shared-host|standalone] [--env-only]
+#   scripts/setup.sh [--profile shared-host|standalone] [--env-only] [--allow-docker-recovery]
 #   scripts/setup.sh --auto [--host ИМЯ_ИЛИ_IP] [--https-port 443] [--name peregovorka] [--data КАТАЛОГ] [--skip-models]
 #   --public-ip auto|off|IPv4 — публичный адрес для звонков из интернета (по умолчанию auto: адрес на интерфейсе или STUN; см. scripts/medianet.sh)
 #       «Установка без вопросов» (её вызывает корневой install.sh): standalone, самоподписанный сертификат HTTPS, без LDAP в .env — каталог,
 #       сертификаты CA, группы администраторов, SMB и почта настраиваются в веб-интерфейсе; в конце — локальный администратор и блок «ПЕРВИЧНЫЙ ВХОД».
 #
 # Шаги: (1) вопросы → .env (все значения безопасно квотируются, секреты генерируются, порты подбираются
-# и ПРОВЕРЯЮТСЯ на занятость); (2) модель ASR; (3) preflight (read-only); (4) план install --dry-run;
+# и ПРОВЕРЯЮТСЯ на занятость); (2) выбор загрузки модели ASR; (3) preflight (read-only); (4) план install --dry-run;
 # (5) только после вашего «y» — install и smoke-test.
 # --env-only — только создать и проверить .env (для тестов и ручной настройки), дальше не идти.
 # Гарантии install.sh сохраняются: только объекты этого проекта, без upgrade/prune/reboot, чужие контейнеры,
@@ -16,7 +16,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-PROFILE="shared-host"; ENV_ONLY=0; AUTO=0; A_HOST=""; A_PORT="443"; A_NAME="peregovorka"; A_DATA=""; SKIP_MODELS=0; A_PUBLIC=""
+PROFILE="shared-host"; ENV_ONLY=0; AUTO=0; A_HOST=""; A_PORT="443"; A_NAME="peregovorka"; A_DATA=""; SKIP_MODELS=0; A_PUBLIC=""; ALLOW_DOCKER_RECOVERY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --name) A_NAME="$2"; shift 2 ;;
     --data) A_DATA="$2"; shift 2 ;;
     --skip-models) SKIP_MODELS=1; shift ;;
+    --allow-docker-recovery) ALLOW_DOCKER_RECOVERY=1; shift ;;
     --public-ip) A_PUBLIC="$2"; shift 2 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) die "Неизвестный аргумент: $1" ;;
@@ -189,19 +190,24 @@ log; log "== Модель распознавания =="
 if [ -f "$DATA_ROOT/models/gigaam/${ASR_MODEL_NAME:-v3_e2e_rnnt}.ckpt" ]; then ok "Модель уже на месте."
 else
   if [ "$SKIP_MODELS" -eq 1 ]; then warn "Модель ASR не скачана (--skip-models): позже scripts/models.sh — без неё распознавание речи не заработает."
-  elif ask_yn "Скачать модель сейчас (нужен интернет, ~0.5–2 ГБ)? [Y/n] (n — позже: scripts/models.sh [--from-dir …]) " Y; then "$REPO_ROOT/scripts/models.sh"; fi
+  elif ! ask_yn "Скачать модель при установке (нужен интернет, ~0.5–2 ГБ)? [Y/n] (n — позже: scripts/models.sh [--from-dir …]) " Y; then SKIP_MODELS=1; fi
 fi
 
 log; log "== Проверка (ничего не меняет) =="
-"$REPO_ROOT/scripts/preflight.sh" --profile "$PROFILE" || die "Исправьте пункты FAIL и запустите scripts/setup.sh снова."
+"$REPO_ROOT/scripts/preflight.sh" --profile "$PROFILE" --defer-disk || die "Исправьте пункты FAIL и запустите scripts/setup.sh снова."
 
 log; log "== План установки =="
 "$REPO_ROOT/scripts/install.sh" --profile "$PROFILE" --dry-run --skip-preflight
-ask_yn "Применить установку? Затрагиваются только объекты проекта (см. план выше) [y/N] " N || { info "Отменено. Повторный запуск безопасен."; exit 0; }
+if [ "$ALLOW_DOCKER_RECOVERY" -eq 1 ]; then
+  warn "При нехватке места разрешена одна попытка перезапуска Docker и containerd. Работа контейнеров может временно прерваться."
+fi
+ask_yn "Применить установку по плану выше? [y/N] " N || { info "Отменено. Повторный запуск безопасен."; exit 0; }
 # Признак незавершённой установки: корневой install.sh не считает её готовой, пока не пройдены ВСЕ проверки и не создан администратор.
 if [ "$AUTO" -eq 1 ]; then mkdir -p "$DATA_ROOT/state"; : > "$DATA_ROOT/state/install-pending"; rm -f "$DATA_ROOT/state/install-complete"; fi
-SKIP_MODELS_ARG=""; [ "$SKIP_MODELS" -eq 1 ] && SKIP_MODELS_ARG=--skip-models
-"$REPO_ROOT/scripts/install.sh" --profile "$PROFILE" --env "$ENV" --skip-admin ${SKIP_MODELS_ARG:+"$SKIP_MODELS_ARG"}
+install_args=(--profile "$PROFILE" --env "$ENV" --skip-admin)
+[ "$SKIP_MODELS" -ne 1 ] || install_args+=(--skip-models)
+[ "$ALLOW_DOCKER_RECOVERY" -ne 1 ] || install_args+=(--allow-docker-recovery)
+"$REPO_ROOT/scripts/install.sh" "${install_args[@]}"
 
 SMOKE_LOG="$(mktemp)"; trap 'rm -f "$SMOKE_LOG"' EXIT
 "$REPO_ROOT/scripts/smoke-test.sh" --env "$ENV" 2>&1 | tee "$SMOKE_LOG"; SMRC=${PIPESTATUS[0]}

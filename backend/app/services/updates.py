@@ -6,6 +6,7 @@
     backend  →  request.txt   запрос: проверить / обновить (простые строки key=value, без исполняемого содержимого)
     updater  →  status.json   «пульс» исполнителя и состояние текущего обновления (этап, код завершения)
     updater  →  remote.json   что нового в репозитории (список commit'ов, миграции, параметры .env)
+    updater  →  docker.json   здоровье Docker, место на диске и сведения о кеше сборки
     updater  →  update.log    построчный вывод scripts/update.sh (его показывает окно обновления)
     update.sh →  report.json  единый отчёт последнего обновления (итог, этап, причина, автоматические действия, сборка, сервисы; секреты скрыты)
 
@@ -40,7 +41,8 @@ _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 REPAIR_IDS = ("data_dirs", "nginx_site", "sysctl", "prereq_missing", "deploy_incomplete", "image_commit", "migrations", "reverify", "sip_enable", "sip_disable")
 # Действия с дополнительными компонентами (Видеозапись, Трансляции, SIP): зеркало COMPONENT_OPS в scripts/lib/complib.sh (совпадение проверяется тестом)
 COMPONENT_OPS = ("video_enable", "video_disable", "video_restart", "sip_enable", "sip_disable", "sip_restart", "livekit_restart", "web_restart", "state")
-BUSY_STATES = ("updating", "repairing", "component")
+DOCKER_OPS = ("diagnose", "prune", "recover")
+BUSY_STATES = ("updating", "repairing", "component", "maintaining_docker")
 
 STARTED_AT = time.time()          # запуск процесса: сведения помощника старше него могут описывать прежний код
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
@@ -114,6 +116,9 @@ class Channel:
     def report(self) -> dict | None:
         return self._json("report.json")
 
+    def docker_diagnostics(self) -> dict | None:
+        return self._json("docker.json")
+
     # ----------------------------------------------------------- «что изменилось» в конкретном переходе версий
     def _changes_path(self, from_v: str, to_v: str) -> Path | None:
         if not (VERSION_RE.match(from_v or "") and VERSION_RE.match(to_v or "")):
@@ -172,8 +177,9 @@ class Channel:
         """Фактическое состояние дополнительных компонентов (components.json пишет исполнитель, scripts/lib/complib.sh)."""
         return self._json("components.json")
 
-    def request(self, action: str, *, by: str, force_build: bool = False, pull: bool = False, repair: str | None = None, op: str | None = None, arg: str | None = None) -> str:
-        if action not in ("check", "update", "scan", "repair", "ping", "component", "volume"):
+    def request(self, action: str, *, by: str, force_build: bool = False, pull: bool = False, allow_docker_recovery: bool = False,
+                repair: str | None = None, op: str | None = None, arg: str | None = None) -> str:
+        if action not in ("check", "update", "scan", "repair", "ping", "component", "volume", "docker"):
             raise ValueError("action")
         if action == "volume" and (op not in ("attach", "detach") or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", arg or "")):
             raise ValueError("volume")
@@ -181,8 +187,18 @@ class Channel:
             raise ValueError("repair")
         if action == "component" and op not in COMPONENT_OPS:
             raise ValueError("op")
+        if action == "docker" and op not in DOCKER_OPS:
+            raise ValueError("op")
         rid = uuid.uuid4().hex[:16]
-        extra = [f"repair={repair}"] if action == "repair" else [f"op={op}"] if action == "component" else [f"op={op}", f"arg={arg}"] if action == "volume" else []
+        extra: list[str] = []
+        if action == "repair":
+            extra.append(f"repair={repair}")
+        if action in ("component", "volume", "docker"):
+            extra.append(f"op={op}")
+        if action == "volume":
+            extra.append(f"arg={arg}")
+        if action == "update" and allow_docker_recovery is True:
+            extra.append("allow_docker_recovery=1")
         body = "\n".join([f"id={rid}", f"action={action}", f"force_build={int(force_build)}", f"pull={int(pull)}", *extra,
                           f"by={_SAFE.sub('_', by)[:60]}", f"at={int(time.time())}"]) + "\n"
         tmp, target = self.dir / f".request.{rid}.tmp", self.dir / "request.txt"
@@ -243,7 +259,7 @@ def helper_state(st: dict) -> dict:
         sa = st.get("status_age_s")
         if st.get("pulse_fresh") and not st.get("status_fresh") and not busy and sa is not None and sa > UNRESPONSIVE_STATUS_AGE:
             return _h("unresponsive", True, True, f"Помощник запущен и пишет пульс, но не отвечает на запросы уже {_ago(sa)}: основной цикл завис.", f"sudo systemctl restart {_unit_name(pulse)}", details, st)
-        return _h("ok", True, True, "Помощник работает." + (" Сейчас выполняет обновление или исправление." if busy else ""), None, details, st)
+        return _h("ok", True, True, "Помощник работает." + (" Сейчас выполняет другой запрос." if busy else ""), None, details, st)
     # не отвечает: различаем по тому, что оставила установка и сама служба
     age = st.get("heartbeat_age_s")
     verdict = inst.get("verdict")
@@ -269,7 +285,7 @@ def _h(state: str, available: bool, privileged: bool, message: str, fix: str | N
 def outcome_summary(st: dict) -> dict | None:
     """Итог последнего обновления ПО раздельно: обновление · развёртывание · работоспособность · интеграции. Сбой интеграции (LDAP и т. п.) —
     не «обновление завершено с ошибкой»: версия установлена, сервисы работают, нужна точечная проверка настроек."""
-    if st.get("action") == "repair" or not st.get("finished_at") or st.get("state") in BUSY_STATES:
+    if st.get("action") in ("repair", "docker") or not st.get("finished_at") or st.get("state") in BUSY_STATES:
         return None
     res = st.get("result")
     upd = st.get("update_status") or ("ok" if res == "ok" else "failed")

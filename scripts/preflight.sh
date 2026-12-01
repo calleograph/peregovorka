@@ -3,13 +3,14 @@
 #
 # Использование:
 #   scripts/preflight.sh [--env FILE] [--profile shared-host|standalone]
-#                        [--phase pre|post] [--skip-network]
+#                        [--phase pre|post] [--skip-network] [--defer-disk]
 #
 #   --phase pre   (по умолчанию) до первого запуска: ОС, ресурсы, Docker, порты,
 #                 каталоги, LDAPS+сертификат, Compose-конфиг, конфликты имён, nginx.
 #   --phase post  дополнительно проверяет доступность PostgreSQL и Redis
 #                 в уже запущенном проекте.
 #   --skip-network не обращаться к LDAP (для проверки в изоляции).
+#   --defer-disk показывает нехватку места как предупреждение в плане установки. Перед установкой выполняется строгая проверка.
 #
 # Код возврата: 0 — критичных проблем нет (предупреждения возможны); 1 — есть FAIL.
 
@@ -17,13 +18,14 @@ set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-PHASE="pre"; SKIP_NET=0; PROFILE_ARG=""; PROBE_BUILD=0
+PHASE="pre"; SKIP_NET=0; PROFILE_ARG=""; PROBE_BUILD=0; DEFER_DISK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_FILE="$2"; shift 2 ;;
     --profile) PROFILE_ARG="$2"; shift 2 ;;
     --phase) PHASE="$2"; shift 2 ;;
     --skip-network) SKIP_NET=1; shift ;;
+    --defer-disk) DEFER_DISK=1; shift ;;
     --probe-build) PROBE_BUILD=1; shift ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "Неизвестный аргумент: $1" ;;
@@ -158,9 +160,23 @@ elif [ -n "${DATA_ROOT:-}" ]; then
   case "$DATA_ROOT/" in
     "$(cd "$REPO_ROOT" && pwd)"/*) pfail "DATA_ROOT находится внутри Git checkout ($REPO_ROOT) — вынесите данные" ;;
   esac
-  probe="$DATA_ROOT"; while [ ! -e "$probe" ] && [ "$probe" != "/" ]; do probe="$(dirname "$probe")"; done
-  free_gb=$(( $(df -Pk "$probe" | awk 'NR==2 {print $4}') / 1024 / 1024 ))
-  if [ "$free_gb" -ge "${MIN_FREE_DISK_GB:-30}" ]; then pass "Свободно на диске DATA_ROOT: ${free_gb} ГБ"; else pfail "Свободно ${free_gb} ГБ < MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-30}$(bc_gb="$(_build_cache_gb 2>/dev/null)"; [ -n "$bc_gb" ] && [ "$bc_gb" -gt 0 ] && printf '; кэш сборки Docker %s ГБ — update.sh очищает его сам перед Preflight, вручную: docker builder prune -f --filter until=168h' "$bc_gb")"; fi
+  disk_check=pfail
+  [ "$DEFER_DISK" -eq 0 ] || disk_check=pwarn
+  if ! disk_rows="$(upd_disk_lines)"; then
+    "$disk_check" "Не удалось проверить свободное место или задан некорректный порог."
+  else
+    while IFS='|' read -r disk path free need; do
+      case "$disk" in data) title="данные проекта";; docker) title="Docker";; containerd) title="containerd";; *) continue;; esac
+      if ! [[ "$free" =~ ^[0-9]+$ && "$need" =~ ^[0-9]+$ ]]; then
+        if [ "$disk" = data ]; then "$disk_check" "Не удалось измерить свободное место для данных проекта ($path)."
+        else pwarn "Не удалось измерить свободное место для $title."; fi
+        continue
+      fi
+      space="$(upd_disk_format "$title|$path|$free|$need")"
+      if [ "$free" -ge "$need" ]; then pass "Свободно на диске $space"
+      else "$disk_check" "Мало места — $space"; fi
+    done <<< "$disk_rows"
+  fi
 fi
 if [ -n "${BACKUP_DIR:-}${BACKUP_COPY_DIR:-}" ]; then
   # BACKUP_DIR/BACKUP_COPY_DIR — только локальные абсолютные пути (UNC и smb:// отвергаются), BACKUP_DIR — вне репозитория

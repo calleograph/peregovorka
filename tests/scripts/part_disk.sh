@@ -1,89 +1,101 @@
 # shellcheck shell=bash
-# Подключается из run.sh: обслуживание диска перед обновлением (upd_disk_maintenance, scripts/lib/autorepair.sh).
-# Подставные docker и df моделируют место, кэш сборки и образы; каждая команда docker пишется в журнал — проверяется, что удаляется и что нет.
-# Используются: ROOT, TMP, t.
+# Управление диском до Preflight. Вся инфраструктура заменена функциями без доступа к Docker/системным службам.
+DK="$TMP/disk"
+mkdir -p "$DK"
 
-DK="$TMP/disk"; mkdir -p "$DK/bin"
-cat > "$DK/bin/docker" <<'DOCK'
-#!/usr/bin/env bash
-S="$FAKE_DISK"; echo "$*" >> "$S/log"
-free="$(cat "$S/free")"; cache="$(cat "$S/cache")"
-case "$1 $2" in
-  "info -f") echo "$S/root" ;;
-  "system df") echo "Images|10GB|0B"; echo "Build Cache|${cache}GB|${cache}GB" ;;
-  "builder prune")
-    case "$*" in
-      *--help*) echo "      --keep-storage bytes   Amount of disk space to keep for cache" ;;
-      *until=*) old="$(cat "$S/old")"; [ "$old" -gt "$cache" ] && old="$cache"; echo $((free + old)) > "$S/free"; echo $((cache - old)) > "$S/cache"; echo 0 > "$S/old" ;;
-      *--keep-storage*) k="$(sed -E 's/.*--keep-storage ([0-9]+)gb.*/\1/' <<<"$*")"; [ "$cache" -gt "$k" ] && { echo $((free + cache - k)) > "$S/free"; echo "$k" > "$S/cache"; } ;;
-      *) echo $((free + cache)) > "$S/free"; echo 0 > "$S/cache" ;;
-    esac ;;
-  "image prune") echo $((free + $(cat "$S/dangling"))) > "$S/free"; echo 0 > "$S/dangling" ;;
-  "ps -a") cat "$S/running" ;;
-  "images --format")
-    if [ -n "${4:-}" ]; then grep "^$4:" "$S/images" | awk -F'[:|]' '{print $3"|"$2}'      # «CreatedAt|Tag» одного репозитория
-    else cut -d'|' -f1 "$S/images"; fi ;;
-  "rmi "*) grep -qxF "$2" <(cut -d'|' -f1 "$S/images") || exit 1
-    grep -vF "$2|" "$S/images" > "$S/images.n"; mv "$S/images.n" "$S/images"; echo $((free + 3)) > "$S/free" ;;
-  *) exit 0 ;;
-esac
-DOCK
-cat > "$DK/bin/df" <<'DF'
-#!/usr/bin/env bash
-echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 999999999 1 $(( $(cat "$FAKE_DISK/free") * 1048576 )) 1% /"
-DF
-chmod +x "$DK/bin/docker" "$DK/bin/df"
-
-# disk_case ИМЯ свободно кэш старый_кэш висячие — новое состояние; образы: «репо:тег|создан»
 disk_case() {
-  local d="$DK/$1"; rm -rf "$d"; mkdir -p "$d/root" "$d/data/state"
-  echo "$2" > "$d/free"; echo "$3" > "$d/cache"; echo "$4" > "$d/old"; echo "$5" > "$d/dangling"; : > "$d/log"
-  printf '%s\n' "pg-backend:aaaaaaaaaaaa" "postgres:16-alpine" > "$d/running"
-  printf '%s\n' "pg-backend:aaaaaaaaaaaa|2026-10-30" "pg-asr:aaaaaaaaaaaa|2026-10-30" \
-    "pg-backend:prev-bbbbbbbbbbbb|2026-10-20" "pg-asr:prev-bbbbbbbbbbbb|2026-10-20" \
-    "pg-backend:cccccccccccc|2026-10-10" "pg-asr:cccccccccccc|2026-10-10" "pg-backend:prev-dddddddddddd|2026-09-01" "pg-asr:dddddddddddd|2026-09-01" \
-    "postgres:16-alpine|2026-08-01" "livekit/livekit-server:v1.13.10|2026-08-01" > "$d/images"
-  echo "previous_git_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" > "$d/data/state/last-update.state"
+  mkdir -p "$DK/$1/data/state"
+  printf '%s\n' "$2 $3 $4 $5 $6" > "$DK/$1/fixture"
+  : > "$DK/$1/log"
+  printf '%s\n' 0 > "$DK/$1/meetings"
 }
-disk_run() { # ИМЯ [переменные…] → код возврата upd_disk_maintenance; вывод — в $d/out
-  local d="$DK/$1"; shift
-  env PATH="$DK/bin:$PATH" FAKE_DISK="$d" DATA_ROOT="$d/data" COMPOSE_PROJECT_NAME=pg IMAGE_TAG=eeeeeeeeeeee MIN_FREE_DISK_GB=30 "$@" \
-    bash -c 'source "$1"; upd_disk_maintenance' _ "$ROOT/scripts/lib/common.sh" > "$d/out" 2>&1
+
+disk_run() {
+  local name="$1" allow="$2" mode="${3:-update}" settings="${4:-1}" dir="$DK/$1"
+  (
+    DATA_ROOT="$dir/data" COMPOSE_PROJECT_NAME=pgtest POSTGRES_USER=pg POSTGRES_DB=pg UPD_DISK_MAINTENANCE="$settings"
+    source "$ROOT/scripts/lib/common.sh"
+    local disk_free disk_cache disk_old disk_stuck disk_restart_gb
+    load_disk() { read -r disk_free disk_cache disk_old disk_stuck disk_restart_gb < "$dir/fixture"; }
+    save_disk() { printf '%s\n' "$disk_free $disk_cache $disk_old $disk_stuck $disk_restart_gb" > "$dir/fixture"; }
+    _dr_lock() { return 0; }
+    docker_recovery_local() { return 0; }
+    docker_recovery_disk_lines() { load_disk; printf 'data|%s|%s|%s\n' "$DATA_ROOT" "$((disk_free * 1073741824))" "$((30 * 1073741824))"; }
+    docker_recovery_pressure() { load_disk; [ "$disk_free" -lt 30 ]; }
+    docker_recovery_can_help() { load_disk; [ "$disk_stuck" = 1 ] && [ "$disk_free" -lt 30 ]; }
+    docker_recovery_docker() {
+      shift
+      case "$1 $2" in
+        'system df') load_disk; echo "Build Cache|${disk_cache}GB" ;;
+        'builder prune')
+          shift 2
+          load_disk
+          case "$*" in
+            --help) echo --keep-storage ;;
+            *until=*) echo 'prune expired' >> "$dir/log"; [ "$disk_stuck" = 0 ] || return 0; disk_free=$((disk_free+disk_old)); disk_cache=$((disk_cache-disk_old)); disk_old=0; save_disk ;;
+            *--keep-storage*) echo 'prune keep' >> "$dir/log"; [ "$disk_stuck" = 0 ] || return 0; if [ "$disk_cache" -gt 8 ]; then disk_free=$((disk_free+disk_cache-8)); disk_cache=8; save_disk; fi ;;
+            '-f -a') echo 'prune all' >> "$dir/log"; [ "$disk_stuck" = 0 ] || return 0; disk_free=$((disk_free+disk_cache)); disk_cache=0; save_disk ;;
+            *) return 1 ;;
+          esac ;;
+        'ps -q') printf '%064d\n' 1 ;;
+        'ps -aq') if [ "$mode" != install ]; then printf '%064d\n' 1; fi ;;
+        exec\ *) printf 'psql\n' >> "$dir/log"; cat "$dir/meetings" ;;
+        *) echo "unexpected: $*" >> "$dir/log"; return 1 ;;
+      esac
+    }
+    docker_recovery_restart() {
+      [ "$6" = 1 ] && docker_recovery_can_help && "$5" || return 1
+      echo 'restart once then prune' >> "$dir/log"
+      disk_free=$((disk_free+disk_restart_gb))
+      save_disk
+    }
+    upd_prepare_disk "$allow" "$mode"
+  ) > "$dir/out" 2>&1
 }
-export -f disk_run disk_case; export DK ROOT
-DANGER='system prune|volume|rm -rf|container prune|network prune|rmi postgres|rmi livekit'
+export -f disk_case disk_run
+export DK ROOT
 
-disk_case ok 40 5 0 0
-t "диск: места хватает и кэш небольшой — ничего не чистится" bash -c 'disk_run ok; ! grep -q prune "$1/log" && ! grep -q "^rmi" "$1/log"' _ "$DK/ok"
+disk_case enough 40 5 0 0 0
+t "диск: места хватает и кэш небольшой — очистка не нужна" bash -c 'disk_run enough 0 && test ! -s "$DK/enough/log"'
 
-# стенд владельца: 28 ГБ кэша, свободно 12 ГБ, DATA_ROOT на том же диске — Preflight требует 30
-disk_case cache 12 28 12 1
-disk_run cache; echo $? > "$DK/cache/rc"
-t "диск: 28 ГБ кэша — старый кэш, висячие образы и подрезка кэша до 8 ГБ дают ≥ 30 ГБ; цель достигнута" bash -c '[ "$(cat "$1/rc")" = 0 ] && [ "$(cat "$1/free")" -ge 30 ] && [ "$(cat "$1/cache")" = 8 ]' _ "$DK/cache"
-t "диск: ступени по порядку — сначала кэш старше 7 дней, затем образы без тега, затем подрезка; полной очистки кэша нет" bash -c '
-  l="$1/log"; a=$(grep -n "until=168h" "$l" | cut -d: -f1); b=$(grep -n "^image prune" "$l" | cut -d: -f1); c=$(grep -n "keep-storage 8gb" "$l" | cut -d: -f1)
-  [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && ! grep -qxE "builder prune -f" "$l"' _ "$DK/cache"
-t "диск: когда кэша хватило, образы проекта не удаляются" bash -c '! grep -q "^rmi" "$1/log"' _ "$DK/cache"
-t "диск: в журнале обновления — было/стало по каждой ступени и итог" bash -c 'grep -q "ступень 1" "$1/out" && grep -q "ступень 3" "$1/out" && grep -q "свободно 12 ГБ, кэш сборки 28 ГБ" "$1/out" && grep -q "Диск: свободно .* (было 12)" "$1/out"' _ "$DK/cache"
+disk_case ordinary 12 28 12 0 0
+t "диск: штатная очистка достигает порога и ограничена кэшем" bash -c '
+  disk_run ordinary 1 && [ "$(cat "$DK/ordinary/log")" = $'"'"'prune expired\nprune keep'"'"' ] && grep -q "32.00" "$DK/ordinary/out"'
 
-# мало места и почти нет кэша — доходит до старых образов проекта
-disk_case images 5 9 0 0
-disk_run images; echo $? > "$DK/images/rc"
-t "диск: образ отката (prev- версии из last-update.state), работающий и две самые новые версии остаются" bash -c '
-  i="$1/images"; grep -q "^pg-backend:aaaaaaaaaaaa|" "$i" && grep -q "^pg-asr:aaaaaaaaaaaa|" "$i" && grep -q "^pg-backend:prev-bbbbbbbbbbbb|" "$i" && grep -q "^pg-asr:prev-bbbbbbbbbbbb|" "$i"' _ "$DK/images"
-t "диск: старее — удаляются (prev- и обычный тег одинаково)" bash -c '! grep -q "dddddddddddd" "$1/images" && grep -q "^rmi pg-backend:prev-dddddddddddd" "$1/log"' _ "$DK/images"
-t "диск: чужие образы (postgres, LiveKit) не трогаются; томов, контейнеров и system prune нет" bash -c 'grep -q "^postgres:16-alpine|" "$1/images" && grep -q "^livekit/" "$1/images" && ! grep -qE "$2" "$1/log"' _ "$DK/images" "$DANGER"
-t "диск: не хватило и после всего — весь неиспользуемый кэш, код 1 и понятное сообщение (данные и откат не удаляются автоматически)" bash -c '
-  [ "$(cat "$1/rc")" = 1 ] && grep -qxE "builder prune -f" "$1/log" && grep -q "освободите место на сервере" "$1/out"' _ "$DK/images"
+disk_case no_consent 27 31 0 1 17
+t "диск: без разрешения только три ступени очистки кэша" bash -c '
+  disk_run no_consent 0 && [ "$(wc -l < "$DK/no_consent/log")" = 3 ] && ! grep -q restart "$DK/no_consent/log" && grep -q "разового разрешения" "$DK/no_consent/out"'
 
-# место есть, но кэш разросся — гигиена без удаления образов
-disk_case hyg 60 26 3 0
-t "диск: места достаточно, кэш 26 ГБ > 20 — подрезается, образы не трогаются" bash -c 'disk_run hyg; [ "$(cat "$1/cache")" -le 20 ] && ! grep -q "^rmi" "$1/log"' _ "$DK/hyg"
+disk_case recover 27 31 0 1 17
+t "диск: после пустой очистки проверяются встречи, исполняется одна попытка и сверяется порог" bash -c '
+  disk_run recover 1 && [ "$(grep -c "restart once" "$DK/recover/log")" = 1 ] && grep -q "^psql$" "$DK/recover/log"'
 
-disk_case off 10 28 10 0
-t "диск: UPD_DISK_MAINTENANCE=0 — только замер и предупреждение" bash -c 'disk_run off UPD_DISK_MAINTENANCE=0; [ $? = 1 ] && ! grep -q prune "$1/log" && grep -q "выключено" "$1/out"' _ "$DK/off"
+disk_case short 27 31 0 1 1
+t "диск: после одной попытки недостаточно места — установка останавливается" bash -c '
+  ! disk_run short 1 && [ "$(grep -c "restart once" "$DK/short/log")" = 1 ] && grep -q "не подтверждён" "$DK/short/out"'
 
-t "update.sh: обслуживание диска — до Preflight и перед сборкой" bash -c '
-  f="$1/scripts/update.sh"; a=$(grep -n "upd_disk_maintenance ||" "$f" | head -1 | cut -d: -f1); p=$(grep -n "scripts/preflight.sh\" --env" "$f" | cut -d: -f1); b=$(grep -n "^  build_images ||" "$f" | cut -d: -f1)
-  [ -n "$a" ] && [ "$a" -lt "$p" ] && [ "$(grep -c "upd_disk_maintenance" "$f")" = 2 ] && [ "$p" -lt "$b" ]' _ "$ROOT"
-t "автопочинка: в обслуживании диска нет docker system/volume prune и удаления каталогов" bash -c '! grep -nE "system prune|volume (rm|prune)|rm -rf" "$1/scripts/lib/autorepair.sh" | grep -vE "^[0-9]+:[[:space:]]*#"' _ "$ROOT"
+disk_case calls 27 31 0 1 17
+printf '%s\n' 2 > "$DK/calls/meetings"
+t "диск: активная встреча отменяет перезапуск, даже если обход разрешён" bash -c '
+  ! disk_run calls 1 && grep -q "^psql$" "$DK/calls/log" && ! grep -q restart "$DK/calls/log"'
+
+disk_case fresh 27 31 0 1 17
+t "диск: при чистой установке без контейнеров проекта возможна попытка до появления базы" bash -c '
+  disk_run fresh 1 install && grep -q "restart once" "$DK/fresh/log" && ! grep -q psql "$DK/fresh/log"'
+
+disk_case off 27 31 0 1 17
+t "диск: UPD_DISK_MAINTENANCE=0 отключает автоматическую очистку и перезапуск" bash -c '
+  disk_run off 1 update 0 && test ! -s "$DK/off/log" && grep -q "выключено" "$DK/off/out"'
+
+disk_case dry 27 31 0 1 17
+t "диск: просмотр плана пропускает даже разрешённое восстановление" bash -c '
+  DRY_RUN=1 disk_run dry 1 && test ! -s "$DK/dry/log"'
+
+t "установка и обновление проверяют возможность восстановления до Preflight" bash -c '
+  for file in "$1/scripts/update.sh" "$1/scripts/install.sh"; do
+    start=$(grep -n "upd_prepare_disk " "$file" | cut -d: -f1)
+    preflight=$(grep -nF "scripts/preflight.sh\" --env" "$file" | cut -d: -f1)
+    [ "$start" -lt "$preflight" ] || exit 1
+  done' _ "$ROOT"
+t "обслуживание диска не удаляет образы, тома или каталоги" bash -c '
+  ! grep -nE "system prune|image prune|volume (rm|prune)|(^| )rmi |rm -rf" "$1/scripts/lib/autorepair.sh" "$1/scripts/lib/dockerrecovery.sh" | grep -vE ":[0-9]+:[[:space:]]*#"' _ "$ROOT"

@@ -40,15 +40,15 @@ classify_build_error() {
   echo unknown
 }
 
-# Устаревшие mount'ы containerd (только диагностика; автоматически НЕ размонтируются).
+# Временные монтирования containerd могут относиться к текущей операции.
 stale_containerd_mounts() { grep -E 'containerd-mount|containerd/tmpmounts' /proc/mounts 2>/dev/null || true; }
 
 report_stale_mounts() { # report_stale_mounts warn_fn
   local n; n="$(stale_containerd_mounts | wc -l | tr -d ' ')"
   [ "${n:-0}" -gt 0 ] || return 0
-  "$1" "Найдено устаревших mount'ов containerd: $n (признак прошлых сбоев экспорта образа). Установщик их НЕ трогает — ничего не размонтируется автоматически."
+  "$1" "Найдено временных монтирований containerd: $n. Если сейчас ничего не собирается, они могут быть следом прежнего сбоя."
   stale_containerd_mounts | head -5 | sed 's/^/      /' >&2
-  "$1" "Если сборка BuildKit продолжает падать: решение за администратором сервера (проверьте, что mount'ы не используются чужими процессами; `sudo umount` только для заведомо своих зависших, либо плановый перезапуск containerd вне часов работы). Пока работает fallback BUILD_MODE=legacy."
+  "$1" "Если BuildKit продолжает падать, сверьте журнал Docker и containerd. При необходимости выполните диагностику в разделе «Docker и свободное место». Для сборки доступен BUILD_MODE=legacy."
 }
 
 # ------------------------------------------------------------------------- диагностика

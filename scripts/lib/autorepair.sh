@@ -108,87 +108,114 @@ upd_default_target() {
   git -C "$REPO_ROOT" rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' 2>/dev/null
 }
 
-# Обслуживание диска перед сборкой (update.sh вызывает ДО Preflight и ещё раз перед сборкой). Причина: на стенде ~28 ГБ кэша сборки BuildKit
-# заняли диск, и обновление остановилось на Preflight — прежняя очистка шла только после него.
-# Цели: на диске Docker свободно ≥ UPD_MIN_FREE_GB (сборка образов; по умолчанию 15 ГБ); если DATA_ROOT на той же файловой системе —
-# ещё и ≥ MIN_FREE_DISK_GB (требование Preflight, 30 ГБ). Гигиена: кэш сборки больше UPD_BUILD_CACHE_MAX_GB (20 ГБ) подрезается и при достатке места.
-# Ступени — по возрастанию цены; каждая только пока цель не достигнута, после каждой — новый замер и строка в журнале обновления:
-#   1. неиспользуемый кэш сборки старше UPD_BUILD_CACHE_KEEP_DAYS (7) дней — слои текущей версии остаются, следующая сборка не дольше;
-#   2. «висячие» образы (без тега и без контейнеров) — в том числе промежуточные слои классического builder'а;
-#   3. кэш сборки сверх UPD_BUILD_CACHE_KEEP_GB (8 ГБ) — остаются последние использованные слои (torch, pip, npm);
-#   4. образы ЭТОГО проекта, не нужные ни для работы, ни для отката: остаются работающие, собираемая версия, версия отката
-#      (previous_git_commit: <sha12> и prev-<sha12>) и ещё UPD_KEEP_IMAGE_VERSIONS (2) самые новые версии;
-#   5. весь неиспользуемый кэш сборки — следующая сборка дольше (зависимости скачиваются заново), данные не затрагиваются.
-# Никогда: тома, контейнеры, чужие образы (postgres, redis, LiveKit, Egress, SIP — тоже), DATA_ROOT, модели, резервные копии, docker system prune.
-# Кэш сборки общий для всего Docker на сервере: ступени 1, 3, 5 затрагивают и кэш других проектов (только неиспользуемый — идущие сборки защищены).
-# UPD_DISK_MAINTENANCE=0 — выключить (тогда только замер и предупреждение).
-_disk_free_gb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}'; }
-_docker_root() { local r; r="$(timeout 20 docker info -f '{{.DockerRootDir}}' 2>/dev/null)"; [ -d "$r" ] || r=/var/lib/docker; [ -d "$r" ] || r=/; printf '%s\n' "$r"; }
-_build_cache_gb() { # размер кэша сборки (целые ГБ, с округлением вверх); пусто — неизвестно
-  timeout 60 docker system df --format '{{.Type}}|{{.Size}}' 2>/dev/null | awk -F'|' '$1=="Build Cache" {
+# Действия ограничены кэшем сборки. Образы и файлы данных не участвуют в очистке.
+_build_cache_gb() {
+  docker_recovery_docker 45 system df --format '{{.Type}}|{{.Size}}' 2>/dev/null | awk -F'|' '$1=="Build Cache" {
     v=$2; n=v+0; u=v; gsub(/[0-9.]/, "", u); m=1/1e9
-    if (u=="B") m=1/1e9; else if (u=="kB"||u=="KB") m=1/1e6; else if (u=="MB") m=1/1e3; else if (u=="GB") m=1; else if (u=="TB") m=1000
+    if (u=="kB"||u=="KB") m=1/1e6; else if (u=="MB") m=1/1e3; else if (u=="GB") m=1; else if (u=="TB") m=1000
     g=n*m; printf "%d\n", (g==int(g) ? g : int(g)+1) }'
 }
-_builder_keep_flag() { docker builder prune --help 2>&1 | grep -q -- '--reserved-space' && echo --reserved-space || echo --keep-storage; }
-_disk_same_fs() { [ -n "$1" ] && [ -n "$2" ] && [ "$(stat -c %d "$1" 2>/dev/null)" = "$(stat -c %d "$2" 2>/dev/null)" ] && [ -n "$(stat -c %d "$1" 2>/dev/null)" ]; }
 
-# Какие образы проекта нельзя удалять: печатает «репозиторий:тег» по строке.
-_disk_keep_images() {
-  local prev keep=() v
-  prev="$(upd_state_get previous_git_commit 2>/dev/null)"; prev="${prev:0:12}"
-  docker ps -a --format '{{.Image}}' 2>/dev/null
-  for v in "${IMAGE_TAG:-}" "$prev"; do [ -n "$v" ] && keep+=("${v:0:12}"); done
-  # ещё UPD_KEEP_IMAGE_VERSIONS самых новых версий (по времени создания образа backend; prev- и обычный тег — одна версия)
-  while IFS= read -r v; do [ -n "$v" ] && keep+=("$v"); done < <(docker images --format '{{.CreatedAt}}|{{.Tag}}' "${COMPOSE_PROJECT_NAME}-backend" 2>/dev/null \
-      | sort -r | cut -d'|' -f2 | sed 's/^prev-//' | grep -E '^[0-9a-f]{7,40}$' | awk '!s[$0]++' | head -n "${UPD_KEEP_IMAGE_VERSIONS:-2}")
-  for v in "${keep[@]}"; do printf '%s\n' "$v"; done | awk '!s[$0]++' | while IFS= read -r v; do
-    printf '%s\n' "${COMPOSE_PROJECT_NAME}-backend:$v" "${COMPOSE_PROJECT_NAME}-asr:$v" "${COMPOSE_PROJECT_NAME}-web:$v" "${COMPOSE_PROJECT_NAME}-livekit:$v" \
-                  "${COMPOSE_PROJECT_NAME}-backend:prev-$v" "${COMPOSE_PROJECT_NAME}-asr:prev-$v" "${COMPOSE_PROJECT_NAME}-web:prev-$v" "${COMPOSE_PROJECT_NAME}-livekit:prev-$v"
-  done
+# Измерения строго по разделам. Пустое значение означает, что измерение недоступно.
+upd_disk_lines() { docker_recovery_disk_lines "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}"; }
+upd_disk_shortage() { awk -F'|' '$3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $3 < $4 {print}' <<< "$1"; }
+upd_disk_format() {
+  awk -F'|' '$3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {printf "%s (%s): %.2f ГиБ, нужно %.2f ГиБ; ", $1,$2,$3/1073741824,$4/1073741824}' <<< "$1"
 }
 
-upd_disk_maintenance() { # [нужно_ГБ_на_диске_Docker] → 0 — цель достигнута (или замер невозможен), 1 — места всё ещё мало
-  local need="${1:-${UPD_MIN_FREE_GB:-15}}" root probe target same=0 free0 free cache0 cache step keep img n=0 kf
-  root="$(_docker_root)"
-  [ -n "$(_disk_free_gb "$root")" ] || { warn "Место на диске Docker определить не удалось — обслуживание кэша пропущено"; return 0; }
-  target="$need"
-  if [ -n "${DATA_ROOT:-}" ]; then
-    probe="$DATA_ROOT"; while [ ! -e "$probe" ] && [ "$probe" != "/" ]; do probe="$(dirname "$probe")"; done
-    if _disk_same_fs "$root" "$probe"; then same=1; [ "${MIN_FREE_DISK_GB:-30}" -gt "$target" ] && target="${MIN_FREE_DISK_GB:-30}"; fi
+upd_disk_maintenance() ( # install — очищаем только при нехватке места, update — ещё и подрезаем разросшийся кэш
+  local mode="${1:-update}" limits report before cache step=0 keep_flag pressure=0
+  local days="${UPD_BUILD_CACHE_KEEP_DAYS:-7}" keep="${UPD_BUILD_CACHE_KEEP_GB:-8}" max="${UPD_BUILD_CACHE_MAX_GB:-20}"
+  local dr_lock_fd
+  [ "${DRY_RUN:-0}" != 1 ] || return 0
+  report="$(upd_disk_lines)" || return 0
+  limits="$(upd_disk_shortage "$report")"
+  before="$(upd_disk_format "$report")"
+  if ! docker_recovery_local; then
+    [ -z "$limits" ] && return 0
+    warn "Места мало ($before). Очистка доступна только для локального системного Docker."
+    return 1
   fi
-  free0="$(_disk_free_gb "$root")"; cache0="$(_build_cache_gb)"
-  info "Диск: на диске Docker ($root) свободно ${free0} ГБ, кэш сборки ${cache0:-?} ГБ; нужно ≥ ${target} ГБ$([ "$same" = 1 ] && echo " (сборка и Preflight: DATA_ROOT на том же диске)")"
-  _ok_now() { [ "$(_disk_free_gb "$root")" -ge "$target" ] && { [ -z "$(_build_cache_gb)" ] || [ "$(_build_cache_gb)" -le "${UPD_BUILD_CACHE_MAX_GB:-20}" ]; }; }
-  _ok_now && return 0
+  if [ -n "$limits" ]; then
+    docker_recovery_pressure "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}" true || pressure=$?
+    if [ "$pressure" -eq 1 ]; then
+      warn "На разделах Docker и containerd места достаточно. Кэш сборки не освободит место на отдельном разделе данных."
+      return 1
+    fi
+  fi
+  cache="$(_build_cache_gb)"
+  [[ "$days" =~ ^[0-9]{1,5}$ ]] || days=7
+  [[ "$keep" =~ ^[0-9]{1,5}$ ]] || keep=8
+  [[ "$max" =~ ^[0-9]{1,5}$ ]] || max=20
+  _goal() { [ -z "$limits" ] && { [ "$mode" = install ] || [ -z "$cache" ] || [ "$cache" -le "$max" ]; }; }
+  _goal && return 0
+  info "Диск перед очисткой: $before кэш сборки ${cache:-не измерен} ГБ."
   if [ "${UPD_DISK_MAINTENANCE:-1}" = 0 ]; then
-    warn "Обслуживание кэша выключено (UPD_DISK_MAINTENANCE=0): свободно ${free0} ГБ, кэш сборки ${cache0:-?} ГБ"; [ "$free0" -ge "$target" ]; return
+    warn "Автоматическое обслуживание выключено (UPD_DISK_MAINTENANCE=0)."
+    [ -z "$limits" ]; return
   fi
-  kf="$(_builder_keep_flag)"
-  _step() { # описание команда…
-    local what="$1" f1 c1; shift
+  if [ "$EUID" -eq 0 ] && ! _dr_lock; then
+    warn "Обслуживание локального Docker уже выполняется или недоступна блокировка."
+    [ -z "$limits" ]; return
+  fi
+  _step() {
+    local what="$1"; shift
     step=$((step + 1))
-    "$@" >/dev/null 2>&1 || warn "  ступень ${step} ($what): команда завершилась с ошибкой — продолжаю"
-    f1="$(_disk_free_gb "$root")"; c1="$(_build_cache_gb)"
-    ok "  ступень ${step} — ${what}: свободно ${f1} ГБ, кэш сборки ${c1:-?} ГБ"
+    docker_recovery_docker 1800 builder prune -f "$@" >/dev/null 2>&1 || warn "Ступень $step ($what) не завершилась успешно."
+    report="$(upd_disk_lines)" || report=""
+    limits="$(upd_disk_shortage "$report")"; cache="$(_build_cache_gb)"
+    info "Ступень $step — $what. $(upd_disk_format "$report") Кэш сборки ${cache:-не измерен} ГБ."
   }
-  step=0
-  _step "кэш сборки старше ${UPD_BUILD_CACHE_KEEP_DAYS:-7} дней" timeout 1800 docker builder prune -f --filter "until=$(( ${UPD_BUILD_CACHE_KEEP_DAYS:-7} * 24 ))h"
-  _ok_now || _step "образы без тега" timeout 600 docker image prune -f
-  _ok_now || _step "кэш сборки сверх ${UPD_BUILD_CACHE_KEEP_GB:-8} ГБ (последние слои остаются)" timeout 1800 docker builder prune -f "$kf" "${UPD_BUILD_CACHE_KEEP_GB:-8}gb"
-  if [ "$(_disk_free_gb "$root")" -lt "$target" ]; then
-    keep="$(_disk_keep_images)"
-    while IFS= read -r img; do
-      [ -n "$img" ] || continue
-      grep -qxF "$img" <<<"$keep" && continue
-      timeout 300 docker rmi "$img" >/dev/null 2>&1 && n=$((n + 1))
-    done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "^${COMPOSE_PROJECT_NAME}-(backend|asr|web|livekit):(prev-)?[0-9a-f]{7,40}$")
-    step=$((step + 1)); ok "  ступень ${step} — старые образы проекта (откат и работающие сохранены): удалено тегов ${n}, свободно $(_disk_free_gb "$root") ГБ"
+  _step "очистка неиспользуемого кэша старше $days дней" --filter "until=$((10#$days * 24))h"
+  if ! _goal; then
+    if docker_recovery_docker 8 builder prune --help 2>&1 | grep -q -- '--reserved-space'; then keep_flag=--reserved-space; else keep_flag=--keep-storage; fi
+    _step "подрезка кэша с сохранением ${keep} ГБ" "$keep_flag" "${keep}gb"
   fi
-  [ "$(_disk_free_gb "$root")" -ge "$target" ] || _step "весь неиспользуемый кэш сборки (следующая сборка дольше)" timeout 1800 docker builder prune -f
-  free="$(_disk_free_gb "$root")"; cache="$(_build_cache_gb)"
-  upd_action "обслуживание диска: свободно ${free0} → ${free} ГБ, кэш сборки ${cache0:-?} → ${cache:-?} ГБ"
-  if [ "$free" -ge "$target" ]; then ok "Диск: свободно ${free} ГБ (было ${free0}), кэш сборки ${cache:-?} ГБ (был ${cache0:-?}) — достаточно"; return 0; fi
-  warn "Диск: и после очистки свободно ${free} ГБ (нужно ≥ ${target}). Данные, модели, резервные копии и образы отката не удаляются автоматически — освободите место на сервере (что занимает: du -xh --max-depth=1 ${DATA_ROOT:-/} | sort -h | tail; docker system df)"
+  [ -z "$limits" ] || _step "очистка всего неиспользуемого кэша сборки" -a
+  if [ "$mode" = update ]; then upd_action "кэш сборки Docker: до очистки $before после очистки $(upd_disk_format "$report")"; fi
+  [ -z "$limits" ] && return 0
+  warn "После очистки всё ещё мало места. $(upd_disk_format "$limits") Освободите место на этих разделах."
   return 1
+)
+
+upd_docker_no_active_meetings() {
+  local pg n
+  pg="$(docker_recovery_docker 10 ps -q --no-trunc --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --filter label=com.docker.compose.service=postgres)" || return 1
+  [[ "$pg" =~ ^[0-9a-f]{64}$ ]] || return 1
+  n="$(docker_recovery_docker 12 exec "$pg" psql -X -v ON_ERROR_STOP=1 -At --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" \
+    -c 'SELECT count(*) FROM meetings WHERE ended_at IS NULL')" || return 1
+  [ "$n" = 0 ]
+}
+
+upd_docker_install_no_active_meetings() {
+  local containers
+  containers="$(docker_recovery_docker 10 ps -aq --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")" || return 1
+  [ -z "$containers" ] || upd_docker_no_active_meetings
+}
+
+# Выполняется один раз перед основным Preflight. Повторный вызов очистки перед сборкой не получает разрешения на перезапуск.
+upd_prepare_disk() {
+  local allow="$1" mode="$2" pressure=0 recovery_rc=0 guard=upd_docker_no_active_meetings
+  upd_disk_maintenance "$mode" && return 0
+  if [ "${UPD_DISK_MAINTENANCE:-1}" = 0 ] ||
+     ! docker_recovery_can_help "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}"; then
+    return 0  # Preflight проверит пороги и укажет, на каком разделе не хватает места.
+  fi
+  if [ "$allow" != 1 ]; then
+    warn "Есть признаки сбоя учёта кэша Docker. Перезапуск требует разового разрешения администратора."
+    return 0
+  fi
+  [ "$mode" != install ] || guard=upd_docker_install_no_active_meetings
+  info "Одна попытка восстановления Docker и containerd с повторной очисткой кэша."
+  docker_recovery_restart "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}" \
+    "$guard" 1 || recovery_rc=$?
+  case "$recovery_rc" in 0) ;; 3) return 0 ;; *) return 1 ;; esac
+  docker_recovery_pressure "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}" || pressure=$?
+  if [ "$pressure" -ne 1 ]; then
+    warn "После восстановления достаточный объём свободного места не подтверждён."
+    return 1
+  fi
+  [ "$mode" != update ] || upd_action "Docker и containerd восстановлены, кэш очищен, свободное место проверено"
+  return 0
 }

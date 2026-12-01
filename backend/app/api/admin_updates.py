@@ -42,6 +42,10 @@ def helper_info(st: dict) -> dict:
     return upd.helper_state(st)
 
 
+async def _active_meetings(db: AsyncSession) -> int:
+    return (await db.execute(select(func.count()).select_from(Meeting).where(Meeting.ended_at.is_(None)))).scalar_one()
+
+
 @router.get("")
 async def overview(request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     """Установленная версия, состояние исполнителя обновлений, что нового в репозитории, идущие встречи."""
@@ -54,22 +58,23 @@ async def overview(request: Request, su: SessionUser = Depends(require_admin), d
     # Результат последнего запуска из веб-интерфейса (status.json) больше не «текущий», если после него было успешное обновление (например, из терминала)
     fin = st.get("finished_at") or 0
     st["stale"] = bool(fin and st.get("state") not in upd.BUSY_STATES and last_ok and (last_ok.get("at") or 0) >= fin and st.get("result") != "ok")
-    active = (await db.execute(select(func.count()).select_from(Meeting).where(Meeting.ended_at.is_(None)))).scalar_one()
+    active = await _active_meetings(db)
     deploy = upd.deploy_state(remote, s.app_git_commit, await upd.schema_current(db), upd.schema_head())
     running = st.get("state") in upd.BUSY_STATES
     reasons = []
     if not st["available"]:
         reasons.append(helper_info(st)["message"])
     if running:
-        reasons.append("Сейчас уже выполняется обновление или исправление.")
+        reasons.append("Другой запрос уже выполняется.")
     if st["request_pending"]:
         reasons.append("Запрос уже передан исполнителю и ожидает выполнения.")
     return {
         "installed": {"version": s.app_version, "commit": s.app_git_commit, "built_at": s.app_built_at},
-        "updater": {k: st.get(k) for k in ("available", "heartbeat_age_s", "state", "action", "repair_id", "request_id", "ping_id", "ping_at", "step_no", "step_total", "step_name",
+        "updater": {k: st.get(k) for k in ("available", "heartbeat_age_s", "state", "action", "repair_id", "docker_op", "docker_recovery_supported", "request_id", "ping_id", "ping_at", "step_no", "step_total", "step_name",
                                            "started_at", "finished_at", "exit_code", "result", "request_pending", "project", "by", "stale")},
         "outcome": upd.outcome_summary(st), "helper": helper_info(st),
         "remote": remote, "changes": changes_of(remote, s.app_version), "active_meetings": active, "history": history, "last_success": last_ok,
+        "docker": ch.docker_diagnostics(),
         "can_update": not reasons, "reasons": reasons,
         "deploy": deploy, "report": ch.report(),
         "up_to_date": bool(remote and remote.get("ok") and int(remote.get("behind", 0)) == 0) and deploy["consistent"],
@@ -118,12 +123,23 @@ async def run_update(request: Request, body: dict[str, Any] = Body(default_facto
     if body.get("confirm") is not True:
         raise HTTPException(status_code=422, detail="Нужно подтверждение обновления (confirm=true)")
     force_build, pull = bool(body.get("force_build")), bool(body.get("pull"))
+    allow_docker_recovery = body.get("allow_docker_recovery", False)
+    if not isinstance(allow_docker_recovery, bool):
+        raise HTTPException(status_code=422, detail="Разрешение перезапуска Docker должно быть логическим значением.")
     ch = channel(request)
     st = ch.status()
     if not st["available"]:
         raise HTTPException(status_code=409, detail="Исполнитель обновлений на сервере не запущен — обновите командой ./scripts/update.sh на сервере")
     if st.get("state") in upd.BUSY_STATES or st["request_pending"]:
         raise HTTPException(status_code=409, detail="Обновление или исправление уже выполняется либо ожидает запуска")
+    active = await _active_meetings(db)
+    if allow_docker_recovery:
+        if active:
+            raise HTTPException(status_code=409, detail="Сейчас идут встречи. Дождитесь их завершения, чтобы разрешить перезапуск Docker.")
+        if st.get("docker_recovery_supported") is not True:
+            raise HTTPException(status_code=409, detail="Обновите помощник на сервере: sudo ./scripts/updater.sh install --yes")
+        if not helper_info(st)["privileged"]:
+            raise HTTPException(status_code=409, detail="Для перезапуска Docker помощник обновлений должен работать от root.")
     remote = ch.remote()
     ch_data = changes_of(remote, request.app.state.settings.app_version)
     if ch_data and ch_data.get("installed") and ch_data.get("available"):
@@ -131,15 +147,51 @@ async def run_update(request: Request, body: dict[str, Any] = Body(default_facto
             **ch_data, "notes": str((remote or {}).get("changelog") or ""), "saved_at": int(time.time()), "by": su.sam_account_name,
         })
     try:
-        rid = ch.request("update", by=su.sam_account_name, force_build=force_build, pull=pull)
+        rid = ch.request("update", by=su.sam_account_name, force_build=force_build, pull=pull, allow_docker_recovery=allow_docker_recovery)
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"Не удалось передать запрос исполнителю ({exc.strerror or exc})") from None
-    active = (await db.execute(select(func.count()).select_from(Meeting).where(Meeting.ended_at.is_(None)))).scalar_one()
+    details = {"force_build": force_build, "pull": pull, "active_meetings": active, "request_id": rid, "allow_docker_recovery": allow_docker_recovery}
     request.app.state.journal.emit("system", "update_requested", level="warn", user=su.sam_account_name, ip=client_ip(request),
                                    message=f"запрошено обновление (пересборка={force_build}, базовые образы={pull}); идущих встреч: {active}",
-                                   data={"force_build": force_build, "pull": pull, "active_meetings": active, "request_id": rid})
+                                   data=details)
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="system.update", target_type="system", target_id="update",
-                      ip=client_ip(request), details={"force_build": force_build, "pull": pull, "active_meetings": active, "request_id": rid})
+                      ip=client_ip(request), details=details)
+    await db.commit()
+    return {"request_id": rid}
+
+
+@router.post("/docker")
+async def docker_maintenance(request: Request, body: dict[str, Any] = Body(...), su: SessionUser = Depends(require_admin),
+                             db: AsyncSession = Depends(get_db)):
+    """Запросить диагностику, очистку сборочного кеша или перезапуск Docker на хосте."""
+    op = body.get("op")
+    if op not in upd.DOCKER_OPS:
+        raise HTTPException(status_code=422, detail="Неизвестное действие для Docker.")
+    if op != "diagnose" and body.get("confirm") is not True:
+        raise HTTPException(status_code=422, detail="Подтвердите действие с Docker.")
+    ch = channel(request)
+    st = ch.status()
+    if not st["available"]:
+        raise HTTPException(status_code=409, detail=helper_info(st)["message"])
+    if st.get("docker_recovery_supported") is not True:
+        raise HTTPException(status_code=409, detail="Обновите помощник на сервере: sudo ./scripts/updater.sh install --yes")
+    if st.get("state") in upd.BUSY_STATES or st["request_pending"]:
+        raise HTTPException(status_code=409, detail="Помощник уже выполняет другой запрос.")
+    if op != "diagnose" and not helper_info(st)["privileged"]:
+        raise HTTPException(status_code=409, detail="Для этого действия помощник обновлений должен работать от root.")
+    if op == "recover" and await _active_meetings(db):
+        raise HTTPException(status_code=409, detail="Сейчас идут встречи. Дождитесь их завершения перед перезапуском Docker.")
+    try:
+        rid = ch.request("docker", by=su.sam_account_name, op=op)
+    except upd.ChannelBusy:
+        raise HTTPException(status_code=409, detail="Помощник уже выполняет другой запрос.") from None
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail=f"Не удалось передать запрос исполнителю ({exc.strerror or exc})") from None
+    details = {"op": op, "request_id": rid}
+    request.app.state.journal.emit("system", "docker_maintenance_requested", level="info" if op == "diagnose" else "warn",
+                                   user=su.sam_account_name, ip=client_ip(request), data=details)
+    await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="system.docker_maintenance", target_type="system",
+                      target_id=op, ip=client_ip(request), details=details)
     await db.commit()
     return {"request_id": rid}
 

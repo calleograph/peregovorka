@@ -708,6 +708,7 @@ export interface AsrCompare { ok: boolean; error?: string; audio_s?: number; ref
 export interface UpdaterState {
   available: boolean; heartbeat_age_s: number | null; state: string | null; action?: string; repair_id?: string; request_id?: string; step_no?: number; step_total?: number; step_name?: string;
   started_at?: number; finished_at?: number; exit_code?: number | null; result?: string; request_pending?: boolean; project?: string; by?: string; ping_id?: string; ping_at?: number;
+  docker_op?: DockerMaintenanceOp | null; docker_recovery_supported?: boolean | null;
   /** Результат прежнего запуска из веб-интерфейса, после которого уже было успешное обновление: текущим не считается. */
   stale?: boolean;
 }
@@ -736,6 +737,20 @@ export interface LegacyLdap {
   present: boolean; migrated: boolean; active: boolean; needs_import: boolean; uris: string[]; base_dn: string; bind_dn: string; password_set: boolean;
   ca_file: string | null; ca_file_readable: boolean; admin_group_dn: string | null; access_group_dn: string | null; last_error: string | null;
 }
+export type DockerMaintenanceOp = "diagnose" | "prune" | "recover";
+export interface DockerDiagnostics {
+  checked_at: number;
+  docker_state: string;
+  containerd_state: string;
+  docker_available: boolean;
+  filesystems: { id: "data" | "docker" | "containerd"; path: string | null; mount: string | null; available_bytes: number | null; required_bytes: number }[];
+  containerd_bytes: number | null;
+  build_cache: { docker_total_bytes: number | null; docker_reclaimable_bytes: number | null; buildx_total_bytes: number | null; buildx_reclaimable_bytes: number | null };
+  mount_candidates: number | null;
+  other_containers_count: number | null;
+  restart_blocked_reason: string;
+  cache_cleanup_available: boolean;
+}
 export interface UpdatesOverview {
   installed: { version: string; commit: string; built_at: string }; updater: UpdaterState; remote: RemoteInfo | null; active_meetings: number;
   outcome: UpdateOutcome | null; helper: HelperInfo;
@@ -743,7 +758,7 @@ export interface UpdatesOverview {
   history: UpdateAttempt[]; last_success: UpdateAttempt | null; changes?: UpdateChanges | null;
   /** согласованность установки: код на сервере ↔ работающая версия ↔ схема БД (прерванное обновление — не «актуально») */
   deploy: { code: string | null; running: string | null; schema_current: string | null; schema_head: string | null; consistent: boolean; problems: string[] };
-  report: UpdateReport | null;
+  report: UpdateReport | null; docker?: DockerDiagnostics | null;
 }
 /** Единый отчёт последнего обновления (scripts/update.sh → report.json; секреты скрыты при записи) */
 export interface UpdateReport {
@@ -1356,7 +1371,8 @@ export const api = {
     updatesCheck: () => request<{ request_id: string }>("POST", "/admin/updates/check"),
     updatesPing: () => request<{ request_id: string }>("POST", "/admin/updates/ping"),
     updateChanges: (from: string, to: string) => request<UpdateChanges>("GET", `/admin/updates/changes?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
-    updatesRun: (body: { confirm: true; force_build: boolean; pull: boolean }) => request<{ request_id: string }>("POST", "/admin/updates/run", body),
+    updatesRun: (body: { confirm: true; force_build: boolean; pull: boolean; allow_docker_recovery?: boolean }) => request<{ request_id: string }>("POST", "/admin/updates/run", body),
+    updatesDocker: (body: { op: DockerMaintenanceOp; confirm?: true }) => request<{ request_id: string }>("POST", "/admin/updates/docker", body),
     updatesLog: (offset: number) => request<UpdateLog>("GET", `/admin/updates/log?offset=${offset}`),
     updateComponents: (refresh = false) => request<ComponentsInfo>("GET", `/admin/updates/components${refresh ? "?refresh=true" : ""}`),
 

@@ -1,12 +1,13 @@
 import Lead from "../../components/Lead";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type ApiError, type UpdateAttempt, type UpdateReport, type UpdatesOverview } from "../../api";
+import { api, type ApiError, type DockerMaintenanceOp, type UpdateAttempt, type UpdateReport, type UpdatesOverview } from "../../api";
 import { ConfirmDialog } from "../../components/Dialogs";
 import { Markdown } from "../../components/Markdown";
 import { downloadText, fmt, shortCommit, versionLabel } from "../../util";
 import AutoUpdatePanel from "./AutoUpdatePanel";
 import ChangesDialog from "./ChangesDialog";
 import ComponentsTable from "./ComponentsTable";
+import DockerMaintenanceCard from "./DockerMaintenanceCard";
 import { HelperAlert, HelperBadge } from "./HelperStatus";
 import RepairsPanel from "./RepairsPanel";
 import InfoTip from "../../components/InfoTip";
@@ -51,6 +52,9 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
   const [lost, setLost] = useState(false);
   const [force, setForce] = useState(false);
   const [pull, setPull] = useState(false);
+  const [allowDockerRecovery, setAllowDockerRecovery] = useState(false);
+  const [dockerConfirm, setDockerConfirm] = useState<"prune" | "recover" | null>(null);
+  const [dockerRequest, setDockerRequest] = useState<{ id: string; op: DockerMaintenanceOp } | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
   const [histChanges, setHistChanges] = useState<{ from: string; to: string } | null>(null);
@@ -76,7 +80,12 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
   }, []);
 
   useEffect(() => { void loadOverview(); void pollLog(); }, [loadOverview, pollLog]);
-  const running = ov?.updater.state === "updating" || ov?.updater.state === "repairing" || ov?.updater.request_pending || Date.now() < watchUntil.current;
+  const u = ov?.updater, rem = ov?.remote;
+  const waitingForDocker = !!dockerRequest && u?.request_id !== dockerRequest.id && Date.now() < watchUntil.current;
+  const isDocker = u?.action === "docker" || waitingForDocker;
+  const isDockerDiagnosis = isDocker && (waitingForDocker ? dockerRequest?.op : u?.docker_op) === "diagnose";
+  const running = u?.state === "updating" || u?.state === "repairing" || u?.state === "maintaining_docker"
+    || u?.request_pending || waitingForDocker || (!dockerRequest && Date.now() < watchUntil.current);
   useEffect(() => {
     const t = window.setInterval(() => { void pollLog(); void loadOverview(); }, running ? 1500 : 8000);
     return () => window.clearInterval(t);
@@ -87,22 +96,44 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
     setBusy(what); setErr("");
     try { await fn(); } catch (e) { setErr((e as ApiError).message); } finally { setBusy(""); }
   };
-  const check = () => act("check", async () => { await api.admin.updatesCheck(); watchUntil.current = Date.now() + 15000; await loadOverview(); });
+  const check = () => act("check", async () => { await api.admin.updatesCheck(); setDockerRequest(null); watchUntil.current = Date.now() + 15000; await loadOverview(); });
   const start = async () => {
-    await api.admin.updatesRun({ confirm: true, force_build: force, pull });
+    await api.admin.updatesRun({ confirm: true, force_build: force, pull, allow_docker_recovery: allowDockerRecovery });
+    setAllowDockerRecovery(false);
+    setDockerRequest(null);
     watchUntil.current = Date.now() + 60000;
     setRanHere(true);
     offset.current = 0; setLog(""); setFollow(true);
     await loadOverview();
   };
+  const startDocker = async (op: DockerMaintenanceOp) => {
+    const request = await api.admin.updatesDocker({ op, confirm: op === "diagnose" ? undefined : true });
+    watchUntil.current = Date.now() + 60000;
+    setDockerRequest({ id: request.request_id, op });
+    if (op !== "diagnose") {
+      setRanHere(true);
+      offset.current = 0; setLog(""); setFollow(true);
+    }
+    await loadOverview();
+  };
+  const selectDocker = (op: DockerMaintenanceOp) => {
+    if (op === "diagnose") void act("docker", () => startDocker(op));
+    else setDockerConfirm(op);
+  };
 
-  const u = ov?.updater, rem = ov?.remote;
+  const dockerSupported = u?.docker_recovery_supported === true;
+  const restartReason = ov && ov.active_meetings > 0
+    ? "Дождитесь завершения всех встреч, чтобы перезапустить Docker."
+    : ov?.docker?.restart_blocked_reason || null;
+  const canAllowDockerRecovery = dockerSupported && !!ov?.helper.privileged && !restartReason && ov?.active_meetings === 0;
+  useEffect(() => { if (!canAllowDockerRecovery) setAllowDockerRecovery(false); }, [canAllowDockerRecovery]);
   const unknownBuild = !!ov && (!ov.installed.commit || ov.installed.commit === "unknown");
   const pct = u?.step_total ? Math.min(100, Math.round(((u.step_no ?? 0) / u.step_total) * 100)) : 0;
   const isRepair = u?.action === "repair";
   const oc = ov?.outcome ?? null;
   // Итоги раздельно: сбой проверки интеграций (LDAP и т. п.) — не «обновление завершено с ошибкой»: версия установлена, сервисы работают
-  const finishedOk = u?.state === "idle" && u?.result === "ok", finishedBad = u?.state === "idle" && u?.result === "failed";
+  const finishedOk = !waitingForDocker && u?.state === "idle" && u?.result === "ok";
+  const finishedBad = !waitingForDocker && u?.state === "idle" && u?.result === "failed";
   const integFail = finishedOk && !isRepair && oc?.integrations === "fail";
   const healthFail = finishedBad && !isRepair && oc?.update === "ok" && oc?.health === "fail";
   const st = (v?: string) => (v === "ok" ? <span className="badge ok">успешно</span> : v === "fail" || v === "failed" ? <span className="badge warn">ошибка</span> : v === "skipped" ? <span className="badge">пропущено</span> : <span className="badge">нет данных</span>);
@@ -119,7 +150,9 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
       <Lead summary="Установленная версия, опубликованные выпуски и обновление одной кнопкой.">Здесь видно, какая редакция проекта установлена на сервере и что опубликовано на GitHub, и можно обновиться одной кнопкой. Обновление выполняет тот же скрипт, что и в командной строке
         (<code>scripts/update.sh</code>): резервная копия базы и настроек, сборка, миграции, перезапуск, проверки. Данные, модели и настройки не удаляются.</Lead>
       {err && <div className="alert error" role="alert">{err}</div>}
-      {lost && <div className="alert info" role="status">Связь с сервером прервана — вероятно, он перезапускается при обновлении. Окно переподключится само; обновление продолжается на сервере.</div>}
+      {lost && <div className="alert info" role="status">{isDocker
+        ? "Связь с сервером прервана. Во время перезапуска Docker это ожидаемо. Страница попытается подключиться снова."
+        : "Связь с сервером прервана — вероятно, он перезапускается при обновлении. Окно переподключится само; обновление продолжается на сервере."}</div>}
 
       <div className="card upd-project">
         <div className="upd-versions">
@@ -170,7 +203,7 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
         )}
 
         <fieldset className="group"><legend>Дополнительные параметры (необязательно)</legend>
-          <p className="opts-lead"><b>Для обычного обновления оставьте обе опции выключенными.</b> Проект обновится сам: пересоберутся только те образы, у которых изменился код.</p>
+          <p className="opts-lead"><b>Для обычного обновления дополнительных параметров не требуется.</b> Проект пересоберёт образы, у которых изменился код.</p>
           <label className="check"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
             <span className="check-body">Полная пересборка всех образов (обычно не требуется)
               <InfoTip>Образы собираются заново из <b>проверенного комплекта зависимостей этого релиза</b> (точные версии и digest базовых образов закреплены в проекте). Это воспроизведение релиза, а не поиск новых версий:
@@ -180,6 +213,10 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
             <span className="check-body">Заново скачать базовые образы (необязательно)
               <InfoTip>Базовые образы закреплены по digest в проекте, поэтому обычно скачивать заново нечего: исправления безопасности образов приходят с релизом (ревизия версий). Опция нужна, если образ на сервере повреждён или удалён.
                 Обновление проекта работает и без этого.</InfoTip></span></label>
+          <label className="check"><input type="checkbox" checked={allowDockerRecovery} disabled={!canAllowDockerRecovery || running} onChange={(e) => setAllowDockerRecovery(e.target.checked)} />
+            <span className="check-body">Разрешить перезапуск Docker при нехватке места
+              <InfoTip>Разрешение действует на один запуск обновления. Если очистка кеша не обеспечит нужного места, помощник проверит встречи и другие контейнеры, затем сможет один раз перезапустить Docker и containerd. На это время сервис станет недоступен.</InfoTip>
+            </span></label>
         </fieldset>
         <div className="alert">
           <b>Что произойдёт.</b> Сервис перезапустится на время от 1–2 минут (дольше при пересборке): <b>идущие звонки прервутся</b>, участники переподключатся сами. Поэтому обновляйтесь вне встреч.
@@ -194,12 +231,16 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
         </div>
       </div>
 
+      <DockerMaintenanceCard data={ov?.docker ?? null} updater={u} busy={running || !!busy} supported={dockerSupported}
+        helperAvailable={!!u?.available} privileged={!!ov?.helper.privileged} restartReason={restartReason}
+        diagnosing={isDockerDiagnosis && running} onAction={selectDocker} />
+
       <RepairsPanel onOpen={onOpen} quiet />
 
-      {(running || ranHere) && (
+      {(running || ranHere) && !isDockerDiagnosis && (
         <div className="card upd-term">
           <div className="row">
-            <h3 style={{ margin: 0 }}>{isRepair ? "Ход исправления" : "Ход обновления"}</h3>
+            <h3 style={{ margin: 0 }}>{isDocker ? "Ход обслуживания Docker" : isRepair ? "Ход исправления" : "Ход обновления"}</h3>
             {running && <span className="badge rec">выполняется</span>}
             {finishedOk && !integFail && <span className="badge ok">завершено успешно</span>}
             {integFail && <span className="badge ok">обновление завершено</span>}
@@ -212,13 +253,13 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
             <button className="btn mini" disabled={!log} onClick={() => downloadText(log, `peregovorka-update-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.log`)}>Скачать журнал</button>
           </div>
           {u && (running || (u.step_no ?? 0) > 0) && (
-            <div className="upd-progress" aria-label="Ход обновления">
+            <div className="upd-progress" aria-label={isDocker ? "Ход обслуживания Docker" : "Ход обновления"}>
               <div className="bar"><i style={{ width: `${running ? Math.max(pct, 3) : finishedOk ? 100 : pct}%` }} /></div>
-              <div className="small">{u.step_no ? `Этап ${u.step_no} из ${u.step_total}: ${u.step_name}` : "Запуск…"}</div>
+              <div className="small">{u.step_no && !waitingForDocker ? `Этап ${u.step_no} из ${u.step_total}: ${u.step_name}` : "Запуск…"}</div>
             </div>
           )}
           <pre className="term" ref={term} tabIndex={0} aria-live="off" onScroll={(e) => { const t = e.currentTarget; setFollow(t.scrollHeight - t.scrollTop - t.clientHeight < 40); }}>{log || "Ожидание вывода…"}</pre>
-          {oc && !isRepair && !running && (
+          {oc && !isRepair && !isDocker && !running && (
             <ul className="outcome" aria-label="Итог обновления">
               <li>Обновление программы: {st(oc.update)}</li>
               <li>Развёртывание (сервисы запущены): {st(oc.deployment)}</li>
@@ -240,8 +281,8 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
               <b>Версия установлена, но проверка работоспособности нашла ошибки{oc?.health_reason ? `: ${oc.health_reason}` : ""}.</b> Данные, настройки и модели не затронуты. Когда причина устранена (или была временной), нажмите «Проверить заново» в блоке «Найденные проблемы» ниже: при успехе статус обновления исправится сам, а запись о первой проверке останется в истории. Откат кода: <code>./scripts/rollback.sh</code>.
             </div>
           )}
-          {finishedBad && !healthFail && <div className="alert error">{isRepair ? "Исправление не выполнено. Остальная система не затронута; причина — в последних строках журнала." : "Обновление остановилось."} Данные, настройки и модели не затронуты. Причина — в последних строках журнала. Исправьте её и нажмите «Обновить» снова (повтор безопасен) либо выполните <code>./scripts/update.sh</code> на сервере.</div>}
-          {finishedOk && !isRepair && <div className="alert ok">Обновление выполнено{integFail ? "" : ": проверки пройдены"}. Обновите страницу, чтобы загрузить новую версию интерфейса.
+          {finishedBad && !healthFail && !isDocker && <div className="alert error">{isRepair ? "Исправление не выполнено. Остальная система не затронута; причина — в последних строках журнала." : "Обновление остановилось."} Данные, настройки и модели не затронуты. Причина — в последних строках журнала. Исправьте её и нажмите «Обновить» снова (повтор безопасен) либо выполните <code>./scripts/update.sh</code> на сервере.</div>}
+          {finishedOk && !isRepair && !isDocker && <div className="alert ok">Обновление выполнено{integFail ? "" : ": проверки пройдены"}. Обновите страницу, чтобы загрузить новую версию интерфейса.
             <button className="btn mini primary" onClick={() => window.location.reload()}>Обновить страницу</button></div>}
         </div>
       )}
@@ -281,12 +322,22 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
           footer={<button className="btn primary" disabled={!ov.can_update || !!busy} onClick={() => { setChangesOpen(false); setConfirm(true); }}>Обновить проект</button>} />
       )}
       {histChanges && <ChangesDialog from={histChanges.from} to={histChanges.to} onClose={() => setHistChanges(null)} />}
+      {dockerConfirm && <ConfirmDialog
+        title={dockerConfirm === "recover" ? "Перезапустить Docker и containerd?" : "Очистить кеш сборки?"}
+        confirmLabel={dockerConfirm === "recover" ? "Перезапустить" : "Очистить кеш"}
+        typed={dockerConfirm === "recover" ? "ПЕРЕЗАПУСК" : undefined}
+        danger={dockerConfirm === "recover"}
+        body={dockerConfirm === "recover"
+          ? <p>Docker временно остановится на всём сервере. Переговорка на это время станет недоступна. Помощник начнёт перезапуск только при отсутствии активных встреч и других контейнеров. После запуска он очистит неиспользуемый кеш сборки и проверит свободное место.</p>
+          : <p>Docker удалит неиспользуемый кеш сборки. При следующей сборке часть слоёв потребуется собрать или скачать заново. Рабочие образы, образы отката и данные сохранятся.</p>}
+        onClose={() => setDockerConfirm(null)} onConfirm={() => startDocker(dockerConfirm)} />}
       {confirm && (
-        <ConfirmDialog title="Обновить проект на сервере?" confirmLabel="Обновить" danger={(ov?.active_meetings ?? 0) > 0} typed={(ov?.active_meetings ?? 0) > 0 ? "ОБНОВИТЬ" : undefined}
+        <ConfirmDialog title="Обновить проект на сервере?" confirmLabel="Обновить" danger={(ov?.active_meetings ?? 0) > 0 || allowDockerRecovery} typed={allowDockerRecovery ? "ПЕРЕЗАПУСК" : (ov?.active_meetings ?? 0) > 0 ? "ОБНОВИТЬ" : undefined}
           onClose={() => setConfirm(false)}
           body={<>
             <p>Будет выполнен <code>scripts/update.sh</code>{force ? ", с пересборкой образов" : ""}{pull ? ", с обновлением базовых образов" : ""}. Сервис перезапустится, звонки прервутся на несколько минут.</p>
             {(ov?.active_meetings ?? 0) > 0 && <p><b>Сейчас идут встречи ({ov?.active_meetings}) — они будут прерваны.</b> Для подтверждения введите слово ниже.</p>}
+            {allowDockerRecovery && <p>Вы разрешаете один перезапуск Docker и containerd, если после очистки кеша места будет недостаточно. Помощник повторно проверит, что на сервере нет активных встреч и других контейнеров. На время перезапуска Переговорка станет недоступна.</p>}
             {behind > 0 && rem?.migrations_changed ? <p>В обновлении есть изменения схемы БД: перед ними автоматически создаётся резервная копия.</p> : null}
             <p className="muted small">Окно можно закрыть: обновление продолжится на сервере, ход останется в этом разделе.</p>
           </>}
