@@ -259,7 +259,12 @@ def helper_state(st: dict) -> dict:
         sa = st.get("status_age_s")
         if st.get("pulse_fresh") and not st.get("status_fresh") and not busy and sa is not None and sa > UNRESPONSIVE_STATUS_AGE:
             return _h("unresponsive", True, True, f"Помощник запущен и пишет пульс, но не отвечает на запросы уже {_ago(sa)}: основной цикл завис.", f"sudo systemctl restart {_unit_name(pulse)}", details, st)
-        return _h("ok", True, True, "Помощник работает." + (" Сейчас выполняет другой запрос." if busy else ""), None, details, st)
+        message = "Помощник работает."
+        if st.get("state") == "maintaining_docker":
+            message += " Сейчас выполняет обслуживание Docker."
+        elif busy:
+            message += " Сейчас выполняет обновление или исправление."
+        return _h("ok", True, True, message, None, details, st)
     # не отвечает: различаем по тому, что оставила установка и сама служба
     age = st.get("heartbeat_age_s")
     verdict = inst.get("verdict")

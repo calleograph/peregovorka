@@ -174,6 +174,7 @@ def test_docker_actions_are_audited_and_serialized(client):
     overview = client.get(U).json()
     assert overview["docker"] == diag and overview["updater"]["docker_op"] == "prune" and overview["outcome"] is None
     assert overview["updater"]["docker_recovery_supported"] is True
+    assert "Сейчас выполняет обслуживание Docker" in overview["helper"]["message"]
 
 
 def test_docker_recovery_requires_root_and_no_active_meetings(client):
