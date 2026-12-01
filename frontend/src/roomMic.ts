@@ -1,3 +1,31 @@
+import type { LocalAudioTrack } from "livekit-client";
+
+type CaptureProcessing = { echoCancellation: boolean; autoGainControl: boolean; noiseSuppression: boolean };
+
+/** Some browsers accept constraints on a running source but only apply them on a new capture. */
+export async function applyMicCapture(
+  track: Pick<LocalAudioTrack, "getSourceTrackSettings" | "applyConstraints" | "restartTrack">,
+  processing: CaptureProcessing, deviceId: string | undefined, current: () => boolean,
+): Promise<void> {
+  const keys = ["echoCancellation", "autoGainControl", "noiseSuppression"] as const;
+  const matches = (settings: MediaTrackSettings, ignoreUnsupported = false) => keys.every((key) => (
+    settings[key] === undefined ? ignoreUnsupported : Boolean(settings[key]) === processing[key]
+  ));
+  const initial = track.getSourceTrackSettings();
+  if (!current() || matches(initial)) return;
+  try {
+    await track.applyConstraints(processing);
+  } catch (e) {
+    if (!(e instanceof Error) || e.name !== "OverconstrainedError") throw e;
+  }
+  if (!current() || matches(track.getSourceTrackSettings(), true)) return;
+  const device = deviceId ?? initial.deviceId;
+  await track.restartTrack({ ...processing, ...(device ? { deviceId: { exact: device } } : {}) });
+  if (current() && !matches(track.getSourceTrackSettings(), true)) {
+    throw new Error("Браузер не применил выбранные настройки микрофона.");
+  }
+}
+
 /** Serializes capture, device and processor changes for each LiveKit room. */
 export class RoomMicOperations {
   private readonly pending = new WeakMap<object, Promise<void>>();

@@ -1,5 +1,20 @@
 import { expect, it, vi } from "vitest";
-import { publishPreparedMic, RoomMicOperations } from "./roomMic";
+import { applyMicCapture, publishPreparedMic, RoomMicOperations } from "./roomMic";
+
+it("reopens the same microphone if the browser accepts constraints but keeps the old settings", async () => {
+  const desired = { echoCancellation: false, autoGainControl: false, noiseSuppression: false };
+  let settings: MediaTrackSettings = { ...desired, echoCancellation: true, deviceId: "mic" };
+  const track = {
+    getSourceTrackSettings: () => settings,
+    applyConstraints: vi.fn(async () => undefined),
+    restartTrack: vi.fn(async () => { settings = { ...desired, deviceId: "mic" }; }),
+  };
+  await applyMicCapture(track, desired, undefined, () => true);
+  expect(track.applyConstraints).toHaveBeenCalledWith(desired);
+  expect(track.restartTrack).toHaveBeenCalledExactlyOnceWith({ ...desired, deviceId: { exact: "mic" } });
+  await applyMicCapture(track, desired, undefined, () => true);
+  expect(track.restartTrack).toHaveBeenCalledTimes(1);
+});
 
 it("serializes starting capture and concurrent manual enable for the same room", async () => {
   const room = {};

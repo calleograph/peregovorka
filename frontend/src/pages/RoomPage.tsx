@@ -28,7 +28,7 @@ import { FreezeDetector, JoinTimeline, RateMeter, metricsBody, publisherStats, n
 import { buildRoomOptions } from "../roomOptions";
 import { captureOptions, loadMicPrefs, saveMicPrefs, type MicPrefs } from "../micPrefs";
 import { MicGuard, type MicGuardState } from "../micGuard";
-import { publishPreparedMic, RoomMicOperations } from "../roomMic";
+import { applyMicCapture, publishPreparedMic, RoomMicOperations } from "../roomMic";
 import { applyNoiseMode, NOISE_HINT, NOISE_LABEL, NOISE_MODES } from "../audio/noiseMode";
 import { LEVELS, LEVEL_LABEL } from "../quality/adaptive";
 import { inDesktopClient } from "../clientInfo";
@@ -1227,12 +1227,9 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     const current = () => isCurrentRoom(room) && micIntent.current === intent && micWantedRef.current && micPrefsRef.current === next && micTrack(room) === track && !track.isMuted;
     if (!current()) return;
     try {
-      const result = await applyNoiseMode(track, next.noiseMode, async (noiseSuppression) => {
-        if (!current()) return;
-        const settings = track.getSourceTrackSettings();
-        if (settings.noiseSuppression === noiseSuppression && settings.echoCancellation === next.echoCancellation && settings.autoGainControl === next.autoGainControl) return;
-        await track.applyConstraints({ noiseSuppression, echoCancellation: next.echoCancellation, autoGainControl: next.autoGainControl });
-      }, (reason) => {
+      const result = await applyNoiseMode(track, next.noiseMode, (noiseSuppression) =>
+        applyMicCapture(track, { noiseSuppression, echoCancellation: next.echoCancellation, autoGainControl: next.autoGainControl },
+          devicesRef.current.audioinput, current), (reason) => {
         if (!current()) return;
         void micOperations.current.run(room, async () => {
           if (!current()) return;
@@ -1260,7 +1257,10 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       }
       setErr("mic", undefined);
     } catch (e) {
-      if (current()) fail("mic", "mic", "mic_failed", e);
+      if (current()) {
+        fail("mic", "mic", "mic_failed", e);
+        if (captureTrack(track).readyState === "ended") micGuardRef.current?.lost("processing_change_failed");
+      }
     }
   }, [fail, isCurrentRoom, noteNoiseFallback, setErr]);
   setupMicRef.current = configureMic;
