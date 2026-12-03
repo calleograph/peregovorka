@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from .conftest import login, make_room, put_settings
 from .test_collab_guests import ghead, guest_join, guest_room
 from .test_transcripts import _join
@@ -195,6 +197,86 @@ def test_profile_test_creates_subfolders_and_chat_files_go_to_chat_folder(client
     put_settings(client, "chat_files", profile_id="")
     login(client, "alice")
     assert client.get(api(mid, f"/attachments/{att['id']}")).content == b"hello"
+
+
+@pytest.mark.parametrize(("stage", "code", "step", "status"), [
+    ("mkdir", 0xC000003A, "открыть или создать папку", "NT_STATUS_OBJECT_PATH_NOT_FOUND"),
+    ("write", 0xC0000022, "записать файл", "NT_STATUS_ACCESS_DENIED"),
+    ("replace", 0xC0000043, "переименовать или заменить файл", "NT_STATUS_SHARING_VIOLATION"),
+])
+def test_smb_profile_check_shows_step_and_status_without_private_path(client, monkeypatch, stage, code, step, status):
+    import io
+
+    import smbclient
+    from smbprotocol.exceptions import SMBOSError
+
+    from app.services.storage import SmbStorage
+
+    def fail(*args, **kwargs):
+        raise SMBOSError(code, "private-location")
+
+    monkeypatch.setattr(smbclient, "register_session", lambda *args, **kwargs: None)
+    monkeypatch.setattr(SmbStorage, "_mkdirs", staticmethod(fail if stage == "mkdir" else lambda *args: None))
+    monkeypatch.setattr(smbclient, "open_file", fail if stage == "write" else lambda *args, **kwargs: io.BytesIO())
+    monkeypatch.setattr(smbclient, "replace", fail)
+    monkeypatch.setattr(smbclient.path, "exists", lambda *args, **kwargs: False)
+    login(client, "root")
+    profile = client.post("/api/v1/admin/storages", json={"name": "SMB", "kind": "smb", "secret": "fixture-password", "config": {
+        "smb_server": "files.example.org", "smb_share": "meetings", "smb_base_path": "IT/peregovorka", "smb_username": "svc"}})
+    assert profile.status_code == 201, profile.text
+    result = client.post(f"/api/v1/admin/storages/{profile.json()['id']}/test").json()
+    assert result["ok"] is False
+    message = result["message"]
+    assert message.startswith(f"Audio/ — SMB: не удалось {step}.")
+    assert status in message
+    assert "private-location" not in message and "fixture-password" not in message
+    expected = {"stage": stage, "code": f"0x{code:08X}", "folder": "Audio"}
+    assert result["diagnostic"] == expected
+    client.portal.call(client.app_obj.state.journal.flush)
+    items = client.get("/api/v1/admin/journal").json()["items"]
+    checks = [e for e in items if e["event"] == "storage_test"]
+    assert len(checks) == 1
+    assert checks[0]["level"] == "warn"
+    assert checks[0]["data"] == {"profile": profile.json()["id"], "profile_name": "SMB", "ok": False, "ms": result["ms"], **expected}
+    assert "Хранилище «SMB»" in checks[0]["message"]
+    assert "private-location" not in str(checks) and "fixture-password" not in str(checks)
+    assert not any(e["event"] == "smb_operation_failed" for e in items)
+
+
+def test_smb_automatic_write_failure_is_in_the_shared_journal(client, monkeypatch):
+    import smbclient
+    from smbprotocol.exceptions import SMBOSError
+
+    from app.services.storage import SmbStorage
+
+    def deny(*args, **kwargs):
+        raise SMBOSError(0xC0000022, "private-location")
+
+    monkeypatch.setattr(smbclient, "register_session", lambda *args, **kwargs: None)
+    monkeypatch.setattr(SmbStorage, "_mkdirs", staticmethod(lambda *args: None))
+    monkeypatch.setattr(smbclient, "open_file", deny)
+    login(client, "root")
+    profile = client.post("/api/v1/admin/storages", json={"name": "SMB", "kind": "smb", "secret": "fixture-password", "config": {
+        "smb_server": "files.example.org", "smb_share": "meetings", "smb_username": "svc"}})
+    assert profile.status_code == 201
+    pid = profile.json()["id"]
+    put_settings(client, "chat_files", profile_id=pid)
+    room = make_room(client)
+    mid = _join(client, "alice", room["id"])["meeting_id"]
+    response = upload(client, mid, "secret-file.txt", b"hello")
+    assert response.status_code == 503
+
+    login(client, "root")
+    client.portal.call(client.app_obj.state.journal.flush)
+    items = client.get("/api/v1/admin/journal").json()["items"]
+    failures = [e for e in items if e["category"] == "storage" and e["event"] == "smb_operation_failed"]
+    assert len(failures) == 1
+    event = failures[0]
+    assert event["level"] == "warn"
+    assert event["message"].startswith("Chat/ — SMB: не удалось записать файл.")
+    assert event["data"] == {"profile": pid, "profile_name": "SMB", "folder": "Chat", "stage": "write", "code": "0xC0000022"}
+    for private in ("private-location", "fixture-password", "secret-file.txt", "files.example.org"):
+        assert private not in str(event)
 
 
 def test_profile_secret_is_never_returned_and_delete_blocked_by_attachments(client, settings):

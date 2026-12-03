@@ -20,8 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
+from typing import Callable
+from urllib.parse import unquote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import release
 from ..models import Recording, StorageProfile, utcnow
 from .settings import SettingsError, SettingsService, _StorageTarget, _first_error
-from .storage import LocalStorage, SmbStorage, StorageBackend, StorageError, build_storage
+from .storage import LocalStorage, SmbError, SmbStorage, StorageBackend, StorageError, build_storage
 from .volumes import Volumes
 
 log = logging.getLogger("app.filestore")
@@ -40,6 +44,41 @@ FOLDERS = (AUDIO, TRANSCRIPTS, PROTOCOLS, CHAT, BOARDS, LOGS, VIDEO)
 FUNCTION_GROUPS = {"audio_storage": "Аудиозаписи", "video": "Видеозаписи", "storage": "Протоколы и материалы встречи", "chat_files": "Вложения чата", "journal": "Журнал"}
 _CONFIG_KEYS = ("local_path", "smb_server", "smb_share", "smb_base_path", "smb_username", "smb_domain")
 _EXTRA_KEYS = ("external_volume", "host_path")          # host_path — путь на сервере: помощник открывает его приложению как /data/ext/ИД (services/volumes.py). external_volume — отметка администратора: каталог — смонтированный внешний том (сетевая папка, диск): включает защиту от записи на системный диск при отключении
+
+
+def _storage_config_patch(kind: str, config: dict) -> dict:
+    if kind != "smb" or "smb_path" not in config:
+        return config
+
+    error = r"Укажите адрес сетевой папки целиком, например \\files.example.org\share\Папка"
+    value = config["smb_path"]
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f]", value):
+        raise SettingsError(error)
+    path = value.strip()
+    if path[:6].lower() == "smb://":
+        raw = path[6:]
+        if any(c in raw for c in "\\?#"):
+            raise SettingsError(error)
+        server, *segments = raw.rstrip("/").split("/")
+        try:
+            parts = [server, *(unquote(part, errors="strict") for part in segments)]
+        except UnicodeDecodeError:
+            raise SettingsError(error) from None
+    elif path.startswith(("\\\\", "//")):
+        parts = path[2:].replace("/", "\\").rstrip("\\").split("\\")
+    else:
+        raise SettingsError(error)
+
+    if len(parts) < 2 or any(
+        not part or part.strip() in ("", ".", "..") or re.search(r'[\x00-\x1f\x7f\\/:*?"<>|]', part)
+        for part in parts[1:]
+    ):
+        raise SettingsError(error)
+
+    server, share, *folders = parts
+    # Keep the persisted fields used by older clients, backups and storage consumers.
+    cfg = {key: value for key, value in config.items() if key != "smb_path"}
+    return {**cfg, "smb_server": server, "smb_share": share, "smb_base_path": "\\".join(folders)}
 
 
 class PrefixedStorage:
@@ -116,6 +155,22 @@ class FileStore:
         self.volumes = Volumes(data_dir)       # внешние тома: каталог сервера открывает помощник на хосте
         self._svc = svc
         self._data_dir = data_dir
+        self.on_smb_failure: Callable[[str, dict], None] | None = None
+
+    def _observe_smb(self, backend: StorageBackend, **context: str) -> None:
+        publish = self.on_smb_failure
+        if not isinstance(backend, SmbStorage) or publish is None:
+            return
+
+        def report(exc: SmbError, rel: str) -> None:
+            segment = rel.partition("/")[0]
+            folder = next((name for name in FOLDERS if segment.casefold() == name.casefold()), None)
+            exc.folder = folder
+            name = context.get("profile_name")
+            message = f"{exc} Хранилище «{name}»." if name else str(exc)
+            publish(message, {**context, **exc.diagnostic()})
+
+        backend.report_failure = report
 
     # ------------------------------------------------------------------ секрет и сборка
     def _aad(self, pid: uuid.UUID | str) -> bytes:
@@ -153,6 +208,7 @@ class FileStore:
         c = row.config or {}
         backend = build_storage(cfg, self._data_dir, c.get("volume_marker") if row.kind == "local" else None, c.get("volume_mount") if row.kind == "local" else None)
         assert backend is not None
+        self._observe_smb(backend, profile=str(row.id), profile_name=row.name)
         return backend
 
     def _public(self, row: StorageProfile, usage: list[str]) -> dict:
@@ -209,7 +265,7 @@ class FileStore:
             raise SettingsError("Название хранилища: 1–120 символов")
         if (await db.execute(select(StorageProfile).where(StorageProfile.name == name))).scalars().first():
             raise SettingsError("Хранилище с таким названием уже есть")
-        config = await self._connect(kind, config)
+        config = await self._connect(kind, _storage_config_patch(kind, config))
         self._check(kind, config, secret)
         pid = uuid.uuid4()
         row = StorageProfile(id=pid, name=name, kind=kind, config={k: v for k, v in config.items() if k in _CONFIG_KEYS or k in _EXTRA_KEYS},
@@ -240,7 +296,7 @@ class FileStore:
             if dup:
                 raise SettingsError("Хранилище с таким названием уже есть")
         cfg = dict(row.config or {})
-        for k, v in (patch.get("config") or {}).items():
+        for k, v in _storage_config_patch(row.kind, patch.get("config") or {}).items():
             if k in _CONFIG_KEYS or k in _EXTRA_KEYS:
                 if k == "local_path" and cfg.get(k) != v:
                     cfg.pop("volume_marker", None)                        # другой каталог — другая метка и другое монтирование (ставятся при «Проверить»)
@@ -318,6 +374,7 @@ class FileStore:
         legacy = build_storage(cfg, self._data_dir)  # type: ignore[arg-type]
         if legacy is None:
             return None
+        self._observe_smb(legacy, group=group)
         return PrefixedStorage(legacy, legacy_prefix) if legacy_prefix else legacy
 
     async def profile_backend(self, db: AsyncSession, profile_id: uuid.UUID | str, folder: str) -> StorageBackend:
@@ -419,10 +476,28 @@ class FileStore:
             note = " На том поставлена метка и запомнено, что он смонтирован: если том отключится, запись в него остановится, а не пойдёт на локальный диск."
 
         def run() -> str:
-            for folder in FOLDERS:
-                probe = f"{folder}/.peregovorka-write-test-{uuid.uuid4().hex[:8]}"
-                backend.write_bytes(probe, b"ok")
-                backend.delete(probe)
+            if isinstance(backend, SmbStorage):
+                backend.report_failure = None  # ручная проверка регистрируется в API вместе с именем администратора
+            with backend.fresh_session() if isinstance(backend, SmbStorage) else nullcontext():
+                for folder in FOLDERS:
+                    probe = f"{folder}/.peregovorka-write-test-{uuid.uuid4().hex[:8]}"
+                    try:
+                        backend.write_bytes(probe, b"ok")
+                        if isinstance(backend, SmbStorage):
+                            renamed = probe + ".renamed"
+                            try:
+                                backend.rename(probe, renamed)
+                            except StorageError:
+                                try:
+                                    backend.delete(probe)
+                                except StorageError:
+                                    pass  # важна исходная ошибка операции
+                                raise
+                            probe = renamed
+                        backend.delete(probe)
+                    except SmbError as exc:
+                        exc.folder = folder
+                        raise
             where = ""
             if c.get("host_path") and row.kind == "local":
                 total, free = backend.volume()

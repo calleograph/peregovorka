@@ -216,6 +216,16 @@ def create_app(
         protocols = ProtocolService(settings, bg_sm, settings_svc, transports=getattr(app.state, "test_transports", None))
         meetings_svc.settings_svc = settings_svc
         protocols.journal = journal
+        loop = asyncio.get_running_loop()
+
+        def _smb_failure(message: str, data: dict) -> None:
+            # Файловые операции выполняются в рабочих потоках, а очередь журнала принадлежит циклу приложения.
+            try:
+                loop.call_soon_threadsafe(lambda: journal.emit("storage", "smb_operation_failed", level="warn", message=message, data=data))
+            except RuntimeError:
+                pass  # приложение уже завершилось
+
+        protocols.files.on_smb_failure = _smb_failure
         protocols.profiles = profiles
         protocols.maps = MapService(protocols)
         protocols.maps.journal = journal

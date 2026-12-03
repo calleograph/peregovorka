@@ -191,3 +191,12 @@ RNNoise 0.4.2, Silero VAD 6.3, redis-py 8.2.0, React Router 7.18.7 и Vitest 5.1
 
 - SIP 1.27.0 отложен по DEP-7 до 2026-12-03. Релиз обновил библиотеку SIP и обработку событий телефонии. На стенде нужно проверить входящие и исходящие вызовы через АТС, URI `tel:`, перевод вызова и звук в обе стороны. [Изменения SIP 1.27.0](https://github.com/livekit/sip/compare/v1.26.0...v1.27.0)
 - Браузерный SDK LiveKit 2.26.1 отложен по DEP-23 до 2026-12-03. Он меняет момент публикации микрофона при входе и обработку подписок. На стенде нужно проверить быстрый вход и выключение микрофона, переподключение без двойного звука, E2EE в Safari и демонстрацию экрана. [Изменения SDK 2.26.1](https://github.com/livekit/client-sdk-js/releases/tag/v2.26.1)
+
+### DEP-28 — Ревизия 0.85.0 от 2026-12-03
+
+Обновления зависимостей этой ревизии запланированы к повторной проверке на 10 декабря. Для выпуска с изменениями SMB остаётся комплект, с которым проверены сборка и доступ к файлам.
+
+- Для `cryptography` 51.0.0 проверим чтение сохранённых секретов и файлов, сертификаты и соединения SMB и SSH с колёсами на OpenSSL 4.1.1. [Изменения cryptography](https://cryptography.io/en/latest/changelog/#v51-0-0)
+- MediaMTX 1.22.0 по DEP-25 требует проверки управления эфиром, RTMP, RTMPS и HLS после изменения Control API и работы с HLS. SDK LiveKit 2.26.2 по DEP-23 проверим на входе в живую встречу, включении микрофона во время добавления другой дорожки и в Safari на iOS. [MediaMTX 1.22.0](https://github.com/bluenviron/mediamtx/releases/tag/v1.22.0) · [SDK LiveKit 2.26.2](https://github.com/livekit/client-sdk-js/releases/tag/v2.26.2)
+- Vite 8.4.1 и плагин React 6.3.1 по DEP-21 и DEP-19 проверим вместе на production-сборке и при разработке. Draw.io v32.8.0 по DEP-8 проверим на существующих многослойных досках и экспорте SVG и PNG. [Vite 8.4.1](https://github.com/vitejs/vite/releases/tag/v8.4.1) · [Плагин React 6.3.1](https://github.com/vitejs/vite-plugin-react/releases/tag/plugin-react%406.3.1) · [Draw.io v32.8.0](https://github.com/jgraph/drawio/blob/v32.8.0/ChangeLog)
+- Python 3.15 повторно проверен по DEP-2. Для используемого PyTorch 2.14.1 подходящих колёс на PyPI пока нет. [Файлы PyTorch 2.14.1](https://pypi.org/project/torch/2.14.1/#files)

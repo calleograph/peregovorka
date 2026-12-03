@@ -22,7 +22,7 @@ from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Record
 from ..services import diagnostics, timings
 from ..services.audit import write_audit
 from ..services.settings import CHAT_TYPES, FORBIDDEN_EXTENSIONS, GROUPS, SettingsError
-from ..services.storage import StorageError, build_storage
+from ..services.storage import SmbError, StorageError, build_storage
 from .meetings import meeting_counts, meeting_guests, meeting_out
 from .schemas import MeetingOut
 
@@ -546,11 +546,23 @@ async def storages_delete(profile_id: str, request: Request, su: SessionUser = D
 async def storages_test(profile_id: str, request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     """Пробная запись и создание подпапок (Audio, Transcripts, Protocols, Chat, Boards, Logs)."""
     started = asyncio.get_running_loop().time()
+    files = request.app.state.files
+    diagnostic = {}
+    profile_name = None
     try:
-        msg, ok = await request.app.state.files.test_profile(db, profile_id), True
+        profile = await files.row(db, profile_id)
+        profile_name = profile.name
+        msg, ok = await files.test_profile(db, profile_id), True
     except (SettingsError, StorageError) as exc:
         msg, ok = str(exc), False
+        if isinstance(exc, SmbError):
+            diagnostic = exc.diagnostic()
     ms = int((asyncio.get_running_loop().time() - started) * 1000)
+    status = "Проверка пройдена." if ok else "Проверка не пройдена."
+    message = f"Хранилище «{profile_name}». {status} {msg}" if profile_name else f"{status} {msg}"
     request.app.state.journal.emit("storage", "storage_test", level="info" if ok else "warn", user=su.display_name, ip=client_ip(request),
-                                   message=("OK: " if ok else "Ошибка: ") + msg[:200], data={"profile": profile_id, "ok": ok, "ms": ms})
-    return {"ok": ok, "message": msg, "ms": ms}
+                                   message=message, data={"profile": profile_id, "profile_name": profile_name, "ok": ok, "ms": ms, **diagnostic})
+    result = {"ok": ok, "message": msg, "ms": ms}
+    if diagnostic:
+        result["diagnostic"] = diagnostic
+    return result

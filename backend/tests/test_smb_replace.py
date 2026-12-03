@@ -1,9 +1,76 @@
 """SMB: замена существующего файла, которую сервер отклоняет (STATUS_ACCESS_DENIED) — копия всё равно ложится на место, а настоящая ошибка не скрывается."""
 from __future__ import annotations
 
+import io
+import socket
+
 import pytest
 
-from app.services.storage import SmbStorage
+from app.services.storage import SmbError, SmbStorage
+
+
+def test_smb_uses_profile_account_for_files_on_the_default_port(monkeypatch):
+    import smbclient
+
+    default_cache = []
+
+    def register(host, *, username, connection_cache, **kwargs):
+        sessions = default_cache if connection_cache is None else connection_cache.setdefault(host, [])
+        if username not in sessions:
+            sessions.append(username)
+
+    def open_file(path, *, username=None, connection_cache=None, **kwargs):
+        sessions = default_cache if connection_cache is None else connection_cache["host"]
+        return io.BytesIO((username or sessions[0] or "anonymous").encode())
+
+    monkeypatch.setattr(smbclient, "register_session", register)
+    monkeypatch.setattr(smbclient, "open_file", open_file)
+    first = SmbStorage("host", "share", "", "first", "one", "CORP")
+    second = SmbStorage("host", "share", "", "second", "two", "CORP")
+    guest = SmbStorage("host", "share", "", "", "")
+    assert first.read_bytes("file") == b"CORP\\first"
+    assert second.read_bytes("file") == b"CORP\\second"
+    assert guest.read_bytes("file") == b"anonymous"
+
+
+def test_smb_profile_check_ignores_a_stale_credential_session(monkeypatch):
+    import smbclient
+    from smbprotocol.exceptions import SMBAuthenticationError
+
+    connections = []
+
+    def register(host, *, username, password, connection_cache, **kwargs):
+        connections.append(connection_cache)
+        if connection_cache is not None:
+            raise SMBAuthenticationError("would expose user and password")
+
+    monkeypatch.setattr(smbclient, "register_session", register)
+    monkeypatch.setattr(smbclient, "open_file", lambda *args, **kwargs: io.BytesIO(b"ok"))
+    storage = SmbStorage("host", "share", "", "writer", "old-password")
+    assert storage.read_bytes("file") == b"ok"
+    with storage.fresh_session(), pytest.raises(SmbError, match="проверьте домен|Проверьте домен") as err:
+        storage.read_bytes("file")
+    assert err.value.diagnostic() == {"stage": "connect", "code": "authentication_failed"}
+    assert "would expose" not in str(err.value)
+    assert storage.read_bytes("file") == b"ok"
+    assert connections == [None, {}, None]
+
+
+def test_smb_dns_failure_is_classified_without_disclosing_the_server(monkeypatch):
+    import smbclient
+
+    def register(*args, **kwargs):
+        try:
+            raise socket.gaierror(socket.EAI_NONAME, "private DNS name")
+        except OSError as err:
+            raise ValueError("private connection detail") from err
+
+    monkeypatch.setattr(smbclient, "register_session", register)
+    storage = SmbStorage("host", "share", "", "writer", "password")
+    with pytest.raises(SmbError, match="Проверьте имя и DNS") as err:
+        storage.write_bytes("file", b"test")
+    assert err.value.diagnostic() == {"stage": "connect", "code": "dns_failed"}
+    assert "private" not in str(err.value)
 
 
 class FakeSmb:

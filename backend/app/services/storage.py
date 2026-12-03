@@ -9,14 +9,17 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import logging
 import os
 import re
+import socket
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 from .settings import _StorageTarget as StorageSettings
 
@@ -37,6 +40,89 @@ class StreamStopped(Exception):
 
 class StorageNotFound(StorageError):
     """Файла нет в хранилище (а само хранилище отвечает) — в отличие от «хранилище недоступно»."""
+
+
+_ACCESS = "Сервер отказал в доступе. Проверьте разрешения SMB и права этой учётной записи в целевой папке."
+_TIMEOUT = "Сервер не ответил вовремя. Проверьте доступность сервера из Переговорки и порт SMB."
+_CONNECTION = "Связь с сервером прервалась. Проверьте сеть и доступность порта SMB."
+_AUTH = "Сервер не принял учётную запись. Проверьте домен, имя и пароль."
+_SMB_STATUS = {
+    0xC0000022: ("NT_STATUS_ACCESS_DENIED", _ACCESS),
+    0xC0000034: ("NT_STATUS_OBJECT_NAME_NOT_FOUND", "Сервер не нашёл папку или файл. Проверьте путь."),
+    0xC000003A: ("NT_STATUS_OBJECT_PATH_NOT_FOUND", "Сервер не нашёл вложенную папку. Проверьте путь и права в родительской папке."),
+    0xC0000043: ("NT_STATUS_SHARING_VIOLATION", "Файл занят другой программой. Закройте его и повторите операцию."),
+    0xC0000044: ("NT_STATUS_QUOTA_EXCEEDED", "Превышена квота. Проверьте лимит папки и учётной записи."),
+    0xC000006D: ("NT_STATUS_LOGON_FAILURE", _AUTH),
+    0xC0000071: ("NT_STATUS_PASSWORD_EXPIRED", "Срок действия пароля истёк. Обновите пароль хранилища."),
+    0xC0000072: ("NT_STATUS_ACCOUNT_DISABLED", "Учётная запись отключена. Проверьте её состояние в домене или на сервере."),
+    0xC000007F: ("NT_STATUS_DISK_FULL", "На файловом сервере нет места. Проверьте свободное место и квоту."),
+    0xC00000A2: ("NT_STATUS_MEDIA_WRITE_PROTECTED", "Хранилище доступно только для чтения. Проверьте режим общего ресурса."),
+    0xC00000B5: ("NT_STATUS_IO_TIMEOUT", _TIMEOUT),
+    0xC00000C9: ("NT_STATUS_NETWORK_NAME_DELETED", _CONNECTION),
+    0xC00000CC: ("NT_STATUS_BAD_NETWORK_NAME", "Сервер не нашёл общий ресурс. Проверьте его имя."),
+    0xC000020C: ("NT_STATUS_CONNECTION_DISCONNECTED", _CONNECTION),
+    0xC0000234: ("NT_STATUS_ACCOUNT_LOCKED_OUT", "Учётная запись заблокирована. Проверьте её состояние в домене или на сервере."),
+}
+_SMB_STAGES = {
+    "connect": "подключиться к серверу или войти",
+    "mkdir": "открыть или создать папку",
+    "write": "записать файл",
+    "replace": "переименовать или заменить файл",
+    "read": "прочитать файл",
+    "delete": "удалить файл",
+    "list": "прочитать каталог",
+    "delete_dir": "удалить каталог",
+    "space": "узнать свободное место",
+    "open_share": "открыть общий ресурс",
+}
+
+
+class SmbError(StorageError):
+    """Диагноз SMB без строки исключения, имён файлов и данных соединения."""
+
+    def __init__(self, stage: str, code: str, detail: str):
+        self.stage, self.code, self.detail = stage, code, detail
+        self.folder: str | None = None
+        super().__init__()
+
+    def __str__(self) -> str:
+        prefix = f"{self.folder}/ — " if self.folder else ""
+        return f"{prefix}SMB: не удалось {_SMB_STAGES[self.stage]}. {self.detail}"
+
+    def diagnostic(self) -> dict:
+        data = {"stage": self.stage, "code": self.code}
+        if self.folder:
+            data["folder"] = self.folder
+        return data
+
+
+def _smb_error(stage: str, exc: Exception) -> SmbError:
+    from smbprotocol.exceptions import SMBAuthenticationError, SMBConnectionClosed  # noqa: PLC0415
+
+    # Текст исключения библиотеки может содержать полный UNC-путь и данные соединения.
+    code = getattr(exc, "ntstatus", getattr(exc, "status", None))
+    if isinstance(code, int):
+        code &= 0xFFFFFFFF
+        label = f"0x{code:08X}"
+        known = _SMB_STATUS.get(code)
+        detail = f"{known[0]} ({label}). {known[1]}" if known else f"Файловый сервер вернул код {label}. Уточните причину в его журнале."
+        return SmbError(stage, label, detail)
+    if isinstance(exc, SMBAuthenticationError):
+        return SmbError(stage, "authentication_failed", _AUTH)
+    # smbprotocol оборачивает сетевой OSError в ValueError с указанием исходной причины.
+    cause = exc.__cause__ if isinstance(exc.__cause__, OSError) else exc
+    code = getattr(cause, "errno", None)
+    if isinstance(cause, socket.gaierror):
+        return SmbError(stage, "dns_failed", "Имя сервера не разрешается. Проверьте имя и DNS из сети Переговорки.")
+    if isinstance(cause, TimeoutError) or code == errno.ETIMEDOUT:
+        return SmbError(stage, "timeout", _TIMEOUT)
+    if isinstance(cause, (ConnectionError, SMBConnectionClosed)) or code in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        return SmbError(stage, "connection_failed", _CONNECTION)
+    if isinstance(cause, PermissionError) or code in (errno.EACCES, errno.EPERM):
+        return SmbError(stage, "access_denied", _ACCESS)
+    if code == errno.ENOSPC:
+        return SmbError(stage, "no_space", _SMB_STATUS[0xC000007F][1])
+    return SmbError(stage, type(exc).__name__, "Причина не определена. Сопоставьте время сбоя с журналом файлового сервера.")
 
 
 def safe_component(name: str, fallback: str = "room") -> str:
@@ -334,6 +420,9 @@ class _Kw:
         return functools.partial(attr, **self._kw) if callable(attr) and self._kw else attr
 
 
+_anonymous_connections: dict = {}
+
+
 class SmbStorage:
     """Запись на SMB-ресурс от имени сервисной учётки (NTLM/Kerberos — как согласует сервер). Адрес сервера — имя или «имя:порт» (нестандартный порт)."""
 
@@ -344,6 +433,8 @@ class SmbStorage:
         self._base = [p for p in re.split(r"[\\/]", base_path) if p]
         self._user = f"{domain}\\{username}" if domain and username else username
         self._password = password
+        self._connections = None if self._user else _anonymous_connections
+        self.report_failure: Callable[[SmbError, str], None] | None = None
 
     def _unc(self, rel: str | None = None) -> str:
         parts = list(self._base) + (list(_check_rel(rel).parts) if rel else [])
@@ -352,12 +443,43 @@ class SmbStorage:
     def _session(self):
         import smbclient  # noqa: PLC0415
 
+        # Без имени в самом файловом вызове smbclient выбирает первый сеанс в общем пуле.
+        kw = {**self._kw, "username": self._user or None, "password": self._password or None,
+              "connection_timeout": 10, "connection_cache": self._connections}
         try:
-            smbclient.register_session(self._server, username=self._user or None, password=self._password or None,
-                                       connection_timeout=10, encrypt=False, **self._kw)
+            smbclient.register_session(self._server, **kw)
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось подключиться/авторизоваться ({type(exc).__name__})") from None
-        return _Kw(smbclient, {**self._kw, "username": self._user or None, "password": self._password or None} if self._kw else {})
+            raise _smb_error("connect", exc) from None
+        return _Kw(smbclient, kw)
+
+    @contextmanager
+    def fresh_session(self):
+        """Разовая проверка новых учётных данных, даже если на сервере ещё открыт старый сеанс."""
+        connections: dict = {}
+        old, self._connections = self._connections, connections
+        try:
+            yield
+        finally:
+            self._connections = old
+            for connection in connections.values():
+                try:
+                    connection.disconnect(close=False)  # при сбое связи не ждём ответ на завершение сеанса
+                except Exception:  # noqa: BLE001 — ошибка закрытия не меняет результат пробы
+                    log.warning("Не удалось закрыть проверочное соединение SMB")
+
+    def _write_session(self, rel: str):
+        try:
+            return self._session()
+        except SmbError as exc:
+            if self.report_failure is not None:
+                self.report_failure(exc, rel)
+            raise
+
+    def _write_error(self, stage: str, exc: Exception, rel: str) -> SmbError:
+        failure = _smb_error(stage, exc)
+        if self.report_failure is not None:
+            self.report_failure(failure, rel)
+        return failure
 
     @staticmethod
     def _replace(smb, src: str, dst: str) -> None:
@@ -393,18 +515,21 @@ class SmbStorage:
         try:
             return smb.path.exists(self._unc(rel))
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: {type(exc).__name__}") from None
+            raise _smb_error("read", exc) from None
 
     def write_bytes(self, rel: str, data: bytes) -> str:
-        smb = self._session()
+        smb = self._write_session(rel)
         path = self._unc(rel)
         parent = path.rsplit("\\", 1)[0]
         try:
             self._mkdirs(smb, parent)
+        except Exception as exc:  # noqa: BLE001
+            raise self._write_error("mkdir", exc, rel) from None
+        try:
             with smb.open_file(path, mode="wb") as fh:
                 fh.write(data)
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось записать файл ({type(exc).__name__})") from None
+            raise self._write_error("write", exc, rel) from None
         return path
 
     def read_bytes(self, rel: str) -> bytes:
@@ -413,10 +538,7 @@ class SmbStorage:
             with smb.open_file(self._unc(rel), mode="rb") as fh:
                 return fh.read()
         except Exception as exc:  # noqa: BLE001
-            text = f"{type(exc).__name__} {exc}".lower()
-            if isinstance(exc, FileNotFoundError) or getattr(exc, "errno", None) == 2 or "object_name_not_found" in text or "object_path_not_found" in text or "no such file" in text:
-                raise StorageNotFound("Файл не найден в хранилище") from None
-            raise StorageError(f"SMB: не удалось прочитать файл ({type(exc).__name__})") from None
+            raise self._read_error(exc) from None
 
     def size_of(self, rel: str) -> int:
         smb = self._session()
@@ -430,7 +552,7 @@ class SmbStorage:
         text = f"{type(exc).__name__} {exc}".lower()
         if isinstance(exc, FileNotFoundError) or getattr(exc, "errno", None) == 2 or "object_name_not_found" in text or "object_path_not_found" in text or "no such file" in text:
             return StorageNotFound("Файл не найден в хранилище")
-        return StorageError(f"SMB: не удалось прочитать файл ({type(exc).__name__})")
+        return _smb_error("read", exc)
 
     def read_range(self, rel: str, start: int, end: int) -> Iterator[bytes]:
         smb = self._session()
@@ -448,26 +570,39 @@ class SmbStorage:
             raise self._read_error(exc) from None
 
     def copy_in(self, rel: str, src_path: str) -> str:
-        smb = self._session()
+        smb = self._write_session(rel)
         path = self._unc(rel)
         tmp = path + f".{uuid.uuid4().hex[:8]}.tmp"
+        stage = "mkdir"
         try:
             self._mkdirs(smb, path.rsplit("\\", 1)[0])
-            with open(src_path, "rb") as src, smb.open_file(tmp, mode="wb") as dst:
-                while True:
-                    chunk = src.read(CHUNK)
-                    if not chunk:
-                        break
-                    dst.write(chunk)
-            self._replace(smb, tmp, path)                 # подмена: готовый файл не пропадает, даже если на месте уже лежит старый
+            stage = "source"
+            with open(src_path, "rb") as src:
+                stage = "write"
+                with smb.open_file(tmp, mode="wb") as dst:
+                    while True:
+                        stage = "source"
+                        chunk = src.read(CHUNK)
+                        stage = "write"
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+            stage = "replace"
+            self._replace(smb, tmp, path)                 # подмена после полной записи временного файла
         except Exception as exc:  # noqa: BLE001
-            try:
-                if smb.path.exists(tmp):
-                    smb.remove(tmp)
-            except Exception:  # noqa: BLE001
-                pass
-            raise StorageError(f"SMB: не удалось записать файл ({type(exc).__name__})") from None
+            self._remove_tmp(smb, tmp)
+            if stage == "source":
+                raise StorageError("Не удалось прочитать локальный файл для записи в SMB.") from None
+            raise self._write_error(stage, exc, rel) from None
         return path
+
+    @staticmethod
+    def _remove_tmp(smb, tmp: str) -> None:
+        try:
+            if smb.path.exists(tmp):
+                smb.remove(tmp)
+        except Exception:  # noqa: BLE001 — сохраняем исходную ошибку записи
+            pass
 
     def copy_out(self, rel: str, dst_path: str) -> None:
         smb = self._session()
@@ -487,17 +622,17 @@ class SmbStorage:
             v = smb.stat_volume("\\\\" + self._server + "\\" + self._share)
             return int(v.total_size), int(v.actual_available_size)
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось узнать свободное место ({type(exc).__name__})") from None
+            raise _smb_error("space", exc) from None
 
     def probe(self) -> None:
         smb = self._session()
         try:
             if not smb.path.isdir("\\\\" + self._server + "\\" + self._share):
-                raise StorageError(f"SMB: ресурс {self._server}\\{self._share} не найден")
+                raise SmbError("open_share", "share_not_found", "Общий ресурс не найден. Проверьте адрес хранилища.")
         except StorageError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: ресурс недоступен ({type(exc).__name__})") from None
+            raise _smb_error("open_share", exc) from None
 
     def location(self, rel: str = "") -> str:
         return self._unc(rel or None)
@@ -521,7 +656,7 @@ class SmbStorage:
         except StorageError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось прочитать каталог ({type(exc).__name__})") from None
+            raise _smb_error("list", exc) from None
 
     def stat_of(self, rel: str) -> tuple[int, float]:
         smb = self._session()
@@ -532,29 +667,34 @@ class SmbStorage:
             raise self._read_error(exc) from None
 
     def write_stream(self, rel: str, chunks, mtime: float | None = None) -> None:
-        smb = self._session()
+        smb = self._write_session(rel)
         path = self._unc(rel)
         tmp = path + f".{uuid.uuid4().hex[:8]}.tmp"
+        stage = "mkdir"
         try:
             self._mkdirs(smb, path.rsplit("\\", 1)[0])
+            stage = "write"
             with smb.open_file(tmp, mode="wb") as dst:
+                stage = "source"
                 for chunk in chunks:
+                    stage = "write"
                     dst.write(chunk)
+                    stage = "source"
+                stage = "write"
             if mtime is not None:
                 try:
                     smb.utime(tmp, times=(mtime, mtime))
                 except Exception:  # noqa: BLE001 — время файла важно, но не настолько, чтобы отказать в переносе
                     log.warning("Сервер SMB не принял время изменения файла", extra={"file": rel})
+            stage = "replace"
             self._replace(smb, tmp, path)
         except Exception as exc:  # noqa: BLE001
-            try:
-                if smb.path.exists(tmp):
-                    smb.remove(tmp)
-            except Exception:  # noqa: BLE001
-                pass
+            self._remove_tmp(smb, tmp)
             if isinstance(exc, (StorageError, StreamStopped)):
                 raise
-            raise StorageError(f"SMB: не удалось записать файл ({type(exc).__name__})") from None
+            if stage == "source":
+                raise StorageError("Не удалось получить исходные данные для записи в SMB.") from None
+            raise self._write_error(stage, exc, rel) from None
 
     def prune_dirs(self, rel: str) -> None:
         smb = self._session()
@@ -574,19 +714,19 @@ class SmbStorage:
             log.warning("Пустые каталоги не убраны", extra={"dir": rel})
 
     def rename(self, src: str, dst: str) -> None:
-        smb = self._session()
+        smb = self._write_session(dst)
         try:
             self._replace(smb, self._unc(src), self._unc(dst))
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось переименовать файл ({type(exc).__name__})") from None
+            raise self._write_error("replace", exc, dst) from None
 
     def delete(self, rel: str) -> None:
-        smb = self._session()
+        smb = self._write_session(rel)
         try:
             if smb.path.exists(self._unc(rel)):
                 smb.remove(self._unc(rel))
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось удалить файл ({type(exc).__name__})") from None
+            raise self._write_error("delete", exc, rel) from None
 
     def list_dir(self, rel: str) -> list[str]:
         smb = self._session()
@@ -594,10 +734,10 @@ class SmbStorage:
             path = self._unc(None if rel in ("", ".") else rel)
             return sorted(smb.listdir(path)) if smb.path.isdir(path) else []
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось прочитать каталог ({type(exc).__name__})") from None
+            raise _smb_error("list", exc) from None
 
     def delete_dir(self, rel: str) -> None:
-        smb = self._session()
+        smb = self._write_session(rel)
 
         def rm(path: str) -> None:
             for name in smb.listdir(path):
@@ -610,15 +750,13 @@ class SmbStorage:
             if smb.path.isdir(path):
                 rm(path)
         except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"SMB: не удалось удалить каталог ({type(exc).__name__})") from None
+            raise self._write_error("delete_dir", exc, rel) from None
 
     def test(self) -> str:
         probe = f".peregovorka-write-test-{uuid.uuid4().hex[:8]}"
-        self.write_bytes(probe, b"ok")
-        try:
-            self._session().remove(self._unc(probe))
-        except Exception:  # noqa: BLE001
-            pass
+        with self.fresh_session():
+            self.write_bytes(probe, b"ok")
+            self.delete(probe)
         return f"Запись на {self._unc()} возможна"
 
 

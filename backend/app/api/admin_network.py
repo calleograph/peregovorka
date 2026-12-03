@@ -53,9 +53,10 @@ async def collect_outbound(settings_svc: Any, db: AsyncSession) -> tuple[list[di
         for r in (await db.execute(select(MailProfile))).scalars():
             out.append({"what": f"Почта «{r.name}»", "host": r.host, "port": r.port, "proto": "TCP", "why": "рассылка материалов встреч (SMTP)"})
         for r in (await db.execute(select(StorageProfile).where(StorageProfile.kind == "smb"))).scalars():
-            host = str((r.config or {}).get("smb_server") or "").strip()
-            if host:
-                out.append({"what": f"Хранилище «{r.name}»", "host": host, "port": 445, "proto": "TCP", "why": "файловое хранилище SMB"})
+            server = str((r.config or {}).get("smb_server") or "").strip()
+            hp = _hostport(f"smb://{server}", 445)
+            if hp:
+                out.append({"what": f"Хранилище «{r.name}»", "host": hp[0], "port": hp[1], "proto": "TCP", "why": "файловое хранилище SMB"})
         outlook = await settings_svc.get(db, "outlook")
         if getattr(outlook, "sync_mode", "off") == "ews" and getattr(outlook, "ews_url", ""):
             hp = _hostport(outlook.ews_url, 443)

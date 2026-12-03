@@ -59,8 +59,12 @@ class _StorageTarget(_Group):
     @field_validator("smb_server")
     @classmethod
     def _server(cls, v: str) -> str:
-        if v and not re.fullmatch(r"[A-Za-z0-9._-]{1,253}", v):
-            raise ValueError("smb_server: имя хоста или IP без схемы и слэшей")
+        host, separator, port = v.partition(":")
+        if v and (
+            host in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]{1,253}", host)
+            or (separator and (not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535))
+        ):
+            raise ValueError("smb_server: укажите адрес сетевой папки с именем сервера или IP и допустимым портом")
         return v
 
     @field_validator("smb_share")
