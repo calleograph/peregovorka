@@ -111,19 +111,26 @@ def _row(r: EventLog) -> dict:
 @router.get("/journal")
 async def journal_list(filters: str = Query("", max_length=8000), q: str = Query("", max_length=200), range: str = Query("", max_length=8),
                        since: str = Query("", max_length=40), until: str = Query("", max_length=40),
-                       before_id: int | None = Query(None, ge=1), limit: int = Query(100, ge=1, le=500),
+                       before_id: int | None = Query(None, ge=1), after_id: int | None = Query(None, ge=0), limit: int = Query(100, ge=1, le=500),
                        su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    """Страница журнала от новых к старым. Подгрузка «бесконечной лентой»: следующий запрос — с before_id = next_cursor."""
+    """before_id загружает историю, after_id — ближайшие новые события с момента опроса. Ответ всегда от новых к старым."""
+    if before_id is not None and after_id is not None:
+        raise HTTPException(status_code=422, detail="Выберите одно направление чтения журнала")
     where = build_where(parse_filters(filters), q=q, rng=range, since=since, until=until)
-    stmt = select(EventLog).order_by(EventLog.id.desc()).limit(limit + 1)
+    stmt = select(EventLog).order_by(EventLog.id if after_id is not None else EventLog.id.desc()).limit(limit + 1)
     if where is not None:
         stmt = stmt.where(where)
     if before_id:
         stmt = stmt.where(EventLog.id < before_id)
+    if after_id is not None:
+        stmt = stmt.where(EventLog.id > after_id)
     rows = list((await db.execute(stmt)).scalars().all())
     more = len(rows) > limit
     rows = rows[:limit]
-    return {"items": [_row(r) for r in rows], "next_cursor": rows[-1].id if (more and rows) else None}
+    cursor = rows[-1].id if more else None
+    if after_id is not None:
+        rows.reverse()
+    return {"items": [_row(r) for r in rows], "next_cursor": cursor}
 
 
 @router.get("/journal/facets")

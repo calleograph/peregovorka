@@ -369,12 +369,10 @@ phase2() {
   else
     # Миграция: приложение останавливается ДО копии — после неё в базу никто не пишет, и при неудаче база возвращается к копии без потерь
     [ "$NEED_MIG" -eq 1 ] && { upd_app_stop || stop_update "Не удалось остановить приложение перед резервной копией"; }
-    "$REPO_ROOT/scripts/backup.sh" --env "$ENV_FILE" --label "pre-${OLD12:-update}" || stop_update "Резервная копия БД не создана — без неё миграции не выполняются"
-    BK="$(ls -1t "${BACKUP_DIR:-$DATA_ROOT/backups}/${COMPOSE_PROJECT_NAME}"-db-*.dump 2>/dev/null | head -1)"
+    BK="$("$REPO_ROOT/scripts/backup.sh" --env "$ENV_FILE" --label "pre-${OLD12:-update}" --print-path)" && [ -s "$BK" ] || stop_update "Резервная копия БД не создана — без неё миграции не выполняются"
     # продолжение прерванного обновления: схему могли уже мигрировать, и свежая копия — с новой схемой; ссылка на копию до миграции остаётся единственной для отката
     if [ "$NEED_MIG" -eq 1 ] || [ -z "$(upd_state_get db_backup)" ]; then
-      [ -n "$BK" ] && upd_state_set db_backup "$BK"
-      upd_state_set backup_after_stop "$NEED_MIG"                     # при миграции копия снята, когда приложение уже остановлено (или не запущено)
+      upd_state_set db_backup "$BK" && upd_state_set backup_after_stop "$NEED_MIG" || stop_update "Резервная копия БД создана, но путь для отката не удалось сохранить. Проверьте место и права на каталог state."
     else
       log "Продолжение обновления: для отката сохранена прежняя копия $(upd_state_get db_backup)"
     fi

@@ -16,7 +16,7 @@ import os
 import re
 import socket
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterator, Protocol
@@ -231,16 +231,8 @@ class LocalStorage:
         return self._full(rel).exists()
 
     def write_bytes(self, rel: str, data: bytes) -> str:
-        full = self._full(rel)
-        self._require_marker()
-        try:
-            full.parent.mkdir(parents=True, exist_ok=True)
-            tmp = full.with_name(full.name + f".{uuid.uuid4().hex[:8]}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, full)
-        except OSError as exc:
-            raise StorageError(f"Не удалось записать в {self._root}: {exc.strerror or exc}") from None
-        return str(full)
+        self.write_stream(rel, (data,))
+        return str(self._full(rel))
 
     def read_bytes(self, rel: str) -> bytes:
         self._require_marker()
@@ -286,12 +278,14 @@ class LocalStorage:
 
         full = self._full(rel)
         self._require_marker()
+        tmp = full.with_name(full.name + f".{uuid.uuid4().hex[:8]}.tmp")
         try:
             full.parent.mkdir(parents=True, exist_ok=True)
-            tmp = full.with_name(full.name + f".{uuid.uuid4().hex[:8]}.tmp")
             shutil.copyfile(src_path, tmp)
             os.replace(tmp, full)
         except OSError as exc:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
             raise StorageError(f"Не удалось записать в {self._root}: {exc.strerror or exc}") from None
         return str(full)
 
@@ -359,7 +353,8 @@ class LocalStorage:
         except OSError as exc:
             raise StorageError(f"Не удалось записать в {self._root}: {exc.strerror or exc}") from None
         finally:
-            tmp.unlink(missing_ok=True)
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     def prune_dirs(self, rel: str) -> None:
         self._require_marker()
@@ -483,17 +478,22 @@ class SmbStorage:
 
     @staticmethod
     def _replace(smb, src: str, dst: str) -> None:
-        """Переименовать src в dst с заменой. Часть серверов (Samba с некоторыми модулями VFS, Windows при атрибутах или открытом файле) отклоняет замену
-        существующего файла (STATUS_ACCESS_DENIED), хотя удалить его разрешает: тогда прежний dst удаляется и src переименовывается. src к этому моменту
-        записан полностью, а вызывающий удаляет свой исходник только после сверки копии — данные не теряются (так видна ошибка при переносе записей обратно
-        на хранилище, где ещё лежит прежняя копия)."""
+        """Сервер может запретить замену существующего файла, но разрешать переименование. Сохраняем прежний файл до успеха."""
         try:
             smb.replace(src, dst)
-        except Exception:
-            if not smb.path.exists(dst):
+        except OSError as exc:
+            if getattr(exc, "ntstatus", None) != 0xC0000022 and not isinstance(exc, PermissionError) and exc.errno != errno.EACCES:
                 raise
-            smb.remove(dst)
-            smb.rename(src, dst)
+            if not smb.path.exists(dst) or not smb.path.exists(src):
+                raise
+            backup = dst + f".{uuid.uuid4().hex[:8]}.bak"
+            smb.rename(dst, backup)
+            try:
+                smb.rename(src, dst)
+            except Exception:
+                smb.rename(backup, dst)
+                raise
+            smb.remove(backup)
 
     @staticmethod
     def _mkdirs(smb, path: str) -> None:
@@ -518,19 +518,8 @@ class SmbStorage:
             raise _smb_error("read", exc) from None
 
     def write_bytes(self, rel: str, data: bytes) -> str:
-        smb = self._write_session(rel)
-        path = self._unc(rel)
-        parent = path.rsplit("\\", 1)[0]
-        try:
-            self._mkdirs(smb, parent)
-        except Exception as exc:  # noqa: BLE001
-            raise self._write_error("mkdir", exc, rel) from None
-        try:
-            with smb.open_file(path, mode="wb") as fh:
-                fh.write(data)
-        except Exception as exc:  # noqa: BLE001
-            raise self._write_error("write", exc, rel) from None
-        return path
+        self.write_stream(rel, (data,))
+        return self._unc(rel)
 
     def read_bytes(self, rel: str) -> bytes:
         smb = self._session()

@@ -71,6 +71,27 @@ def test_recorder_stats_are_exposed_for_diagnostics(tmp_path):
     assert snap["recorder_written_mb"] >= before and set(snap) == {"recorder_queue_kb", "recorder_dropped", "recorder_written_mb"}
 
 
+def test_recorder_disk_failure_is_counted_as_lost_audio(tmp_path, monkeypatch):
+    stats = RecorderStats()
+    monkeypatch.setattr(pipeline_mod, "recorder_stats", stats)
+    (tmp_path / "m-room").write_bytes(b"blocked")
+    rec = PcmRecorder(str(tmp_path), "m-room", "u-test")
+    rec.write(np.ones(16000, dtype=np.int16))
+    rec.close()
+    assert (stats.written_bytes, stats.dropped_bytes, stats.queued_bytes) == (0, 32000, 0)
+
+
+def test_recorder_long_pause_is_queued_without_allocating_silence(tmp_path, monkeypatch):
+    rec = PcmRecorder(str(tmp_path), "m-room", "u-test")
+    chunks = []
+    monkeypatch.setattr(rec, "_enqueue", chunks.append)
+    frame = np.ones(160, dtype=np.int16)
+    rec.write(frame, 10.0)
+    rec.write(frame, 3610.01)
+    rec.close()
+    assert chunks == [frame.tobytes(), 3600 * 32000, frame.tobytes()]
+
+
 # ----------------------------------------------------------------------------- VAD на лету
 def test_vad_overrides_apply_over_env_defaults_and_can_be_cleared():
     apply_vad(None)

@@ -9,7 +9,7 @@ import { useContextMenu, type MenuItem } from "./ContextMenu";
 // Просмотрщик изображений подгружается при первом открытии картинки: вход в комнату он не замедляет
 const ImageViewer = lazy(() => import("./ImageViewer"));
 import { api, ApiError, type ChatAttachment, type ChatMessage } from "../api";
-import { reportEvent } from "../diagnostics";
+import { reportEvent } from "../clientEvents";
 import { withRetry } from "../uploadVerify";
 import type { LiveBus } from "../liveSocket";
 import { linkify } from "../linkify";

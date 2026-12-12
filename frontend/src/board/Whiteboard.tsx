@@ -4,7 +4,7 @@ import FloatClose from "../components/FloatClose";
 import type { LiveBus } from "../liveSocket";
 import BoardExportMenu from "./BoardExportMenu";
 import DrawioFrame, { type FrameHandle } from "./DrawioFrame";
-import { reportEvent } from "../diagnostics";
+import { reportEvent } from "../clientEvents";
 import { BoardSync, type BoardStatus, type BoardTimings } from "./whiteboardSync";
 
 const SAVED_TEXT = { saved: "Сохранено", saving: "Сохраняем…", dirty: "Есть несохранённые правки" } as const;

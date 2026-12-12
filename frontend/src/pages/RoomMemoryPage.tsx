@@ -105,6 +105,7 @@ export default function RoomMemoryPage() {
       </div>
       <p className="muted small mem-cov">
         Учтено встреч: {cov.in_memory} из {cov.meetings}{cov.partial_view ? " (доступных вам)" : ""}.
+        {cov.events_truncated && " Показаны последние 5 000 событий. Более ранние обсуждения можно открыть в истории встреч."}
         {cov.meetings - cov.with_transcript > 0 && ` Без стенограммы: ${cov.meetings - cov.with_transcript}.`}
         {cov.without_map > 0 && ` Со стенограммой, но ещё без карты: ${cov.without_map}${st.can_manage && st.enabled ? " — «Обновить» поставит их в очередь" : ""}.`}
       </p>

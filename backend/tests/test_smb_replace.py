@@ -84,7 +84,8 @@ class FakeSmb:
 
     def replace(self, src, dst):
         if self.deny and dst in self.files:
-            raise OSError("STATUS_ACCESS_DENIED")
+            from smbprotocol.exceptions import SMBOSError
+            raise SMBOSError(0xc0000022, dst)
         self.files[dst] = self.files.pop(src)
 
     def remove(self, p):
@@ -96,11 +97,45 @@ class FakeSmb:
 
 
 @pytest.mark.parametrize("deny", [False, True])
-def test_replace_falls_back_to_remove_and_rename_when_the_server_refuses_to_overwrite(deny):
+def test_replace_falls_back_to_rename_when_the_server_refuses_to_overwrite(deny):
     smb = FakeSmb(deny)
     smb.files = {"old": b"old", "tmp": b"new"}
     SmbStorage._replace(smb, "tmp", "old")
     assert smb.files == {"old": b"new"}
+
+
+def test_replace_preserves_the_previous_file_if_the_second_rename_fails(monkeypatch):
+    smb = FakeSmb(True)
+    smb.files = {"old": b"old", "tmp": b"new"}
+    rename = smb.rename
+
+    def fail(src, dst):
+        if src == "tmp":
+            raise PermissionError()
+        rename(src, dst)
+
+    monkeypatch.setattr(smb, "rename", fail)
+    with pytest.raises(PermissionError):
+        SmbStorage._replace(smb, "tmp", "old")
+    assert smb.files == {"old": b"old", "tmp": b"new"}
+
+
+def test_smb_interrupted_write_does_not_truncate_previous_document(monkeypatch):
+    smb = FakeSmb(False)
+    store = SmbStorage("host", "share", "", "user", "pw")
+    path = store._unc("summary.md")
+    smb.files[path] = b"old"
+
+    def interrupted(path, mode):
+        smb.files[path] = b"partial"
+        raise TimeoutError()
+
+    monkeypatch.setattr(store, "_session", lambda: smb)
+    monkeypatch.setattr(store, "_mkdirs", lambda *args: None)
+    monkeypatch.setattr(smb, "open_file", interrupted, raising=False)
+    with pytest.raises(SmbError, match="записать файл"):
+        store.write_bytes("summary.md", b"new")
+    assert smb.files == {path: b"old"}
 
 
 def test_replace_error_without_an_existing_target_is_not_hidden():

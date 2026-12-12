@@ -189,6 +189,75 @@ def test_only_admin_can_use_transfer_and_second_job_is_refused_while_one_runs(tm
         assert process(c, job)["scope"] == "meeting"
 
 
+def test_transfers_follow_the_actual_profile_even_if_the_default_changes_before_cleanup(tmp_path, directory):
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        mid, fs, first = world(c, s)
+        other = Path(s.data_dir) / "other"
+        second = c.post("/api/v1/admin/storages", json={"name": "Архив", "kind": "local", "config": {"local_path": str(other), "external_volume": True}}).json()["id"]
+        assert c.post(f"/api/v1/admin/storages/{second}/test").json()["ok"]
+        assert process(c, start(c, "to_external"))["done"] == 2
+        assert process(c, start(c, "to_local"), sweep=False)["cleanup_pending"] == 2
+        put_settings(c, "audio_storage", profile_id=second)
+        other_file = other / "Audio" / recs(c)[0].path
+        other_file.parent.mkdir(parents=True, exist_ok=True)
+        other_file.write_bytes(b"other file")
+        assert c.portal.call(lambda: svc(c).sweep()) == 2
+        assert other_file.read_bytes() == b"other file" and not ext_files(fs)
+        assert all(r.export_profile_id is None for r in recs(c))
+        other_file.unlink()
+        assert process(c, start(c, "to_external"))["done"] == 2
+        put_settings(c, "audio_storage", profile_id=first)
+        for rec in recs(c):
+            assert str(rec.export_profile_id) == second
+            assert c.get(f"/api/v1/meetings/{mid}/recordings/{rec.id}").content == (other / "Audio" / rec.path).read_bytes()
+        assert process(c, start(c, "to_local"))["done"] == 2
+        assert len(local_files(s)) == 2 and not ext_files(other)
+
+
+@pytest.mark.parametrize("direction", ["to_external", "to_local"])
+def test_cleanup_preserves_a_replaced_source_file(tmp_path, directory, direction):
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        _, fs, _ = world(c, s)
+        if direction == "to_local":
+            process(c, start(c, "to_external"))
+        process(c, start(c, direction), sweep=False)
+        changed = (ext_files(fs) if direction == "to_local" else local_files(s))[0]
+        changed.write_bytes(b"x" * changed.stat().st_size)
+        assert c.portal.call(lambda: svc(c).sweep()) == 1
+        assert changed.exists()
+        fixed(c, s)
+
+
+def test_cleanup_switches_back_to_verified_external_copy_if_local_file_disappears(tmp_path, directory):
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        _, fs, _ = world(c, s)
+        process(c, start(c, "to_external"))
+        process(c, start(c, "to_local"), sweep=False)
+        local_files(s)[0].unlink()
+        assert c.portal.call(lambda: svc(c).sweep()) == 1
+        assert len(ext_files(fs)) == 1
+        assert {r.export_status for r in recs(c)} == {"local", "exported"}
+        fixed(c, s)
+
+
+def test_old_pending_cleanup_without_a_profile_preserves_both_copies(tmp_path, directory):
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        _, fs, _ = world(c, s)
+        process(c, start(c, "to_external"), sweep=False)
+
+        async def old_job(db):
+            await db.execute(update(Recording).values(export_profile_id=None))
+            await db.commit()
+        db_run(c, old_job)
+        assert c.portal.call(lambda: svc(c).sweep()) == 0
+        assert len(local_files(s)) == len(ext_files(fs)) == 2
+        fixed(c, s)
+
+
 def test_transfer_needs_a_configured_external_storage(tmp_path, directory):
     s = make_settings(tmp_path, meeting_mix_enabled=False)
     with running_app(s, directory) as c:
@@ -249,6 +318,26 @@ def test_no_space_stops_the_job_without_copying_anything(tmp_path, directory, mo
         job = process(c, start(c, "to_external"))
         assert job["state"] == "failed" and "не хватает места" in job["error"]
         assert not ext_files(fs) and len(local_files(s)) == 2
+        fixed(c, s)
+
+
+def test_short_copy_does_not_leave_temporary_files_or_remove_the_previous_file(tmp_path, directory, monkeypatch):
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        _, fs, _ = world(c, s)
+        originals = [fs / "Audio" / rec.path for rec in recs(c)]
+        for path in originals:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"old")
+
+        def partial(src, dst):
+            Path(dst).write_bytes(b"partial")
+            raise OSError("нет места")
+
+        monkeypatch.setattr(shutil, "copyfile", partial)
+        assert process(c, start(c, "to_external"))["state"] == "failed"
+        assert all(path.read_bytes() == b"old" for path in originals)
+        assert not list(fs.rglob("*.tmp"))
         fixed(c, s)
 
 

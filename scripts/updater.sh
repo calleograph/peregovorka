@@ -212,8 +212,8 @@ do_update() { # do_update FORCE PULL ALLOW_DOCKER_RECOVERY
     "$([ "$rc" -eq 0 ] && echo 'успешно' || { [ "$rc" -eq 3 ] && echo 'успешно, но интеграции требуют внимания' || echo 'С ОШИБКОЙ'; })" "$rc" >> "$LOG"
   write_status
   # служба systemd могла измениться в новой версии (пользователь, команда запуска): приводим её в порядок НОВЫМ кодом; перезапуск при необходимости — отложенный и вне
-  # нашей группы процессов (сейчас мы сами работаем внутри службы), поэтому обновление не прерывается
-  "$REPO_ROOT/scripts/updater.sh" sync-unit --env "$ENV_FILE" --quiet >> "$LOG" 2>&1 || warn "Не удалось сверить службу помощника с новой версией (см. $LOG): sudo ./scripts/updater.sh install --yes"
+  # нашей группы процессов. Новый процесс не должен унаследовать блокировку прежнего помощника.
+  "$REPO_ROOT/scripts/updater.sh" sync-unit --env "$ENV_FILE" --quiet 9>&- >> "$LOG" 2>&1 || warn "Не удалось сверить службу помощника с новой версией (см. $LOG): sudo ./scripts/updater.sh install --yes"
   do_scan || true
   do_check || true
   [ "$recovery" = 0 ] || do_docker_report || true
@@ -431,10 +431,12 @@ proc_user() { ps -o user= -p "$1" 2>/dev/null | tr -d ' '; }
 unit_prop() { systemctl show "$UNIT.service" -p "$1" --value 2>/dev/null | head -1; }
 
 lock_holders() { # PID исполнителей (`updater.sh run`), держащих блокировку этого проекта. Чужие процессы видны только от root.
-  local fd p t real; real="$(readlink -f "$LOCK_FILE" 2>/dev/null || echo "$LOCK_FILE")"      # путь в /proc/…/fd — уже без символических ссылок
-  for fd in /proc/[0-9]*/fd/*; do
-    t="$(readlink "$fd" 2>/dev/null)"; [ "$t" = "$LOCK_FILE" ] || [ "$t" = "$real" ] || continue
+  # cmd_run открывает блокировку на fd 9. -ef сравнивает устройство и inode даже через символьную ссылку.
+  local fd p
+  for fd in /proc/[0-9]*/fd/9; do
+    [[ "$fd" -ef "$LOCK_FILE" ]] || continue
     p="${fd#/proc/}"; p="${p%%/*}"
+    [ "$p" != "$$" ] || continue
     case "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" in *updater.sh*\ run*) echo "$p" ;; esac
   done | sort -u
 }
@@ -590,16 +592,18 @@ cmd_verify() {
 evict_foreign() { # завершает посторонние экземпляры исполнителя (не процесс службы): они держат блокировку, и служба не может стартовать. 10 — кого-то завершили
   local main p evicted=0
   main="$(unit_prop MainPID)"
-  for p in $(lock_holders) "$(hb_field pid)"; do
+  # PID из старого пульса уже может принадлежать помощнику другого проекта.
+  for p in $(lock_holders); do
     [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && [ "$p" != "$main" ] && [ "$p" != "$$" ] && pid_alive "$p" || continue
     case "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" in *updater.sh*\ run*) ;; *) continue ;; esac
     if helper_busy && [ "$FORCE" -ne 1 ] && [ "$(st_field pid)" = "$p" ]; then
       die "Сейчас выполняется обновление или исправление (процесс $p). Дождитесь окончания и повторите команду (или добавьте --force, если оно зависло)."
     fi
     warn "Найден посторонний экземпляр помощника: процесс $p, пользователь $(proc_user "$p") — он держит блокировку и мешает службе. Завершаю его."
+    [[ "/proc/$p/fd/9" -ef "$LOCK_FILE" ]] || continue
     upd_as_root kill -TERM "$p" 2>/dev/null
     local i; for i in $(seq 1 40); do pid_alive "$p" || break; sleep 0.5; done
-    pid_alive "$p" && upd_as_root kill -KILL "$p" 2>/dev/null
+    pid_alive "$p" && [[ "/proc/$p/fd/9" -ef "$LOCK_FILE" ]] && upd_as_root kill -KILL "$p" 2>/dev/null
     evicted=1
   done
   [ "$evicted" -eq 1 ] && return 10

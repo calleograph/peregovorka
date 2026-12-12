@@ -12,7 +12,7 @@ import "./calendar.css";
 import "./motion.css";
 import { installCrystalsHotkey } from "./crystalsHotkey";
 import { installMicCaptureGuard } from "./micCapture";
-import { reportEvent } from "./diagnostics";
+import { reportEvent } from "./clientEvents";
 
 installCrystalsHotkey();
 // Захват микрофона по одному запросу и с ограниченным повтором временных отказов (micCapture.ts). Успех после повтора — признак гонки

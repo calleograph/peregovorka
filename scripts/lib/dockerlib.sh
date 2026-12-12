@@ -231,7 +231,8 @@ adopt_images() {
 _build_ticker() { # log svc parent_pid
   local log="$1" svc="$2" parent="$3" start prev=0 cur last mins
   start=$(date +%s)
-  while sleep "${BUILD_TICK:-60}"; do
+  # После остановки индикатора sleep может дожить до конца интервала. Не оставляем у него открытым канал вывода сборки.
+  while sleep "${BUILD_TICK:-60}" >/dev/null 2>&1; do
     kill -0 "$parent" 2>/dev/null || exit 0
     cur="$(fsize "$log" 2>/dev/null || echo 0)"; mins=$(( ($(date +%s) - start) / 60 ))
     last="$(tail -c 3000 "$log" 2>/dev/null | tr '

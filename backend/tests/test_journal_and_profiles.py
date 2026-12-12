@@ -330,6 +330,19 @@ def test_infinite_scroll_cursor_visits_each_event_once(client):
             break
     assert len(seen) == 25 and len(set(seen)) == 25 and seen == sorted(seen, reverse=True)
 
+    # За интервал между опросами появилось больше одной страницы. Дочитываем без пропусков.
+    params.pop("before_id")
+    top, fresh = seen[-1], []
+    while True:
+        page = client.get(J, params={**params, "after_id": top}).json()
+        fresh = [e["id"] for e in page["items"]] + fresh
+        if not page["next_cursor"]:
+            break
+        assert page["next_cursor"] == fresh[0] > top
+        top = page["next_cursor"]
+    assert fresh == seen[:-1]
+    assert client.get(J, params={"before_id": top, "after_id": top}).status_code == 422
+
 
 def test_delete_selected_and_all_matching_are_audited(client):
     seed(client, 6, event="del")
@@ -508,7 +521,7 @@ def test_password_typed_into_login_field_is_not_stored_in_journal(client):
 
 def test_password_is_not_filtered_by_characters(client, directory):
     """Любые символы в пароле допустимы (звёздочка, слэши, скобки, кавычки): пароль уходит в AD как значение, а не как часть фильтра."""
-    for i, pw in enumerate(["p*ss", "back\slash", "a)(b", "q'\"x", "100%_$", "ключ #1 ёЁ", "a" * 200]):
+    for i, pw in enumerate(["p*ss", r"back\slash", "a)(b", "q'\"x", "100%_$", "ключ #1 ёЁ", "a" * 200]):
         directory.add(f"pwuser{i}", pw)
         r = client.post("/api/v1/auth/login", json={"login": f"pwuser{i}", "password": pw})
         assert r.status_code == 200, (pw, r.text)

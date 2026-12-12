@@ -16,11 +16,11 @@ from __future__ import annotations
 import uuid
 
 from redis.asyncio import Redis
-from sqlalchemy import and_, func, inspect, or_, select
+from sqlalchemy import and_, case, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import Meeting, MeetingGrant, MeetingParticipant, Room, RoomModerator
+from ..models import GuestParticipant, Meeting, MeetingGrant, MeetingParticipant, Room, RoomModerator, User
 
 
 RELOAD_GRACE_S = 30      # столько живёт доступ после скрытия страницы: хватает, чтобы обновлённая страница успела вернуться
@@ -100,38 +100,51 @@ async def led_room_ids(db: AsyncSession, su: SessionUser) -> set[uuid.UUID]:
         and_(RoomModerator.subject_type == "user", ref == (su.ad_guid or "").lower()))))).scalars())
 
 
-async def accessible_history(db: AsyncSession, redis: Redis, su: SessionUser, *, room_id: uuid.UUID | None = None, cap: int = 400) -> list[uuid.UUID]:
-    """Встречи для «Истории» обычного пользователя (новые сверху), не больше cap кандидатов: те же правила, что can_access_meeting, но пакетно —
-    несколько запросов на всю страницу вместо загрузки каждой встречи со всеми участниками и запросов по каждой встрече."""
-    led = await led_room_ids(db, su)
-    mine = select(MeetingParticipant.meeting_id).where(MeetingParticipant.user_id == su.user_id)
-    granted_q = select(MeetingGrant.meeting_id).where(MeetingGrant.user_id == su.user_id)
-    cond = Meeting.id.in_(mine) | Meeting.id.in_(granted_q)
-    if led:
-        cond = cond | Meeting.room_id.in_(led)
-    stmt = select(Meeting.id, Meeting.room_id, Meeting.ended_at, Meeting.started_by_user_id, Room.history_access).join(Room, Room.id == Meeting.room_id).where(cond)
+async def accessible_history(db: AsyncSession, redis: Redis, su: SessionUser, *, room_id: uuid.UUID | None = None,
+                             cap: int = 400, offset: int = 0, search: str = "") -> list[uuid.UUID]:
+    """Отступ и размер страницы считаем по доступным встречам. Совпадающее время начала разрешаем по id."""
+    stmt = select(Meeting.id).join(Room, Room.id == Meeting.room_id).order_by(Meeting.started_at.desc(), Meeting.id.desc())
     if room_id:
         stmt = stmt.where(Meeting.room_id == room_id)
-    cand = (await db.execute(stmt.order_by(Meeting.started_at.desc()).limit(cap))).all()
-    if not cand:
-        return []
-    ids = [c.id for c in cand]
-    participated = set((await db.execute(select(MeetingParticipant.meeting_id).where(
-        MeetingParticipant.user_id == su.user_id, MeetingParticipant.meeting_id.in_(ids), MeetingParticipant.removed_at.is_(None)))).scalars())
-    grants = set((await db.execute(select(MeetingGrant.meeting_id).where(MeetingGrant.user_id == su.user_id, MeetingGrant.meeting_id.in_(ids)))).scalars())
-    ok: dict[uuid.UUID, bool] = {}
-    need_lease = []
-    for c in cand:
-        p = c.id in participated
-        if c.room_id in led:
-            ok[c.id] = True
-        elif c.ended_at is None:
-            ok[c.id] = p
-        elif (p and (c.history_access == "participants" or c.started_by_user_id == su.user_id)) or c.id in grants:
-            ok[c.id] = True
-        else:
-            need_lease.append(c.id)
-    if need_lease:
-        leases = await redis.mget([lease_key(mid, su.user_id) for mid in need_lease])
-        ok.update({mid: v is not None for mid, v in zip(need_lease, leases)})
-    return [mid for mid in ids if ok[mid]]
+    if search:
+        def matches(column):
+            return func.lower(column).contains(search.lower(), autoescape=True)
+
+        people = select(MeetingParticipant.meeting_id).join(User, User.id == MeetingParticipant.user_id).where(matches(User.display_name))
+        label = case((GuestParticipant.participant_type == "phone", GuestParticipant.display_name),
+                     else_=GuestParticipant.display_name + " (гость)")
+        guests = select(GuestParticipant.meeting_id).where(matches(label))
+        stmt = stmt.where(or_(matches(Room.name), Meeting.id.in_(people), Meeting.id.in_(guests)))
+    if su.is_admin:
+        return list((await db.scalars(stmt.limit(cap).offset(offset))).all())
+
+    led = await led_room_ids(db, su)
+    # Несколько подключений с разных устройств дают одно участие.
+    mine = select(MeetingParticipant.meeting_id).where(
+        MeetingParticipant.user_id == su.user_id, MeetingParticipant.removed_at.is_(None)).distinct().subquery()
+    stmt = stmt.outerjoin(mine, mine.c.meeting_id == Meeting.id).outerjoin(
+        MeetingGrant, and_(MeetingGrant.meeting_id == Meeting.id, MeetingGrant.user_id == su.user_id))
+    leader = Meeting.room_id.in_(led)
+    granted = and_(Meeting.ended_at.is_not(None), MeetingGrant.id.is_not(None))
+    lasting = or_(leader, granted, Meeting.ended_at.is_(None), Room.history_access == "participants", Meeting.started_by_user_id == su.user_id)
+    stmt = stmt.where(or_(leader, granted, mine.c.meeting_id.is_not(None))).add_columns(lasting)
+
+    # Читаем только id и признак постоянного доступа. Для остальных проверяем аренды одной командой на порцию.
+    page = []
+    rows = await db.stream(stmt)
+    try:
+        async for batch in rows.partitions(400):
+            pending = [mid for mid, allowed in batch if not allowed]
+            leases = await redis.mget([lease_key(mid, su.user_id) for mid in pending]) if pending else []
+            temporary = {mid for mid, value in zip(pending, leases) if value is not None}
+            for mid, allowed in batch:
+                if allowed or mid in temporary:
+                    if offset:
+                        offset -= 1
+                    else:
+                        page.append(mid)
+                        if len(page) == cap:
+                            return page
+    finally:
+        await rows.close()
+    return page

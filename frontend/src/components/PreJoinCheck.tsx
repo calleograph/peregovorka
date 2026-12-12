@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { describeMediaError } from "../mediaErrors";
 import { levelFromTimeDomain, toneWav, type PreJoin } from "../prejoin";
 import { copyText } from "../util";
-import { reportEvent } from "../diagnostics";
+import { reportEvent } from "../clientEvents";
 import { deniedText, HINT_DELAY_MS, planFor, type HintPlan } from "../permissionHint";
 import MicProbe from "./MicProbe";
 import { loadDesktopMedia, openWindowsSound, pickByLabel } from "../desktopMedia";

@@ -361,7 +361,7 @@ export interface MemoryObservation {
 }
 export interface RoomMemoryState {
   room: { id: string; name: string }; enabled: boolean; keep: boolean; can_manage: boolean; status: "idle" | "running" | "failed"; error: string | null; updated_at: string | null;
-  coverage: { meetings: number; with_transcript: number; with_map: number; in_memory: number; without_map: number; partial_view: boolean };
+  coverage: { meetings: number; with_transcript: number; with_map: number; in_memory: number; without_map: number; partial_view: boolean; events_truncated?: boolean };
   threads: MemoryThread[]; events: MemoryEvent[]; meetings: Record<string, { started_at: string; ended_at: string | null }>;
   observations: MemoryObservation[]; dismissed: number; states: Record<string, string>;
 }
@@ -993,7 +993,7 @@ export function auditParams(f: AuditFilter): string {
   return Object.entries(f).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
 }
 
-export function journalParams(qy: JournalQuery, beforeId?: number, limit = 100): string {
+export function journalParams(qy: JournalQuery, beforeId?: number, limit = 100, afterId?: number): string {
   const p = new URLSearchParams({ limit: String(limit) });
   const filters = qy.filters.filter((f) => (Array.isArray(f.value) ? f.value.length > 0 : String(f.value).trim() !== ""));
   if (filters.length) p.set("filters", JSON.stringify(filters));
@@ -1002,6 +1002,7 @@ export function journalParams(qy: JournalQuery, beforeId?: number, limit = 100):
   if (qy.since) p.set("since", qy.since);
   if (qy.until) p.set("until", qy.until);
   if (beforeId) p.set("before_id", String(beforeId));
+  if (afterId !== undefined) p.set("after_id", String(afterId));
   return p.toString();
 }
 
@@ -1072,6 +1073,7 @@ export const api = {
   /** Забытая встреча: последний оставшийся участник завершает её (сервер проверяет, что других людей нет). */
   idleEnd: (meetingId: string, quietS?: number) => request<void>("POST", `/meetings/${meetingId}/idle-end`, quietS === undefined ? undefined : { quiet_s: quietS }),
   meetings: (roomId?: string, offset = 0) => request<Meeting[]>("GET", `/meetings?limit=30&offset=${offset}${roomId ? `&room_id=${roomId}` : ""}`),
+  searchMeetings: (q: string, offset: number) => request<Meeting[]>("POST", `/meetings/search?limit=30&offset=${offset}`, { q }),
   meeting: (id: string) => request<Meeting>("GET", `/meetings/${id}`),
   transcript: (id: string, afterId = 0) =>
     request<{ meeting_id: string; segments: Segment[]; has_more: boolean }>("GET", `/meetings/${id}/transcript?after_id=${afterId}&limit=2000`),
@@ -1360,7 +1362,7 @@ export const api = {
     auditVerify: () => request<AuditVerify>("GET", "/admin/audit/verify"),
     recordings: (offset = 0) => request<RecordingRow[]>("GET", `/admin/recordings?limit=100&offset=${offset}`),
 
-    journal: (qy: JournalQuery, beforeId?: number, limit = 100) => request<JournalPage>("GET", `/admin/journal?${journalParams(qy, beforeId, limit)}`),
+    journal: (qy: JournalQuery, beforeId?: number, limit = 100, afterId?: number) => request<JournalPage>("GET", `/admin/journal?${journalParams(qy, beforeId, limit, afterId)}`),
     journalFacets: () => request<JournalFacets>("GET", "/admin/journal/facets"),
     journalStats: () => request<JournalStats>("GET", "/admin/journal/stats"),
     journalDelete: (body: { ids: number[] } | ({ all_matching: true } & JournalQuery)) => request<{ deleted: number }>("POST", "/admin/journal/delete", body),

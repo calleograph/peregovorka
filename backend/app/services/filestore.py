@@ -84,8 +84,9 @@ def _storage_config_patch(kind: str, config: dict) -> dict:
 class PrefixedStorage:
     """Подпапка внутри хранилища: все пути потребителя считаются относительно неё."""
 
-    def __init__(self, base: StorageBackend, prefix: str):
+    def __init__(self, base: StorageBackend, prefix: str, profile_id: uuid.UUID | None = None):
         self._base, self._prefix = base, prefix.strip("/")
+        self.profile_id = profile_id
 
     def _p(self, rel: str) -> str:
         return f"{self._prefix}/{rel}" if self._prefix else rel
@@ -370,7 +371,7 @@ class FileStore:
                 base = await asyncio.to_thread(self.build, row)
             except SettingsError as exc:
                 raise StorageError(f"Хранилище недоступно: {exc}") from None
-            return PrefixedStorage(base, folder)
+            return PrefixedStorage(base, folder, row.id)
         legacy = build_storage(cfg, self._data_dir)  # type: ignore[arg-type]
         if legacy is None:
             return None
@@ -385,7 +386,7 @@ class FileStore:
             base = await asyncio.to_thread(self.build, row)
         except SettingsError as exc:
             raise StorageError(f"Хранилище недоступно: {exc}") from None
-        return PrefixedStorage(base, folder)
+        return PrefixedStorage(base, folder, row.id)
 
     async def current_profile(self, db: AsyncSession, area: str) -> uuid.UUID | None:
         """Профиль, в который сейчас пишутся записи области audio или video (None — старые настройки без профиля)."""
@@ -414,7 +415,7 @@ class FileStore:
                 base = await asyncio.to_thread(self.build, row)
             except SettingsError as exc:
                 raise StorageError(f"Хранилище видеозаписей недоступно: {exc}") from None
-            return PrefixedStorage(base, VIDEO)
+            return PrefixedStorage(base, VIDEO, row.id)
         return await self.backend(db, "audio_storage", VIDEO, legacy_prefix="video")
 
     async def chat_backend(self, db: AsyncSession) -> tuple[StorageBackend, uuid.UUID | None]:

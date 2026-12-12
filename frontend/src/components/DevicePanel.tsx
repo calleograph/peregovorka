@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Room as LkRoom, RoomEvent } from "livekit-client";
-import { reportEvent } from "../diagnostics";
+import { reportEvent } from "../clientEvents";
 import { describeMediaError } from "../mediaErrors";
 import type { MicPrefs } from "../micPrefs";
 import { NOISE_HINT, NOISE_LABEL, NOISE_MODES } from "../audio/noiseMode";

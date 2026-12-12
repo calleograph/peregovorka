@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import and_, delete, func, literal_column, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, selectinload
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin, require_user
 from ..models import (MEETING_LITE, Broadcast, GuestParticipant, Meeting, MeetingChatMessage, MeetingGrant, MeetingParticipant, MeetingWhiteboard, Protocol, Recording, Room,
@@ -104,15 +105,27 @@ async def get_meeting_for_user(request: Request, db: AsyncSession, meeting_id: u
 @router.get("", response_model=list[MeetingOut])
 async def list_meetings(request: Request, room_id: uuid.UUID | None = None, limit: int = Query(30, ge=1, le=100),
                         offset: int = Query(0, ge=0), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    stmt = select(Meeting).order_by(Meeting.started_at.desc())
-    if room_id:
-        stmt = stmt.where(Meeting.room_id == room_id)
-    if su.is_admin:
-        meetings = list((await db.execute(stmt.limit(limit).offset(offset))).scalars().unique())
-    else:
-        page = (await accessible_history(db, request.app.state.redis, su, room_id=room_id))[offset:offset + limit]
-        found = {m.id: m for m in (await db.execute(select(Meeting).where(Meeting.id.in_(page)))).scalars().unique()} if page else {}
-        meetings = [found[i] for i in page if i in found]
+    return await _history_page(request, db, su, room_id, limit, offset)
+
+
+@router.post("/search", response_model=list[MeetingOut])
+async def search_meetings(request: Request, q: str = Body(embed=True, max_length=256, pattern=r"^[^\x00]*$"),
+                          room_id: uuid.UUID | None = None, limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0),
+                          su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    """Имена для поиска передаются в теле запроса, чтобы не записывать их в URL."""
+    return await _history_page(request, db, su, room_id, limit, offset, q.strip())
+
+
+async def _history_page(request, db, su, room_id, limit, offset, search=""):
+    page = await accessible_history(db, request.app.state.redis, su, room_id=room_id, cap=limit, offset=offset, search=search)
+    if not page:
+        return []
+    stmt = select(Meeting).where(Meeting.id.in_(page)).options(
+        joinedload(Meeting.room).load_only(Room.name, Room.icon_hue, Room.icon_kind, Room.icon_key, Room.icon_rev).raiseload(Room.acl),
+        selectinload(Meeting.participants).load_only(MeetingParticipant.user_id, MeetingParticipant.joined_at, MeetingParticipant.left_at)
+        .joinedload(MeetingParticipant.user).load_only(User.display_name, User.ad_guid))
+    found = {m.id: m for m in (await db.scalars(stmt)).unique()}
+    meetings = [found[i] for i in page if i in found]
     ids = [m.id for m in meetings]
     counts, guests = await meeting_counts(db, ids), await meeting_guests(db, ids)
     return [meeting_out(m, counts.get(m.id), guests.get(m.id)) for m in meetings]

@@ -267,3 +267,47 @@ def test_retention_drops_events_or_keeps_them_without_quotes(tmp_path, directory
         assert n == 0 and rows and all(q is None and gone for q, gone in rows), "история остаётся, цитат нет, первоисточник помечен удалённым"
         n, rows = c.portal.call(purge, False)
         assert n > 0 and rows == []
+
+
+def test_partial_history_uses_only_visible_topic_descriptions(client):
+    from app.models import RoomThread
+
+    room = make_room(client)
+    ids = seed(client, room["id"])
+    process(client, room["id"])
+    login(client, "bob")
+    uid = uuid.UUID(client.get("/api/v1/auth/me").json()["user"]["id"])
+
+    async def restrict():
+        async with client.app_obj.state.session_maker() as db:
+            mid = uuid.UUID(ids[3])
+            db.add(MeetingGrant(meeting_id=mid, user_id=uid, granted_by="test"))
+            thread = (await db.scalars(select(RoomThread).join(RoomThreadEvent).where(
+                RoomThreadEvent.meeting_id == mid, RoomThreadEvent.topic_id == "t_b1"))).first()
+            thread.title = thread.summary = thread.note = thread.user_author = thread.user_title = "Общий заголовок"
+            thread.user_state = "closed"
+            await db.commit()
+
+    client.portal.call(restrict)
+    url = f"{API}/{room['id']}/memory"
+    result = client.get(url).json()
+    assert "Общий заголовок" not in json.dumps(result, ensure_ascii=False)
+    topic = next(t for t in result["threads"] if t["title"] == "Бюджет на следующий квартал")
+    assert topic["summary"] == "Согласовали бюджет квартала." and not topic["user_state"]
+    assert client.post(url + "/ask", json={"question": "Общий заголовок"}).json()["events"] == []
+    login(client, "root")
+    assert any(t["note"] == "Общий заголовок" for t in client.get(url).json()["threads"])
+
+
+def test_limited_memory_keeps_latest_events_in_chronological_order(client, monkeypatch):
+    from app.api import room_memory
+
+    room = make_room(client)
+    seed(client, room["id"])
+    process(client, room["id"])
+    url = f"{API}/{room['id']}/memory"
+    all_events = client.get(url).json()["events"]
+    monkeypatch.setattr(room_memory, "MAX_EVENTS", 4)
+    latest = client.get(url).json()
+    assert latest["coverage"]["events_truncated"]
+    assert sorted(e["at"] for e in latest["events"]) == sorted(e["at"] for e in all_events)[-4:]

@@ -86,3 +86,42 @@ t "backup: контрольные суммы верны" bash -c 'cd "$BK/copy" 
 t "backup: временных файлов нет" bash -c '[ -z "$(find "$BK" -name "*.part")" ]'
 sleep 1; backup --full --keep 2 >/dev/null 2>&1; sleep 1; backup --full --keep 2 >/dev/null 2>&1
 t "backup: ротация убирает весь набор, а не только дамп" bash -c 'for d in "$BK/data/backups" "$BK/copy"; do [ "$(ls "$d"/bkp-db-*.dump | wc -l)" = 2 ] && [ "$(ls "$d"/bkp-env-*.env | wc -l)" = 2 ] && [ "$(ls "$d"/bkp-files-*.tar.gz | wc -l)" = 2 ] || exit 1; done'
+
+# Обрыв копирования архива после записи дампа не должен вытеснить рабочий набор на NAS.
+t "backup: сбой копирования архива сохраняет прежние наборы на NAS и локальную копию" bash -c '
+  cp() { if [[ "$*" == *".tar.gz"* && "$*" == *"$BK/copy/"* ]]; then return 1; fi; command cp "$@"; }
+  export -f cp
+  backup --full --label broken-copy --keep 1 >"$BK/log" 2>&1 &&
+    grep -q "Не удалось скопировать" "$BK/log" && ls "$BK"/data/backups/*-broken-copy.dump &&
+    ! ls "$BK"/copy/*-broken-copy.* && [ "$(ls "$BK"/copy/bkp-db-*.dump | wc -l)" = 2 ] &&
+    cd "$BK/copy" && sha256sum -c ./*.sha256'
+t "backup: запрет нулевой ротации до записи и удаления копий" bash -c '
+  ! backup --keep 0 && [ "$(ls "$BK"/copy/bkp-db-*.dump | wc -l)" = 2 ]'
+t "backup: путь для отката указывает на свой дамп, страховочная копия не удаляет источник" bash -c '
+  for n in {1..51}; do echo old > "$BK/data/backups/bkp-db-20260101-0000$n.dump"; done
+  f="$(backup --no-rotate --print-path --label pre-restore)" &&
+    [[ "$f" == "$BK/data/backups/bkp-db-"*"-pre-restore.dump" ]] && [ -s "$f" ] &&
+    [ "$(ls "$BK"/data/backups/bkp-db-20260101-*.dump | wc -l)" = 51 ]'
+t "restore: сверка суммы именно выбранного файла до остановки" bash -c '
+  source "$ROOT/scripts/lib/common.sh"
+  POSTGRES_DB=app; DATA_ROOT="$BK/data"; dc() { :; }
+  cp "$BK/.env" "$BK/input.dump"; sha256sum "$BK/.env" > "$BK/input.dump.sha256"
+  restore_preflight "$BK/input.dump" && echo changed >> "$BK/input.dump" &&
+    ! restore_preflight "$BK/input.dump" && [[ "$RESTORE_ERROR" == *"SHA256"* ]]'
+t "restore: размер рабочей базы берётся из неё самой" bash -c '
+  source "$ROOT/scripts/lib/common.sh"
+  POSTGRES_DB=app; DATA_ROOT="$BK/data"
+  dc() { case "$*" in *pg_database_size*) [[ "$*" == *"-d app "* ]] && echo 200 || echo 50;; esac; }
+  df() { echo 100; }
+  ! restore_preflight "$BK/.env" && [[ "$RESTORE_ERROR" == *"200 байт"* ]]'
+t "backup: сбой создания архива не оставляет открытого набора и лишней копии .env" bash -c '
+  tar() { return 2; }; export -f tar
+  ! backup --full --label broken-archive &&
+    [ -z "$(find "$BK" -name "*-broken-archive.*" -o -name ".backup.*")" ]'
+t "restore: повреждённый архив с суммой и без неё отклоняется до остановки" bash -c '
+  source "$ROOT/scripts/lib/common.sh"
+  POSTGRES_DB=app; DATA_ROOT="$BK/data"; dc() { :; }
+  echo broken > "$BK/bad.tar.gz"
+  ! restore_preflight "$BK/.env" "$BK/bad.tar.gz" &&
+    sha256sum "$BK/.env" > "$BK/bad.tar.gz.sha256" &&
+    ! restore_preflight "$BK/.env" "$BK/bad.tar.gz" && [[ "$RESTORE_ERROR" == *"SHA256"* ]]'

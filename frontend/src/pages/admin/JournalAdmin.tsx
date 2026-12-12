@@ -67,17 +67,22 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
 
   // автообновление: каждые 8 с подгружаем только то, что новее самой верхней записи
   useEffect(() => {
-    if (!live) return;
+    if (!live || list.loading || list.error) return;
+    let current = true, pending = false;
     const t = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
       const top = list.items[0]?.id ?? 0;
       try {
-        const p = await api.admin.journal(query, undefined, 100);
+        const p = await api.admin.journal(query, undefined, 500, top);
+        if (!current) return;
         const fresh = p.items.filter((r) => r.id > top);
         if (fresh.length) list.prepend(fresh);
       } catch { /* повторим */ }
+      finally { pending = false; }
     }, 8000);
-    return () => window.clearInterval(t);
-  }, [live, query, list]);
+    return () => { current = false; window.clearInterval(t); };
+  }, [live, query, list.items, list.loading, list.error, list.prepend]);
 
   const pick = (field: string, value: string) => setAdv((a) => addEquals(a, field, value));
   const reset = () => { setText(""); setQ(""); setLevel(""); setCategory(""); setUser(""); setRoom(""); setAdv([]); setRange("24h"); setSince(""); setUntil(""); };
@@ -213,7 +218,7 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
         <div className="spacer" />
         <label className="check small"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Автообновление</label>
         <button className="btn mini danger" disabled={selected.size === 0} onClick={() => setConfirm("selected")}>Удалить выбранные{selected.size ? ` (${selected.size})` : ""}</button>
-        <button className="btn mini ghost danger" disabled={list.items.length === 0} onClick={() => setConfirm("matching")} title="Удалить все записи, подходящие под текущие фильтры (в том числе ещё не загруженные)">Удалить все по фильтру</button>
+        <button className="btn mini ghost danger" disabled={text !== q || list.items.length === 0} onClick={() => setConfirm("matching")} title="Удалить все записи, подходящие под текущие фильтры (в том числе ещё не загруженные)">Удалить все по фильтру</button>
         <button className="btn mini" onClick={() => setConfirm("purge")} title="Удалить записи старше срока хранения прямо сейчас">Применить срок хранения</button>
         {onOpenSettings && <button className="btn mini" onClick={onOpenSettings}>Настройки хранения →</button>}
       </div>
@@ -257,8 +262,8 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
             ))}
           </tbody>
         </table>
+        <ListFooter list={list} empty="По этим условиям записей нет." />
       </div>
-      <ListFooter loading={list.loading} done={list.done} error={list.error} count={list.items.length} sentinel={list.sentinel} empty="По этим условиям записей нет." />
 
       {confirm && (
         <ConfirmDialog

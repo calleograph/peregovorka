@@ -98,3 +98,50 @@ def test_room_list_without_orm_matches_orm_rule_field_by_field(client, directory
     names = [r["name"] for r in client.get(f"{API}/rooms").json()]
     assert "А: только bob" in names and "Г: выключена" not in names
     assert next(r for r in client.get(f"{API}/rooms").json() if r["name"] == "Д: идёт встреча")["active_meeting"]["participants"] == 2
+
+
+def test_history_pages_past_hidden_and_equal_timestamp_meetings(client):
+    import uuid
+    from datetime import timedelta
+
+    from app.models import GuestParticipant, Meeting, MeetingParticipant, utcnow
+
+    plain = uuid.UUID(make_room(client, name="Closed")["id"])
+    shared = uuid.UUID(make_room(client, name="Room_100%", history_access="participants")["id"])
+    login(client, "alice")
+    uid = uuid.UUID(client.get(f"{API}/auth/me").json()["user"]["id"])
+
+    async def seed():
+        now = utcnow()
+        async with client.app_obj.state.session_maker() as db:
+            ids = [uuid.uuid4() for _ in range(805)]
+            for i, mid in enumerate(ids):
+                start = now - timedelta(days=2 if i < 403 else 1)
+                db.add(Meeting(id=mid, room_id=shared if i < 403 else plain, livekit_room=str(mid),
+                               started_at=start, ended_at=start + timedelta(minutes=5)))
+            await db.flush()
+            db.add_all(MeetingParticipant(meeting_id=mid, user_id=uid) for mid in ids)
+            db.add(GuestParticipant(meeting_id=ids[0], room_id=shared, display_name="Visitor"))
+            await db.commit()
+            return sorted(map(str, ids[:403]), reverse=True)
+
+    expected = client.portal.call(seed)
+    url = f"{API}/meetings"
+    assert [m["id"] for m in client.get(url).json()] == expected[:30]
+    assert [m["id"] for m in client.get(url + "?offset=400").json()] == expected[400:]
+
+    def search(q, offset=0):
+        r = client.post(url + f"/search?offset={offset}", json={"q": q})
+        assert r.status_code == 200
+        return [m["id"] for m in r.json()]
+
+    assert search("  ALIce ", 401) == expected[401:]
+    assert search("_100%") == expected[:30]
+    assert search("Ro_m") == search("closed") == []
+    assert len(search("visit")) == 1
+    assert client.post(url + "/search", json={"q": "x" * 257}).status_code == 422
+    login(client, "bob")
+    assert search("visit") == search("room") == []
+    login(client, "root")
+    assert len(search("closed", 400)) == 2
+    assert search("room", 400) == expected[400:]

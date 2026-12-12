@@ -78,12 +78,23 @@ db_restore_back() { # вернуть отложенную базу на мест
 }
 
 # scripts/restore.sh. Логика здесь, чтобы её можно было проверить на настоящем PostgreSQL без Docker Compose (tests/scripts/part_restore.sh).
-restore_preflight() { # restore_preflight ДАМП: места хватает, дамп читается
-  local need free
+restore_preflight() { # restore_preflight ДАМП [АРХИВ]
+  local need free file expected actual
   RESTORE_ERROR=""
+  for file in "$1" "${2:-}"; do
+    [ -n "$file" ] && [ -e "$file.sha256" ] || continue
+    # Проверяем выбранный файл, игнорируя имя в .sha256 (архив могли переименовать при переносе).
+    if ! read -r expected _ < "$file.sha256" || ! actual="$(sha256sum < "$file")" || [ "${actual%% *}" != "$expected" ]; then
+      RESTORE_ERROR="Не удалось подтвердить контрольную сумму SHA256 файла $file. Проверьте копию и её файл .sha256."
+      return 1
+    fi
+  done
+  if [ -n "${2:-}" ] && [ ! -e "$2.sha256" ] && ! tar -tzf "$2" >/dev/null; then
+    RESTORE_ERROR="Архив файлов не читается. Рабочая база не изменена."; return 1
+  fi
   dc exec -T postgres pg_isready -q >/dev/null 2>&1 || { RESTORE_ERROR="PostgreSQL не отвечает: запустите его (scripts/ctl.sh start postgres) и повторите"; return 1; }
   dc exec -T postgres pg_restore --list < "$1" >/dev/null 2>&1 || { RESTORE_ERROR="Дамп не читается: файл повреждён или это не дамп backup.sh"; return 1; }
-  need="$(_pgq "SELECT pg_database_size(current_database())" 2>/dev/null)"
+  need="$(_db_count "$POSTGRES_DB" "SELECT pg_database_size(current_database())" 2>/dev/null)" || { RESTORE_ERROR="Не удалось узнать размер рабочей базы $POSTGRES_DB"; return 1; }
   free="$(df -B1 --output=avail "${DATA_ROOT:-/}/postgres" 2>/dev/null | tail -1 | tr -d ' ')"
   if [ -n "$need" ] && [ -n "$free" ] && [ "$free" -lt "$need" ]; then RESTORE_ERROR="На диске базы данных свободно меньше ($free байт), чем занимает база ($need байт): копия не поместится рядом"; return 1; fi
 }

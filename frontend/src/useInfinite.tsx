@@ -13,16 +13,16 @@ export function useInfinite<T>(load: (offset: number, last: T | undefined) => Pr
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
   const gen = useRef(0);
-  const el = useRef<HTMLElement | null>(null);
-  const state = useRef({ items: [] as T[], loading: false, done: false });
+  const state = useRef({ items: [] as T[], loading: false, done: false, failed: false });
   const loadRef = useRef(load);
   loadRef.current = load;
 
   const more = useCallback(async () => {
     const s = state.current;
-    if (s.loading || s.done) return;
+    if (s.loading || s.done || s.failed) return;
     const g = gen.current;
     s.loading = true;
+    setError("");
     setLoading(true);
     try {
       const page = await loadRef.current(s.items.length, s.items[s.items.length - 1]);
@@ -31,19 +31,21 @@ export function useInfinite<T>(load: (offset: number, last: T | undefined) => Pr
       s.done = !page.more || page.rows.length === 0;
       setItems(s.items);
       setDone(s.done);
-      setError("");
-      // если конец списка всё ещё виден (короткие порции, большой экран) — догружаем сразу, не дожидаясь прокрутки
-      window.requestAnimationFrame(() => { const n = el.current; if (n && !s.done && n.getBoundingClientRect().top < window.innerHeight + 600) void more(); });
     } catch (e) {
-      if (g === gen.current) { setError((e as Error).message || "Не удалось загрузить список"); s.done = true; setDone(true); }
+      if (g === gen.current) { setError((e as Error).message || "Не удалось загрузить список"); s.failed = true; }
     } finally {
       if (g === gen.current) { s.loading = false; setLoading(false); }
     }
   }, []);
 
+  const retry = useCallback(() => {
+    state.current.failed = false;
+    void more();
+  }, [more]);
+
   const reload = useCallback(() => {
     gen.current += 1;
-    state.current = { items: [], loading: false, done: false };
+    state.current = { items: [], loading: false, done: false, failed: false };
     setItems([]); setDone(false); setError(""); setLoading(false);
     void more();
   }, [more]);
@@ -52,15 +54,14 @@ export function useInfinite<T>(load: (offset: number, last: T | undefined) => Pr
   useEffect(() => { reload(); }, [reload, ...deps]);
 
   const observer = useRef<IntersectionObserver | null>(null);
-  /** Ref для элемента-«сторожа» в конце списка. */
+  // После каждой порции заново проверяем видимость конца списка с учётом прокрутки всех предков.
   const sentinel = useCallback((node: HTMLElement | null) => {
     observer.current?.disconnect();
     observer.current = null;
-    el.current = node;
     if (!node || typeof IntersectionObserver === "undefined") return;
     observer.current = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) void more(); }, { rootMargin: "600px 0px" });
     observer.current.observe(node);
-  }, [more]);
+  }, [more, items]);
 
   /** Убрать строки из списка локально (после удаления на сервере), не перезагружая ленту. */
   const remove = useCallback((pred: (t: T) => boolean) => {
@@ -75,16 +76,19 @@ export function useInfinite<T>(load: (offset: number, last: T | undefined) => Pr
     setItems(state.current.items);
   }, []);
 
-  return { items, loading, done, error, sentinel, reload, more, remove, prepend };
+  return { items, loading, done, error, sentinel, reload, retry, remove, prepend };
 }
 
 /** Подпись под списком: идёт загрузка / всё показано / ошибка. Вместе с `sentinel` образует «конец ленты». */
-export function ListFooter({ loading, done, error, empty, count, sentinel }: {
-  loading: boolean; done: boolean; error: string; empty: string; count: number; sentinel: (el: HTMLElement | null) => void;
+export function ListFooter<T>({ list, empty, count = list.items.length }: {
+  list: ReturnType<typeof useInfinite<T>>; empty: string; count?: number;
 }) {
   return (
-    <div ref={sentinel} className="list-footer muted small" aria-live="polite">
-      {error ? <span className="field-err">{error}</span> : loading ? "Загрузка…" : done ? (count === 0 ? empty : `Показано всё: ${count}`) : " "}
+    <div ref={list.sentinel} className="list-footer muted small" aria-live="polite">
+      {list.error ? <>
+        <span className="field-err">{list.error}</span>{" "}
+        <button type="button" className="btn" onClick={list.retry}>Повторить загрузку</button>
+      </> : list.loading ? "Загрузка…" : list.done ? (count === 0 ? empty : `Показано всё: ${count}`) : " "}
     </div>
   );
 }

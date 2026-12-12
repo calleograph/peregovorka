@@ -39,6 +39,11 @@ t "сеть хоста: BuildKit требует «--allow=network.host» — ш�
 t "сеть хоста: заданный BUILD_MODE=legacy — BuildKit не пробуется" eq "$(hbm priv legacy)" "legacy|legacy,|0|"
 t "сеть хоста: нет ни разрешения BuildKit, ни классического builder'а — «none», причина называет network.host (а не общий сбой)" bash -c 'r="$(hbm none)"; [[ "$r" == none\|buildkit,legacy,\|1\|* ]] && [[ "$r" == *network.host* ]] && [[ "$r" == *"классический builder недоступен"* ]]'
 
+t "остановка индикатора сразу закрывает канал вывода сборки" timeout 4 bash -c '
+  source "$ROOT/scripts/lib/common.sh"; BUILD_TICK=10
+  out="$( { _build_ticker /dev/null test "$$" & pid=$!; sleep 0.1; kill "$pid"; wait "$pid"; echo done; } 2>&1 )"
+  [ "$out" = done ]'
+
 # ---------------------------------------------------------------------------------- build_images с подменённой сборкой
 # bld СЦЕНАРИЙ КАТАЛОГ_ДАННЫХ → «код|сбойный сервис|сборки сервис@сеть:число|BUILD_NETWORK»; вывод сборки — $BD/СЦЕНАРИЙ.out
 cat > "$BD/bld.sh" <<'EOF'

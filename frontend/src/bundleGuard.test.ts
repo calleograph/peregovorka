@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import main from "./main.tsx?raw";
+import preJoin from "./components/PreJoinCheck.tsx?raw";
+import chatPanel from "./components/ChatPanel.tsx?raw";
+import clientEvents from "./clientEvents.ts?raw";
 import appSrc from "./App.tsx?raw";
 import meetingPage from "./pages/MeetingPage.tsx?raw";
 import roomsPage from "./pages/RoomsPage.tsx?raw";
@@ -15,7 +19,7 @@ import productInfo from "./components/ProductInfo.tsx?raw";
 const HEAVY = /from\s+["'](?:\.{1,2}\/)+(?:diagnostics|roomOptions|screenShare|micPrefs)["']|from\s+["'](?:livekit-client|three)["']/;
 
 describe("основной бандл не тянет livekit-client", () => {
-  const modules: Record<string, string> = { App: appSrc, MeetingPage: meetingPage, RoomsPage: roomsPage, HistoryPage: historyPage, LoginPage: loginPage,
+  const modules: Record<string, string> = { main, preJoin, chatPanel, clientEvents, App: appSrc, MeetingPage: meetingPage, RoomsPage: roomsPage, HistoryPage: historyPage, LoginPage: loginPage,
     BoardViewer: boardViewer, MapTab: mapTab, SendMaterialsDialog: sendDialog, DeliveryLog: deliveryLog, ProductInfo: productInfo };
   for (const [name, src] of Object.entries(modules)) {
     it(name, () => {

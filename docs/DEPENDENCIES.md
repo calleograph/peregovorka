@@ -200,3 +200,9 @@ RNNoise 0.4.2, Silero VAD 6.3, redis-py 8.2.0, React Router 7.18.7 и Vitest 5.1
 - MediaMTX 1.22.0 по DEP-25 требует проверки управления эфиром, RTMP, RTMPS и HLS после изменения Control API и работы с HLS. SDK LiveKit 2.26.2 по DEP-23 проверим на входе в живую встречу, включении микрофона во время добавления другой дорожки и в Safari на iOS. [MediaMTX 1.22.0](https://github.com/bluenviron/mediamtx/releases/tag/v1.22.0) · [SDK LiveKit 2.26.2](https://github.com/livekit/client-sdk-js/releases/tag/v2.26.2)
 - Vite 8.4.1 и плагин React 6.3.1 по DEP-21 и DEP-19 проверим вместе на production-сборке и при разработке. Draw.io v32.8.0 по DEP-8 проверим на существующих многослойных досках и экспорте SVG и PNG. [Vite 8.4.1](https://github.com/vitejs/vite/releases/tag/v8.4.1) · [Плагин React 6.3.1](https://github.com/vitejs/vite-plugin-react/releases/tag/plugin-react%406.3.1) · [Draw.io v32.8.0](https://github.com/jgraph/drawio/blob/v32.8.0/ChangeLog)
 - Python 3.15 повторно проверен по DEP-2. Для используемого PyTorch 2.14.1 подходящих колёс на PyPI пока нет. [Файлы PyTorch 2.14.1](https://pypi.org/project/torch/2.14.1/#files)
+
+### DEP-29 — Ревизия от 12 декабря 2026 года
+
+Для сборки веб-клиента и базы обновлены контрольные суммы образов Node.js 24 и PostgreSQL 16. Основные версии сохранены. В ASR закреплён filelock 4.5.1. Для ONNX 1.19.1 действует прежнее ограничение совместимости с GigaAM. Источник моделей должен быть доверенным.
+
+Переход с Alpine 3.24 на 3.25 проверяем одновременно в образе LiveKit и на этапе подготовки draw.io. До перехода нужно собрать оба образа, открыть сохранённую схему и проверить передачу звука и показ экрана. По остальным компонентам условия перехода и сроки повторной проверки указаны в `backend/app/components.json`.

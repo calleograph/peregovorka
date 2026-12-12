@@ -10,15 +10,19 @@
 #                    (файлы во внешнем SMB-хранилище сюда не входят — их копирует владелец хранилища).
 # --full             всё для восстановления на чистом сервере: дамп, .env, файлы.
 # Дамп проверяется чтением (pg_restore --list); рядом пишется контрольная сумма <файл>.sha256 (копируется и в BACKUP_COPY_DIR).
-# --keep N           оставить N последних наборов этого проекта (по умолчанию 14); набор удаляется целиком.
+# --keep N           оставить N последних наборов этого проекта (N >= 1, по умолчанию 14).
+# --no-rotate        не удалять предыдущие наборы при создании страховочной копии.
+# --print-path       вывести в stdout только путь к готовому дампу, сообщения направить в stderr.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-KEEP=14; WITH_ENV=0; WITH_REC=0; LABEL=""
+KEEP=14; WITH_ENV=0; WITH_REC=0; LABEL=""; ROTATE=1; PRINT_PATH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_FILE="$2"; shift 2 ;;
     --keep) KEEP="$2"; shift 2 ;;
+    --no-rotate) ROTATE=0; shift ;;
+    --print-path) PRINT_PATH=1; shift ;;
     --with-env) WITH_ENV=1; shift ;;
     --full) WITH_ENV=1; WITH_REC=1; shift ;;
     --with-recordings) WITH_REC=1; shift ;;
@@ -26,83 +30,111 @@ while [ $# -gt 0 ]; do
     *) die "Неизвестный аргумент: $1" ;;
   esac
 done
+[[ "$KEEP" =~ ^[0-9]{1,18}$ ]] && (( 10#$KEEP > 0 )) || die "Для --keep укажите целое число от 1. Без ротации используйте --no-rotate."
+[[ "$LABEL" != */* && "$LABEL" != *\\* && ! "$LABEL" =~ [[:cntrl:]] ]] || die "В метке резервной копии недопустимы разделители пути и управляющие символы."
+if [ "$PRINT_PATH" = 1 ]; then exec 3>&1 1>&2; fi
 sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
 require_vars DATA_ROOT POSTGRES_DB POSTGRES_USER
 if ! pmsg="$(validate_env_paths)"; then printf '%s\n' "$pmsg" >&2; die "Некорректный путь в .env — резервная копия не создана (ничего не записано на диск)."; fi
 DEST="${BACKUP_DIR:-$DATA_ROOT/backups}"
 mkdir -p "$DEST"; chmod 700 "$DEST" 2>/dev/null || true
+umask 077
+exec 9>>"$DEST/.${COMPOSE_PROJECT_NAME}.backup.lock"
+flock -n 9 || die "Не удалось заблокировать каталог копий. Проверьте, не идёт ли уже резервное копирование проекта."
 TS="$(date +%Y%m%d-%H%M%S)"
 OUT="$DEST/${COMPOSE_PROJECT_NAME}-db-${TS}${LABEL}.dump"
+serial=0
+while [ -e "$OUT" ]; do
+  serial=$((serial+1)); TS="$(date +%Y%m%d-%H%M%S)-$serial"
+  OUT="$DEST/${COMPOSE_PROJECT_NAME}-db-${TS}${LABEL}.dump"
+done
 
-dc ps -q postgres | grep -q . || die "Контейнер postgres проекта ${COMPOSE_PROJECT_NAME} не запущен"
+[ -n "$(dc ps -q postgres)" ] || die "Контейнер postgres проекта ${COMPOSE_PROJECT_NAME} не запущен"
 info "pg_dump → $OUT"
-umask 077
-if ! dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$OUT.part"; then
-  rm -f "$OUT.part"; die "pg_dump завершился с ошибкой"
+STAGE="$(mktemp -d "$DEST/.backup.XXXXXX")"
+trap 'rm -rf -- "${STAGE:?}"' EXIT
+DUMP="$STAGE/${OUT##*/}"
+if ! dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$DUMP"; then
+  die "pg_dump завершился с ошибкой"
 fi
-[ -s "$OUT.part" ] || { rm -f "$OUT.part"; die "Дамп пустой"; }
-mv "$OUT.part" "$OUT"
-# проверка читаемости: pg_restore читает оглавление всего архива; повреждённый или обрезанный дамп здесь не пройдёт
-if ! dc exec -T postgres pg_restore --list < "$OUT" > /dev/null 2>&1; then
-  mv -f "$OUT" "$OUT.bad"; die "Дамп не читается pg_restore — копия повреждена и отложена как $OUT.bad (места на диске достаточно? см. журнал postgres)"
+[ -s "$DUMP" ] || die "Дамп пустой"
+# pg_restore --list проверяет оглавление, целостность данных проверяется при восстановлении.
+if ! dc exec -T postgres pg_restore --list < "$DUMP" > /dev/null 2>&1; then
+  mv -f "$DUMP" "$OUT.bad"; die "Дамп не читается pg_restore — копия повреждена и отложена как $OUT.bad (места на диске достаточно? см. журнал postgres)"
 fi
 SET_KEY="${TS}${LABEL}"                # по этой части имени файлы одного набора находятся при ротации
 SET_FILES=()
 add_to_set() { # контрольная сумма рядом с файлом; файл входит в копию на другой ресурс
-  ( cd "$DEST" && sha256sum "$(basename "$1")" > "$(basename "$1").sha256" ) 2>/dev/null || warn "Контрольная сумма не записана (нет sha256sum): $1"
-  SET_FILES+=("$1")
+  ( cd "$STAGE" && sha256sum "$1" > "$1.sha256" ) || die "Не удалось записать контрольную сумму для $1. Проверьте место в $DEST."
+  SET_FILES+=("$1.sha256" "$1")
 }
-add_to_set "$OUT"
-ok "Дамп БД: $OUT ($(du -h "$OUT" | cut -f1)), проверен pg_restore --list"
 
 if [ "$WITH_ENV" -eq 1 ]; then
-  F="$DEST/${COMPOSE_PROJECT_NAME}-env-${SET_KEY}.env"
-  cp "$ENV_FILE" "$F.part" && chmod 600 "$F.part" && mv -f "$F.part" "$F" || { rm -f "$F.part"; die "Копия .env не записана"; }
+  F="${COMPOSE_PROJECT_NAME}-env-${SET_KEY}.env"
+  cp "$ENV_FILE" "$STAGE/$F" && chmod 600 "$STAGE/$F" || die "Копия .env не записана"
   add_to_set "$F"
-  warn "Копия .env содержит секреты: $F"
+  warn "Копия .env содержит секреты: $DEST/$F"
 fi
 if [ "$WITH_REC" -eq 1 ]; then
   FILES=(); for d in recordings exports chat-files avatars branding ca tls; do [ -d "$DATA_ROOT/$d" ] && FILES+=("$d"); done
   if [ "${#FILES[@]}" -gt 0 ]; then
-    F="$DEST/${COMPOSE_PROJECT_NAME}-files-${SET_KEY}.tar.gz"
-    rc=0; tar -C "$DATA_ROOT" -czf "$F.part" "${FILES[@]}" || rc=$?
+    F="${COMPOSE_PROJECT_NAME}-files-${SET_KEY}.tar.gz"
+    rc=0; tar -C "$DATA_ROOT" -czf "$STAGE/$F" "${FILES[@]}" || rc=$?
     # код 1 у tar — файл изменился при чтении (идёт встреча): архив цельный, просто этот файл мог попасть не последней версией
-    [ "$rc" -le 1 ] || { rm -f "$F.part"; die "Архив файлов не создан (tar, код $rc): места на диске достаточно?"; }
+    [ "$rc" -le 1 ] || die "Архив файлов не создан (tar, код $rc): места на диске достаточно?"
     [ "$rc" -eq 0 ] || warn "Часть файлов менялась во время архивации: идёт встреча?"
-    gzip -t "$F.part" 2>/dev/null || { rm -f "$F.part"; die "Архив файлов не читается: копия не сохранена"; }
-    mv -f "$F.part" "$F"
+    gzip -t "$STAGE/$F" 2>/dev/null || die "Архив файлов не читается: копия не сохранена"
     add_to_set "$F"
-    ok "Файлы (${FILES[*]}): $F ($(du -h "$F" | cut -f1))"
+    ok "Файлы (${FILES[*]}): $DEST/$F ($(du -h "$STAGE/$F" | cut -f1))"
   else warn "В $DATA_ROOT нет каталогов файлов встреч — архив файлов не создан"; fi
 fi
 
-# Копия на другой локальный путь (обычно — смонтированный сетевой ресурс). Едет весь набор: дамп без .env при потере сервера бесполезен, ключи шифрования настроек лежат в .env.
-copy_to_dir() { # имя файла .part до полной записи: оборванная копия не выглядит настоящей
-  local f b
+# Дамп служит признаком готового набора для ротации. В обоих каталогах он появляется последним.
+publish_set() {
+  local f
   for f in "${SET_FILES[@]}"; do
-    b="$(basename "$f")"
-    cp -f "$f" "$BACKUP_COPY_DIR/$b.part" && mv -f "$BACKUP_COPY_DIR/$b.part" "$BACKUP_COPY_DIR/$b" || { rm -f "$BACKUP_COPY_DIR/$b.part"; return 1; }
-    [ ! -f "$f.sha256" ] || cp -f "$f.sha256" "$BACKUP_COPY_DIR/" || return 1
+    mv -T "$1/$f" "$2/$f" || return 1
   done
 }
+add_to_set "${OUT##*/}"
+publish_set "$STAGE" "$DEST" || die "Набор не удалось сохранить в $DEST. Предыдущие копии оставлены на месте."
+ok "Дамп БД: $OUT ($(du -h "$OUT" | cut -f1)), проверен pg_restore --list"
+copy_to_dir() (
+  local f tmp
+  tmp="$(mktemp -d "$BACKUP_COPY_DIR/.backup.XXXXXX")" || return 1
+  trap 'rm -rf -- "${tmp:?}"' EXIT
+  for f in "${SET_FILES[@]}"; do
+    [ ! -e "$BACKUP_COPY_DIR/$f" ] || return 1
+    cp "$DEST/$f" "$tmp/" || return 1
+  done
+  publish_set "$tmp" "$BACKUP_COPY_DIR"
+)
+COPIED=0
 if [ -n "${BACKUP_COPY_DIR:-}" ]; then
   if mkdir -p "$BACKUP_COPY_DIR" 2>/dev/null && copy_to_dir; then
-    ok "Копия набора (${#SET_FILES[@]} файлов): $BACKUP_COPY_DIR"
+    COPIED=1
+    ok "Копия набора с контрольными суммами: $BACKUP_COPY_DIR"
     [ "$WITH_ENV" -eq 1 ] || warn "В $BACKUP_COPY_DIR нет .env: без него зашифрованные настройки не прочитать. Полный набор — backup.sh --full"
   else warn "Не удалось скопировать набор в BACKUP_COPY_DIR=$BACKUP_COPY_DIR (смонтирован ли ресурс? права?). Локальная копия сохранена: $DEST"; fi
 fi
 
 # Ротация: только файлы ЭТОГО проекта по шаблону имени, и весь набор целиком, иначе архивы файлов копились бы без предела.
 rotate() { # rotate КАТАЛОГ
-  local d="$1" f key
+  local d="$1" f key count=1
   while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    key="${f##*"${COMPOSE_PROJECT_NAME}"-db-}"; key="${key%.dump}"
+    [ -f "$f" ] && [ "$f" != "$d/${OUT##*/}" ] || continue
+    key="${f#"$d/${COMPOSE_PROJECT_NAME}-db-"}"; key="${key%.dump}"
+    [[ "$key" =~ ^[0-9]{8}-[0-9]{6}(-.*)?$ ]] || continue
+    count=$((count+1)); (( count > 10#$KEEP )) || continue
     rm -f -- "$f" "$f.sha256" "$d/${COMPOSE_PROJECT_NAME}-env-$key.env" "$d/${COMPOSE_PROJECT_NAME}-env-$key.env.sha256" \
       "$d/${COMPOSE_PROJECT_NAME}-files-$key.tar.gz" "$d/${COMPOSE_PROJECT_NAME}-files-$key.tar.gz.sha256"
     info "удалён старый набор: $key"
-  done < <(ls -1t "$d"/"${COMPOSE_PROJECT_NAME}"-db-*.dump 2>/dev/null | tail -n +$((KEEP+1)))
+  done < <(ls -1td "$d"/"${COMPOSE_PROJECT_NAME}"-db-*.dump 2>/dev/null)
 }
-rotate "$DEST"
-[ -z "${BACKUP_COPY_DIR:-}" ] || [ ! -d "$BACKUP_COPY_DIR" ] || rotate "$BACKUP_COPY_DIR"
+if [ "$ROTATE" = 1 ]; then
+  rotate "$DEST"
+  [ "$COPIED" = 0 ] || rotate "$BACKUP_COPY_DIR"
+fi
+[ -s "$OUT" ] || die "Дамп не найден после ротации. Проверьте время на сервере и даты предыдущих копий."
 ok "Резервное копирование завершено."
+if [ "$PRINT_PATH" = 1 ]; then printf '%s\n' "$OUT" >&3; fi

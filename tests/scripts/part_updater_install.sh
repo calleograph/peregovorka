@@ -64,8 +64,14 @@ FAKESR
   # ---- до установки
   t "verify до установки: вердикт not_installed и ненулевой код" bash -c '! "$UP" verify --env "$ENVF" >/dev/null 2>&1 && [ "$(uj verdict)" = not_installed ]'
 
-  # ---- чистая установка
+  # Пульс устарел, PID принадлежит помощнику с другой блокировкой.
+  bash -c 'exec 9>"$1"; exec -a "updater.sh run" sleep 120' _ "$TMP/other.lock" &
+  other_pid=$!
+  printf '{"pid":%s,"ts":1}\n' "$other_pid" > "$CHD/helper.json"
   "$UP" install --env "$ENVF" --yes > "$TMP/inst1.out" 2>&1; INST1_RC=$?
+  t "install не останавливает помощника соседнего проекта по старому PID" kill -0 "$other_pid"
+  kill "$other_pid" 2>/dev/null || true
+  wait "$other_pid" 2>/dev/null || true
   t "install --yes на чистой системе: успех (код 0)" test "$INST1_RC" -eq 0
   t "служба: файл создан, включена, активна" bash -c 'ls "$UPDATER_UNIT_DIR"/*.service >/dev/null 2>&1 && systemctl is-enabled u.service >/dev/null && systemctl is-active u.service >/dev/null'
   t "файл службы: User=root, ExecStopPost для диагностики остановки, Restart=always" bash -c 'f="$(ls "$UPDATER_UNIT_DIR"/*.service)"; grep -qx "User=root" "$f" && grep -q "^ExecStopPost=-.*note-stop" "$f" && grep -qx "Restart=always" "$f"'

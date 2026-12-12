@@ -53,16 +53,41 @@ def _manage(room: Room, su: SessionUser) -> None:
         raise HTTPException(status_code=403, detail="Изменять память комнаты могут её руководители и администратор")
 
 
-async def _load(db: AsyncSession, room: Room, visible: set[uuid.UUID] | None) -> tuple[list[RoomThread], list[RoomThreadEvent], dict]:
-    threads = list((await db.execute(select(RoomThread).where(RoomThread.room_id == room.id))).scalars())
+async def _visible_threads(db: AsyncSession, events: list[RoomThreadEvent]) -> list[RoomThread]:
+    """Общее название, заметка и резюме могут относиться к закрытым встречам. Собираем представление без изменения базы."""
+    from ..services.conv_map import apply_edits  # noqa: PLC0415
+
+    first = {}
+    threads = {}
+    for e in events:
+        if e.thread_id not in threads:
+            first[e.meeting_id, e.topic_id] = e.thread_id
+            threads[e.thread_id] = RoomThread(id=e.thread_id, title=e.text[:200], category="general")
+        if e.kind == "mention":
+            threads[e.thread_id].summary = e.text
+    # Для названия достаточно карты первой доступной встречи каждой темы. После удаления карты остаётся текст события.
+    maps = select(ConversationMap).where(ConversationMap.meeting_id.in_({mid for mid, _ in first}), ConversationMap.status == "ready")
+    async for record in await db.stream_scalars(maps.execution_options(yield_per=25)):
+        for topic in apply_edits(record.data or {}, record.edits)["topics"]:
+            tid = first.get((record.meeting_id, topic["id"]))
+            if tid:
+                threads[tid].title = topic["title"][:200]
+                threads[tid].category = topic["category"]
+    return list(threads.values())
+
+
+async def _load(db: AsyncSession, room: Room, visible: set[uuid.UUID] | None) -> tuple[list[RoomThread], list[RoomThreadEvent], bool]:
     q = select(RoomThreadEvent).where(RoomThreadEvent.room_id == room.id)
     if visible is not None:
         q = q.where(RoomThreadEvent.meeting_id.in_(visible))
-    events = list((await db.execute(q.order_by(RoomThreadEvent.at).limit(MAX_EVENTS))).scalars())
-    mids = {e.meeting_id for e in events}
-    meetings = {str(m.id): {"started_at": m.started_at.isoformat(), "ended_at": m.ended_at.isoformat() if m.ended_at else None}
-                for m in (await db.execute(select(Meeting).where(Meeting.id.in_(mids)))).scalars()} if mids else {}
-    return threads, events, meetings
+    q = q.order_by(RoomThreadEvent.at.desc(), RoomThreadEvent.id.desc()).limit(MAX_EVENTS + 1)
+    rows = (await db.scalars(q)).all()
+    events = list(reversed(rows[:MAX_EVENTS]))
+    if visible is not None and await db.scalar(select(Meeting.id).where(Meeting.room_id == room.id, Meeting.id.not_in(visible)).limit(1)):
+        threads = await _visible_threads(db, events)
+    else:
+        threads = list(await db.scalars(select(RoomThread).where(RoomThread.room_id == room.id)))
+    return threads, events, len(rows) > MAX_EVENTS
 
 
 def _views(threads: list[RoomThread], events: list[RoomThreadEvent]) -> list[ThreadView]:
@@ -85,7 +110,11 @@ async def get_memory(room_id: uuid.UUID, request: Request, su: SessionUser = Dep
     room = await _room(db, room_id)
     visible, manage = await _visible(request, db, room, su)
     mem = await db.get(RoomMemory, room.id)
-    threads, events, meetings = await _load(db, room, visible)
+    threads, events, truncated = await _load(db, room, visible)
+    mids = {e.meeting_id for e in events}
+    dates = select(Meeting.id, Meeting.started_at, Meeting.ended_at).where(Meeting.id.in_(mids))
+    meetings = {str(m.id): {"started_at": m.started_at.isoformat(), "ended_at": m.ended_at.isoformat() if m.ended_at else None}
+                for m in await db.execute(dates)} if mids else {}
     views = _views(threads, events)
     now = now_utc()
     rows = {str(t.id): t for t in threads}
@@ -113,7 +142,7 @@ async def get_memory(room_id: uuid.UUID, request: Request, su: SessionUser = Dep
     return {"room": {"id": str(room.id), "name": room.name}, "enabled": room.memory_mode == "on", "keep": room.memory_keep, "can_manage": manage,
             "status": mem.status if mem else "idle", "error": mem.error if mem else None, "updated_at": mem.updated_at.isoformat() if mem else None,
             "coverage": {"meetings": len(all_ids), "with_transcript": len(with_text), "with_map": len(with_map), "in_memory": len(used),
-                         "without_map": len(with_text - with_map), "partial_view": visible is not None},
+                         "without_map": len(with_text - with_map), "partial_view": visible is not None, "events_truncated": truncated},
             "threads": out_threads, "events": [_ev_json(e) for v in views for e in v.events], "meetings": meetings,
             "observations": shown, "dismissed": len(obs) - len(shown), "states": STATE_TITLE}
 
@@ -254,7 +283,7 @@ async def ask(room_id: uuid.UUID, request: Request, body: dict = Body(...), su: 
     visible, _m = await _visible(request, db, room, su)
     if not await within_limit(request.app.state.redis, f"rl:memask:{su.user_id}", 20, 3600):
         raise HTTPException(status_code=429, detail="Не больше 20 вопросов в час")
-    threads, events, _meetings = await _load(db, room, visible)
+    threads, events, _ = await _load(db, room, visible)
     views = _views(threads, events)
     titles = {v.id: v.title for v in views}
     found = rank_events(question, [e for v in views for e in v.events], titles, limit=40)

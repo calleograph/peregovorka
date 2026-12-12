@@ -31,8 +31,8 @@ if [ "$YES" -ne 1 ]; then
   [ "$ans" = "$COMPOSE_PROJECT_NAME" ] || die "Подтверждение не получено — отмена."
 fi
 
-restore_preflight "$FILE" || die "$RESTORE_ERROR"
-"$REPO_ROOT/scripts/backup.sh" --env "$ENV_FILE" --label pre-restore --keep 50
+restore_preflight "$FILE" "$FILES" || die "$RESTORE_ERROR"
+"$REPO_ROOT/scripts/backup.sh" --env "$ENV_FILE" --label pre-restore --no-rotate
 # Рабочая база до переключения не тронута, но приложение на это время остановлено: при любом выходе оно должно подняться снова.
 app_back() { local rc=$?; if [ "$rc" -ne 0 ]; then warn "Восстановление не выполнено, запускаю приложение"; dc up -d --no-build backend asr web >/dev/null 2>&1 || true; fi; }
 trap app_back EXIT
@@ -42,7 +42,11 @@ restore_from_dump "$FILE" || die "$RESTORE_ERROR"
 if [ -n "$FILES" ]; then
   # приложение уже принято на новой базе: каталоги заменяются под ним, поэтому контейнеры пересоздаются и видят новые файлы
   APP=(backend asr web); [ "${VIDEO_ENABLED:-no}" = yes ] && APP+=(livekit-egress live-relay)
-  if restore_files "$FILES"; then dc up -d --no-build --force-recreate "${APP[@]}"; else warn "Файлы не восстановлены: $RESTORE_ERROR (база уже восстановлена)"; fi
+  if restore_files "$FILES"; then dc up -d --no-build --force-recreate "${APP[@]}"
+  else
+    trap - EXIT
+    die "База восстановлена, прежняя сохранена как $DB_KEPT. Не удалось завершить восстановление файлов. $RESTORE_ERROR"
+  fi
 fi
 trap - EXIT
 ok "Восстановление завершено. Прежняя база сохранена как $DB_KEPT. После проверки удалите её: docker exec $(dc ps -q postgres | head -1) dropdb -U $POSTGRES_USER $DB_KEPT"

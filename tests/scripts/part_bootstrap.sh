@@ -50,7 +50,7 @@ t "install.sh: не содержит паролей и заранее задан
 
 # ---- setup.sh --auto: .env без вопросов, без LDAP, с самоподписанным сертификатом
 AE="$TMP/auto.env"; rm -f "$AE"
-t "setup --auto создаёт .env без вопросов" bash -c 'cd "$1" && PEREGOVORKA_TEST_NO_ROOT_CHECK=1 ENV_FILE="$2" bash scripts/setup.sh --auto --env-only --host 192.0.2.10 --https-port 8443 --data "$3/auto-data" --skip-models </dev/null' _ "$ROOT" "$AE" "$TMP"
+t "setup --auto создаёт .env без вопросов" env PATH="$BB/bin:$PATH" bash -c 'cd "$1" && PEREGOVORKA_TEST_NO_ROOT_CHECK=1 ENV_FILE="$2" bash scripts/setup.sh --auto --env-only --host 192.0.2.10 --https-port 8443 --data "$3/auto-data" --skip-models </dev/null' _ "$ROOT" "$AE" "$TMP"
 t "auto .env: адрес, профиль и имя" bash -c 'grep -q "^APP_PUBLIC_URL=https://192.0.2.10:8443" "$1" && grep -q "^INSTALL_PROFILE=standalone" "$1" && grep -q "^COMPOSE_PROJECT_NAME=peregovorka" "$1" && grep -q "^NGINX_LISTEN_PORT=8443" "$1"' _ "$AE"
 t "auto .env: LDAP не требуется (пусто), заглушек CHANGE_ME нет" bash -c 'source "$1/scripts/lib/envlib.sh"; ! grep -Eq "^LDAP_(URIS|BIND_PASSWORD|BASE_DN)=.+" "$2" && [ -z "$(env_placeholders "$2")" ]' _ "$ROOT" "$AE"
 t "auto .env: секреты сгенерированы, права 600" bash -c 'grep -Eq "^POSTGRES_PASSWORD=[0-9a-f]{48}$" "$1" && [ "$(stat -c %a "$1")" = 600 ]' _ "$AE"

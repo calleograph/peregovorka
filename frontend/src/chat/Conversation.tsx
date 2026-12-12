@@ -14,7 +14,7 @@ import { insertAt } from "./emoji";
 import { chats, useChats } from "./chatStore";
 import { Dictation, type DictationPhase } from "./dictation";
 import { chatMenu } from "./ChatWindow";
-import { reportEvent } from "../diagnostics";
+import { reportEvent } from "../clientEvents";
 import { withRetry } from "../uploadVerify";
 
 const ImageViewer = lazy(() => import("../components/ImageViewer"));

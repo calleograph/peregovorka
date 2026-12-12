@@ -8,7 +8,7 @@
   2. проверяется источник, свободное место назначения и то, что назначение — действительно подключённый том (метка тома);
   3. файл копируется потоком (в память не читается) во временное имя, затем размер и SHA-256 назначения сверяются с источником;
   4. только после этого запись в базе переключается на новое место (ссылки в истории, права и воспроизведение не меняются — сервер сам находит файл);
-  5. источник удаляется НЕ сразу, а по истечении отсрочки `GRACE_S` (чтобы не оборвать уже идущее воспроизведение), и только если копия на новом месте на месте и совпадает по размеру.
+  5. источник удаляется НЕ сразу, а по истечении отсрочки `GRACE_S` (чтобы не оборвать уже идущее воспроизведение), и только если обе копии совпадают по размеру и SHA-256.
 Сбой между шагами: после копирования до переключения — на прежнем месте остался источник (на назначении — лишний файл, который перезапишется при повторе); после переключения до
 удаления — копии есть в обоих местах (лишняя удалит уборка); копирование оборвано — источник цел, временный файл перезапишется. Задание возобновляемо: состояние каждого файла
 хранится в базе, после перезапуска «выполняется» превращается в «в очереди».
@@ -276,7 +276,7 @@ class TransferService:
 
     async def _storage(self, db: AsyncSession, rec: Recording, *, to_external: bool = False):
         area = self._area(rec, to_external=to_external)
-        storage = await self._ps.storage_for(db, area=area)
+        storage = await self._ps.storage_for(db, None if to_external else rec, area=area)
         if storage is None:
             raise Unavailable("Внешнее хранилище " + ("видеозаписей" if area == "video" else "записей") + " недоступно или выключено.")
         base = getattr(storage, "_base", storage)
@@ -296,6 +296,8 @@ class TransferService:
         if time.time() - st.st_mtime < RECENT_S:
             raise _skip("файл изменён меньше двух минут назад (возможно, ещё записывается)")
         storage = await self._storage(db, rec, to_external=True)
+        if not getattr(storage, "profile_id", None):
+            raise Unavailable("Для переноса выберите профиль внешнего хранилища записей.")
         size = st.st_size
         try:
             _, free = await asyncio.to_thread(storage.volume)
@@ -304,8 +306,10 @@ class TransferService:
         if free is not None and free < size + RESERVE:
             raise Unavailable(f"На внешнем хранилище не хватает места: нужно {size + RESERVE} байт, свободно {free}.")
         digest = await asyncio.to_thread(sha256_file, src)
+        copied = False
         try:
             loc = await asyncio.to_thread(storage.copy_in, rec.path, str(src))
+            copied = True
             got = await asyncio.to_thread(storage.size_of, rec.path)
             if got != size:
                 raise TransferError(f"размер на назначении ({got}) не совпал с источником ({size})")
@@ -314,13 +318,15 @@ class TransferService:
             if os.stat(src).st_size != size or await asyncio.to_thread(sha256_file, src) != digest:
                 raise TransferError("файл изменился во время копирования")
         except StorageError as exc:
-            await self._drop(storage, rec.path)
+            if copied:  # при ошибке до подмены на назначении может остаться прежний файл
+                await self._drop(storage, rec.path)
             raise Unavailable(f"Не удалось записать во внешнее хранилище: {exc}") from None
         except TransferError:
             await self._drop(storage, rec.path)
             raise
         rec.export_status, rec.export_location, rec.export_error, rec.exported_at, rec.sha256, rec.size_bytes = "exported", loc, None, utcnow(), digest, size
         rec.export_area = self._area(rec, to_external=True)
+        rec.export_profile_id = storage.profile_id
         item.cleanup_at = utcnow() + timedelta(seconds=GRACE_S)
         await db.commit()                                                 # переключение в базе — до удаления источника; источник уберёт sweep после отсрочки
         return None
@@ -356,6 +362,7 @@ class TransferService:
             tmp.unlink(missing_ok=True)
             raise
         rec.export_status, rec.export_location, rec.export_error, rec.exported_at, rec.sha256, rec.size_bytes = "local", None, None, None, digest, size
+        rec.export_profile_id = getattr(storage, "profile_id", None)  # до отложенной очистки источник должен оставаться доступен
         item.cleanup_at = utcnow() + timedelta(seconds=GRACE_S)
         await db.commit()
         return None
@@ -370,7 +377,7 @@ class TransferService:
     # ------------------------------------------------------------------------------------------- уборка источников
     async def sweep(self) -> int:
         """Удалить источники перенесённых файлов, у которых истекла отсрочка. Удаляется только если запись в базе указывает на новое место и копия там есть
-        (проверка размера); иначе источник остаётся. Недоступное хранилище — уборка откладывается."""
+        (проверка размера и SHA-256 обеих копий). В противном случае источник остаётся. Недоступное хранилище — уборка откладывается."""
         removed = 0
         async with self._sm() as db:
             due = (await db.execute(select(StorageTransferItem, StorageTransfer.direction).join(StorageTransfer, StorageTransfer.id == StorageTransferItem.transfer_id)
@@ -380,14 +387,20 @@ class TransferService:
                 try:
                     if rec is None:
                         item.cleanup_at = None
+                    elif rec.export_profile_id is None:
+                        # В старых заданиях текущая настройка могла уже указывать на другой профиль.
+                        item.error = "Исходный файл сохранён. Для этой записи неизвестно, какое хранилище использовалось при переносе."
+                        item.cleanup_at = None
+                        self._emit("storage_transfer_unknown_profile", item.error, level="warn", rec=str(rec.id))
                     elif await self._ps.files_busy(rec.meeting_id) or await self._ps.recently_read(rec.id, READ_QUIET_S):
                         item.cleanup_at = utcnow() + timedelta(seconds=60)     # файл читают (слушают запись) или обрабатывают — повторим позже
                     elif await self._clean_one(db, rec, direction):
                         removed += 1
-                        item.cleanup_at = None
+                        item.cleanup_at, item.error = None, None
                     else:
                         item.cleanup_at = None
-                except Unavailable:
+                except Unavailable as exc:
+                    item.error = str(exc)[:480]
                     item.cleanup_at = utcnow() + timedelta(seconds=300)
                 except (OSError, StorageError) as exc:
                     item.error = f"перенесено; источник удалить не удалось: {exc}"[:480]
@@ -398,37 +411,43 @@ class TransferService:
     async def _clean_one(self, db: AsyncSession, rec: Recording, direction: str) -> bool:
         """Удалить источник, ТОЛЬКО убедившись заново (размер и SHA-256), что копия на новом месте цела. Если копия испорчена, а источник цел — запись в базе возвращается на источник:
         проверенная копия остаётся всегда."""
+        outward = direction == "to_external"
+        if rec.export_status != ("exported" if outward else "local") or not rec.sha256:
+            return False  # запись уже перенесена обратно
         local = self._root / rec.path
-        if direction == "to_external":
-            if rec.export_status != "exported" or not rec.sha256 or not local.is_file():
-                return False
-            storage = await self._storage(db, rec)
-            ok = False
-            try:
-                ok = await asyncio.to_thread(storage.size_of, rec.path) == rec.size_bytes and await asyncio.to_thread(sha256_storage, storage, rec.path, rec.size_bytes) == rec.sha256
-            except StorageNotFound:
-                ok = False
-            if not ok:
-                if local.stat().st_size == rec.size_bytes and await asyncio.to_thread(sha256_file, local) == rec.sha256:
-                    rec.export_status, rec.export_location, rec.exported_at = "local", None, None          # внешняя копия испорчена или пропала — «живая» копия локальная
-                    rec.export_error = "перенос отменён: копия во внешнем хранилище не прошла проверку"
-                    self._emit("storage_transfer_copy_corrupt", "Копия во внешнем хранилище не прошла проверку контрольной суммы — запись возвращена на локальный диск", rec=str(rec.id))
-                    return False
-                raise Unavailable("копия во внешнем хранилище не прошла проверку, а локальный файл изменился — ничего не удалено")
-            await asyncio.to_thread(delete_recording_file, self._ps._s.recordings_path, rec.path)
-            return True
-        if rec.export_status != "local" or not local.is_file():
-            return False
         storage = await self._storage(db, rec)
-        if local.stat().st_size != rec.size_bytes or await asyncio.to_thread(sha256_file, local) != rec.sha256:
-            if await asyncio.to_thread(storage.exists, rec.path):
-                rec.export_status, rec.export_error = "exported", "перенос отменён: локальная копия не прошла проверку"       # локальная копия испорчена — «живая» внешняя
-                self._emit("storage_transfer_copy_corrupt", "Локальная копия не прошла проверку контрольной суммы — запись оставлена во внешнем хранилище", rec=str(rec.id))
+        try:
+            local_ok = local.stat().st_size == rec.size_bytes and await asyncio.to_thread(sha256_file, local) == rec.sha256
+        except FileNotFoundError:
+            local_ok = False
+        try:
+            external_ok = (await asyncio.to_thread(storage.size_of, rec.path) == rec.size_bytes
+                           and await asyncio.to_thread(sha256_storage, storage, rec.path, rec.size_bytes) == rec.sha256)
+        except StorageNotFound:
+            external_ok = False
+        if not local_ok and not external_ok:
+            raise Unavailable("Ни одна копия записи не прошла проверку. Удаление отложено.")
+        if outward and not external_ok:
+            rec.export_status, rec.export_location, rec.exported_at, rec.export_profile_id = "local", None, None, None
+            rec.export_error = "перенос отменён: копия во внешнем хранилище не прошла проверку"
+            self._emit("storage_transfer_copy_corrupt", "Внешняя копия не прошла проверку. Запись возвращена на локальный диск.", rec=str(rec.id))
             return False
-        if not await asyncio.to_thread(storage.exists, rec.path):
+        if not outward and not local_ok:
+            rec.export_status, rec.export_error = "exported", "перенос отменён: локальная копия не прошла проверку"
+            self._emit("storage_transfer_copy_corrupt", "Локальная копия не прошла проверку. Запись оставлена во внешнем хранилище.", rec=str(rec.id))
             return False
-        await asyncio.to_thread(storage.delete, rec.path)
-        return True
+        if local_ok and external_ok:
+            if outward:
+                return await asyncio.to_thread(delete_recording_file, self._ps._s.recordings_path, rec.path)
+            await asyncio.to_thread(storage.delete, rec.path)
+            rec.export_profile_id = None
+            return True
+        source_exists = local.is_file() if outward else await asyncio.to_thread(storage.exists, rec.path)
+        if source_exists:
+            self._emit("storage_transfer_source_changed", "После переноса содержимое исходного файла изменилось. Файл сохранён.", level="warn", rec=str(rec.id))
+        if not outward:
+            rec.export_profile_id = None
+        return False
 
     # ------------------------------------------------------------------------------------------- для интерфейса
     async def summary(self, db: AsyncSession, job: StorageTransfer) -> dict:

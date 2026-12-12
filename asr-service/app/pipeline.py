@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import queue
 import re
@@ -90,7 +91,7 @@ class PcmRecorder:
     def __init__(self, root: str, room_name: str, identity: str):
         self._path = Path(root) / _SAFE.sub("_", room_name) / f"{_SAFE.sub('_', identity)}.pcm"
         self._buf = bytearray()
-        self._q: queue.Queue[bytes | None] = queue.Queue(maxsize=self.QUEUE_CHUNKS)
+        self._q: queue.Queue[bytes | int | None] = queue.Queue(maxsize=self.QUEUE_CHUNKS + 1)  # резерв для команды остановки
         self._thread: threading.Thread | None = None
         self._warned = False
         self.bytes_written = 0
@@ -109,15 +110,21 @@ class PcmRecorder:
                 chunk = self._q.get()
                 if chunk is None:
                     break
+                size = remaining = chunk if isinstance(chunk, int) else len(chunk)
                 try:
                     if fh is None:
                         self._path.parent.mkdir(parents=True, exist_ok=True)
-                        fh = open(self._path, "ab", buffering=1 << 16)
+                        fh = open(self._path, "ab", buffering=0)
                         self._write_t0()
-                    fh.write(chunk)
+                    block = bytes(min(size, 65536)) if isinstance(chunk, int) else chunk
+                    while remaining:
+                        n = fh.write(block[:remaining] if isinstance(chunk, int) else block[size - remaining:])
+                        if not n:
+                            raise OSError("Не удалось записать блок аудио")
+                        remaining -= n
                 except OSError as exc:
                     log.error("Ошибка записи аудио", extra={"path": str(self._path), "error": str(exc)})
-                recorder_stats.add(written=len(chunk))
+                recorder_stats.add(queued=-remaining, dropped=remaining, written=size - remaining)
         finally:
             if fh is not None:
                 try:
@@ -134,13 +141,16 @@ class PcmRecorder:
             except OSError as exc:
                 log.error("Не удалось записать отметку времени записи", extra={"path": str(side), "error": str(exc)})
 
-    def _enqueue(self, chunk: bytes) -> None:
+    def _enqueue(self, chunk: bytes | int) -> None:
         self._ensure_thread()
+        size = chunk if isinstance(chunk, int) else len(chunk)
         try:
+            if self._q.qsize() >= self.QUEUE_CHUNKS:
+                raise queue.Full
             self._q.put_nowait(chunk)
-            recorder_stats.add(queued=len(chunk))
+            recorder_stats.add(queued=size)
         except queue.Full:
-            recorder_stats.add(dropped=len(chunk))
+            recorder_stats.add(dropped=size)
             if not self._warned:
                 self._warned = True
                 log.error("Очередь записи аудио переполнена — часть записи потеряна (диск не успевает)", extra={"path": str(self._path)})
@@ -154,7 +164,10 @@ class PcmRecorder:
                 self.t0 = start
             elif self._last_end is not None and start - self._last_end > self.GAP_PAD_S:
                 pad = int(min(start - self._last_end, self.MAX_PAD_S) * 16000) * 2
-                self._buf += bytes(pad)
+                if self._buf:
+                    self._enqueue(bytes(self._buf))
+                    self._buf.clear()
+                self._enqueue(pad)  # длительность тишины вместо сотен мегабайт нулей в цикле звонка
                 self.bytes_written += pad
             self._last_end = max(t_end, self._last_end or t_end)
         self.bytes_written += len(data)
@@ -217,4 +230,4 @@ class ParticipantPipeline:
                 if self._flags.transcribe:
                     self._submit(seg)
             if self._recorder is not None:
-                self._recorder.close()
+                await asyncio.to_thread(self._recorder.close)

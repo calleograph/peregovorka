@@ -61,7 +61,7 @@ export function UsersAdmin() {
             <td><button className="btn ghost" onClick={() => void showSessions(u)} title="Активные устройства пользователя">Сеансы</button> <button className={`btn ghost ${u.is_active ? "danger" : ""}`} onClick={() => toggle(u)}>{u.is_active ? "Отключить" : "Включить"}</button></td>
           </tr>))}</tbody>
       </table></div>
-      <ListFooter loading={list.loading} done={list.done} error={list.error} sentinel={list.sentinel} count={list.items.length} empty="Пользователей не найдено." />
+      <ListFooter list={list} empty="Пользователей не найдено." />
     </section>
   );
 }
@@ -80,7 +80,7 @@ export function MeetingsAdmin() {
       <div className="row"><h2>Встречи</h2><div className="spacer" />
         <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Только идущие</label></div>
       <p className="muted small">Идущие встречи можно завершить принудительно (все участники будут отключены).<InfoTip>Для завершённых доступны материалы, выдача доступа и удаление: отдельно только аудио или встречи целиком — с подтверждением и записью в аудит.</InfoTip></p>
-      {(err || list.error) && <div className="alert error">{err || list.error}</div>}
+      {err && <div className="alert error">{err}</div>}
       <div className="table-scroll"><table className="table">
         <thead><tr><th>Комната</th><th>Начало</th><th>Окончание</th><th>Участники</th><th>Материалы</th><th /></tr></thead>
         <tbody>{list.items.map((m) => (
@@ -96,7 +96,7 @@ export function MeetingsAdmin() {
             </td>
           </tr>))}</tbody>
       </table></div>
-      <ListFooter loading={list.loading} done={list.done} error={list.error} sentinel={list.sentinel} count={list.items.length} empty={active ? "Сейчас нет идущих встреч." : "Встреч пока не было."} />
+      <ListFooter list={list} empty={active ? "Сейчас нет идущих встреч." : "Встреч пока не было."} />
       {diag && (
         <div className="diag-full" role="dialog" aria-modal="true" aria-label={`Диагностика встречи: ${diag.room_name}`} tabIndex={-1} ref={(el) => el?.focus()} onKeyDown={(e) => { if (e.key === "Escape") setDiag(null); }}>
           <div className="row diag-head"><h2>Диагностика · {diag.room_name} · {fmt(diag.started_at)}{diag.ended_at ? "" : " · идёт"}</h2><div className="spacer" />
@@ -146,14 +146,13 @@ export function AuditAdmin() {
       {ver && <div className={`alert ${ver.signed && ver.intact ? "ok" : "error"}`}>
         {!ver.signed ? ver.note : ver.intact ? `Целостность подтверждена: проверено записей ${ver.checked}${ver.unsigned ? `, без подписи (старые) ${ver.unsigned}` : ""}.`
           : `Нарушена целостность: изменённых записей ${ver.bad.length}, пропусков в нумерации ${ver.gaps.length}.`} <span className="muted small">{ver.signed ? ver.note : ""}</span></div>}
-      {list.error && <div className="alert error">{list.error}</div>}
       <div className="table-scroll"><table className="table">
         <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Подробности</th><th>Результат</th><th>IP</th></tr></thead>
         <tbody>{list.items.map((r) => (
           <tr key={r.id}><td>{fmt(r.at)}</td><td>{r.actor}{r.actor_type && r.actor_type !== "user" ? <span className="muted small"> ({r.actor_type})</span> : null}</td><td><code>{r.action}</code></td><td>{r.target_type} <span className="muted small">{r.target_id.slice(0, 8)}</span></td>
             <td className="small">{r.details ? JSON.stringify(r.details).slice(0, 200) : ""}</td><td>{r.result && r.result !== "success" ? <span className="badge warn">{r.result === "denied" ? "отказ" : "ошибка"}</span> : "успех"}</td><td className="small" title={r.user_agent ?? ""}>{r.ip ?? ""}</td></tr>))}</tbody>
       </table></div>
-      <ListFooter loading={list.loading} done={list.done} error={list.error} sentinel={list.sentinel} count={list.items.length} empty="Записей по этим условиям нет." />
+      <ListFooter list={list} empty="Записей по этим условиям нет." />
     </section>
   );
 }
@@ -179,7 +178,7 @@ export function RecordingsAdmin() {
       <div className="row"><h2>Записи встреч</h2><div className="spacer" />
         <button className="btn" onClick={retry} disabled={busy}>Повторить выгрузку записей{failed ? ` (${failed})` : ""}</button></div>
       <p className="muted small">Видеозаписи (MP4), общие аудиозаписи (M4A) и файлы участников (WAV, 16 кГц).<InfoTip>Срок хранения аудиозаписей задаётся в настройках комнаты, видеозаписей — в разделе «Видеозапись»; внешнее хранилище — в «Хранилище аудиозаписей» и «Видеозапись». Если хранилище было недоступно, запись не теряется: она остаётся локально и выгружается повторно. Скачивание доступно только администраторам и пишется в аудит.</InfoTip></p>
-      {(err || list.error) && <div className="alert error">{err || list.error}</div>}
+      {err && <div className="alert error">{err}</div>}
       {note && <div className="alert ok">{note}</div>}
       <div className="table-scroll"><table className="table">
         <thead><tr><th>Комната</th><th>Дата</th><th>Файл</th><th>Длительность</th><th>Размер</th><th>Хранилище</th><th /></tr></thead>
@@ -193,7 +192,7 @@ export function RecordingsAdmin() {
                 <button className="btn mini ghost" onClick={() => setForget(r)}>Убрать из учёта</button></>
               : r.file_state === "missing" ? <span className="badge warn" title="Файл удалён из хранилища вне приложения (обнаружено при сверке). Ссылка на скачивание не выдаётся.">файл удалён</span> : <a href={`/api/v1/meetings/${r.meeting_id}/recordings/${r.id}`} download>Скачать</a>}</td></tr>))}</tbody>
       </table></div>
-      <ListFooter loading={list.loading} done={list.done} error={list.error} sentinel={list.sentinel} count={list.items.length} empty="Записей пока нет." />
+      <ListFooter list={list} empty="Записей пока нет." />
       {forget && (
         <ConfirmDialog title="Убрать запись из учёта?" confirmLabel="Убрать из учёта" onClose={() => setForget(null)}
           body={<p>Удаление файла «{forget.path.split("/").pop()}» не завершилось: {forget.delete_error ?? "хранилище недоступно"}. Обычно повтор проходит сам, когда хранилище снова доступно.
