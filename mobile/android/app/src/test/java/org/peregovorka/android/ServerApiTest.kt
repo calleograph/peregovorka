@@ -1,6 +1,18 @@
 package org.peregovorka.android
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.CoroutineContext
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.RecordedRequest
@@ -202,5 +214,37 @@ class ServerApiTest {
         assertEquals("/api/v1/desktop/forget", web.takeRequest().path)
         assertEquals(2, web.requestCount)
         assertNull(st.trust("s1"))
+    }
+
+    @Test fun `отмена после ответа до возврата в интерфейс не закрывает соединение на потоке интерфейса`() = runBlocking {
+        // Ответ готов, но экран успевает закрыться раньше, чем обработает его очередь событий.
+        val queue = LinkedBlockingQueue<Runnable>()
+        val ui = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { queue.add(block) }
+        }
+        val finished = AtomicReference<Thread>()
+        val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+            override fun responseBodyEnd(call: Call, byteCount: Long) { finished.set(Thread.currentThread()) }
+        }).build()
+        web.enqueue(json("""{"product":"peregovorka","api":1}"""))
+        val job = CoroutineScope(ui).launch(start = CoroutineStart.UNDISPATCHED) {
+            ServerApi(api.server, st, "Test/1", client).info()
+        }
+        val callback = queue.poll(5, TimeUnit.SECONDS)
+        job.cancel()
+        assertNotNull(callback).run()
+        job.join()
+        assertTrue(job.isCancelled)
+        assertNotSame(Thread.currentThread(), assertNotNull(finished.get()))
+    }
+
+    @Test fun `ответ с отказом в доступе закрывается в фоне даже когда приложение не читает текст`() = runBlocking {
+        val finished = AtomicReference<Thread>()
+        val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+            override fun responseBodyEnd(call: Call, byteCount: Long) { finished.set(Thread.currentThread()) }
+        }).build()
+        web.enqueue(json("""{"detail":"Требуется вход"}""", 401))
+        assertFailsWith<SessionExpired> { ServerApi(api.server, st, "Test/1", client).rooms() }
+        assertNotSame(Thread.currentThread(), assertNotNull(finished.get()))
     }
 }

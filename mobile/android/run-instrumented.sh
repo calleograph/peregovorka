@@ -12,6 +12,11 @@ ok=0
 for attempt in 1 2 3; do
   echo "=== вход в конференцию: попытка $attempt из 3 ==="
   if ./gradlew --no-daemon :app:connectedDebugAndroidTest "$LK" -Pandroid.testInstrumentationRunnerArguments.class=org.peregovorka.android.JoinFlowTest,org.peregovorka.android.LongCallTest,org.peregovorka.android.ScreenShareTest; then ok=1; break; fi
+  # При сбое WebRTC на эмуляторе допустим повтор. Сетевой вызов в потоке интерфейса — ошибка приложения.
+  if grep -rFq --include='*.xml' 'android.os.NetworkOnMainThreadException' app/build/outputs/androidTest-results; then
+    echo "::error::Обнаружена работа с сетью в потоке интерфейса. См. отчёт инструментальных тестов Android."
+    exit 1
+  fi
   mkdir -p app/build/join-attempts; cp -r app/build/outputs/androidTest-results "app/build/join-attempts/attempt-$attempt" 2>/dev/null || true
 done
 [ "$ok" = 1 ] || rc=1
