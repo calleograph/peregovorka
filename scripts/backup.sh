@@ -41,6 +41,13 @@ mkdir -p "$DEST"; chmod 700 "$DEST" 2>/dev/null || true
 umask 077
 exec 9>>"$DEST/.${COMPOSE_PROJECT_NAME}.backup.lock"
 flock -n 9 || die "Не удалось заблокировать каталог копий. Проверьте, не идёт ли уже резервное копирование проекта."
+backup_exit() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "${LOCAL_READY:-0}" != 1 ]; then backup_mark local failed; fi
+  if [ -n "$STAGE" ]; then rm -rf -- "${STAGE:?}"; fi
+}
+STAGE=""; LOCAL_READY=0
+trap backup_exit EXIT
 TS="$(date +%Y%m%d-%H%M%S)"
 OUT="$DEST/${COMPOSE_PROJECT_NAME}-db-${TS}${LABEL}.dump"
 serial=0
@@ -52,7 +59,6 @@ done
 [ -n "$(dc ps -q postgres)" ] || die "Контейнер postgres проекта ${COMPOSE_PROJECT_NAME} не запущен"
 info "pg_dump → $OUT"
 STAGE="$(mktemp -d "$DEST/.backup.XXXXXX")"
-trap 'rm -rf -- "${STAGE:?}"' EXIT
 DUMP="$STAGE/${OUT##*/}"
 if ! dc exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > "$DUMP"; then
   die "pg_dump завершился с ошибкой"
@@ -98,6 +104,8 @@ publish_set() {
 }
 add_to_set "${OUT##*/}"
 publish_set "$STAGE" "$DEST" || die "Набор не удалось сохранить в $DEST. Предыдущие копии оставлены на месте."
+LOCAL_READY=1
+backup_mark local ok
 ok "Дамп БД: $OUT ($(du -h "$OUT" | cut -f1)), проверен pg_restore --list"
 copy_to_dir() (
   local f tmp
@@ -107,15 +115,23 @@ copy_to_dir() (
     [ ! -e "$BACKUP_COPY_DIR/$f" ] || return 1
     cp "$DEST/$f" "$tmp/" || return 1
   done
+  # До ротации убедимся, что с ресурса читаются те же байты, которые записаны локально.
+  ( cd "$tmp" && sha256sum --quiet -c ./*.sha256 ) || return 1
   publish_set "$tmp" "$BACKUP_COPY_DIR"
 )
 COPIED=0
 if [ -n "${BACKUP_COPY_DIR:-}" ]; then
   if mkdir -p "$BACKUP_COPY_DIR" 2>/dev/null && copy_to_dir; then
     COPIED=1
+    backup_mark external ok
     ok "Копия набора с контрольными суммами: $BACKUP_COPY_DIR"
     [ "$WITH_ENV" -eq 1 ] || warn "В $BACKUP_COPY_DIR нет .env: без него зашифрованные настройки не прочитать. Полный набор — backup.sh --full"
-  else warn "Не удалось скопировать набор в BACKUP_COPY_DIR=$BACKUP_COPY_DIR (смонтирован ли ресурс? права?). Локальная копия сохранена: $DEST"; fi
+  else
+    backup_mark external failed
+    warn "Не удалось скопировать набор в BACKUP_COPY_DIR=$BACKUP_COPY_DIR (смонтирован ли ресурс? права?). Локальная копия сохранена: $DEST"
+  fi
+else
+  backup_mark external disabled
 fi
 
 # Ротация: только файлы ЭТОГО проекта по шаблону имени, и весь набор целиком, иначе архивы файлов копились бы без предела.

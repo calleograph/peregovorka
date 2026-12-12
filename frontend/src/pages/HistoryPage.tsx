@@ -67,7 +67,8 @@ export default function HistoryPage({ isAdmin = false }: { isAdmin?: boolean }) 
     const rows = await api.meetings(undefined, offset);
     return { rows, more: rows.length >= 30 };
   }, [query]);
-  const items = list.items;
+  // При новой встрече между запросами граница страницы сдвигается. Смещение считаем по ответам сервера.
+  const items = useMemo(() => Array.from(new Map(list.items.map((m) => [m.id, m])).values()), [list.items]);
 
   const shown = useMemo(() => {
     if (!query || !legacy) return items;

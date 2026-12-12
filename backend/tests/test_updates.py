@@ -56,6 +56,26 @@ def test_overview_without_updater_explains_what_to_do(client):
     assert client.post(f"{U}/check").status_code == 409
 
 
+def test_backup_status_keeps_previous_success_and_hides_private_fields(client):
+    d = chan(client)
+    login(client, "root")
+    assert client.get(U).json()["backups"]["check"]["state"] == "unknown"
+    (d / "backup-local-ok.json").write_text('{"at":100,"path":"private-name"}')
+    (d / "backup-check-ok.json").write_text('{"at":"bad"}')
+    (d / "backup-external-ok.json").write_text('{"at":100}')
+    (d / "backup-external-failed.json").write_text('{"at":102}')
+    r = client.get(U)
+    assert "private-name" not in r.text
+    result = r.json()["backups"]
+    assert result["local"] == {"state": "ok", "at": 100, "last_ok": 100}
+    assert result["external"] == {"state": "failed", "at": 102, "last_ok": 100}
+    assert result["check"]["state"] == "unknown"
+    (d / "backup-external-disabled.json").write_text('{"at":103}')
+    assert client.get(U).json()["backups"]["external"]["state"] == "disabled"
+    (d / "backup-external-ok.json").write_text('{"at":105}')
+    assert client.get(U).json()["backups"]["external"]["state"] == "ok"
+
+
 def test_overview_with_updater_and_remote_changes(client):
     d = chan(client)
     heartbeat(d)

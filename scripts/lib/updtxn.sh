@@ -51,16 +51,22 @@ db_restore_verify() { # db_restore_verify БАЗА ДАМП → пусто, ко
   rev="$(_db_count "$db" "SELECT version_num FROM alembic_version")" || { echo "нет отметки версии схемы"; return 1; }
   [ -n "$rev" ] || { echo "пустая отметка версии схемы"; return 1; }
 }
-db_restore_swap() { # db_restore_swap ДАМП ОТМЕТКА — DB_KEPT: имя отложенной рабочей базы, DB_RESTORE_ERROR: причина отказа
-  local bk="$1" db="$POSTGRES_DB" side="${POSTGRES_DB}_restoring" why
-  DB_KEPT=""; DB_RESTORE_ERROR=""
-  _pgq "DROP DATABASE IF EXISTS \"$side\" WITH (FORCE)" >/dev/null && _pgq "CREATE DATABASE \"$side\" OWNER \"$POSTGRES_USER\"" >/dev/null || { DB_RESTORE_ERROR="не удалось создать базу $side"; return 1; }
+# Общая подготовка для пробной проверки и восстановления. Никогда не удаляем заранее существующую базу.
+db_restore_stage() { # ДАМП ИМЯ_НОВОЙ_БАЗЫ
+  local bk="$1" side="$2" why
+  DB_RESTORE_ERROR=""
+  _pgq "CREATE DATABASE \"$side\" OWNER \"$POSTGRES_USER\"" >/dev/null || { DB_RESTORE_ERROR="не удалось создать базу $side"; return 1; }
   if ! dc exec -T postgres pg_restore -U "$POSTGRES_USER" -d "$side" --no-owner --exit-on-error < "$bk"; then
     _pgq "DROP DATABASE IF EXISTS \"$side\" WITH (FORCE)" >/dev/null 2>&1; DB_RESTORE_ERROR="pg_restore завершился с ошибкой: дамп повреждён или места недостаточно"; return 1
   fi
   if ! why="$(db_restore_verify "$side" "$bk")"; then
     _pgq "DROP DATABASE IF EXISTS \"$side\" WITH (FORCE)" >/dev/null 2>&1; DB_RESTORE_ERROR="проверка восстановленной базы: $why"; return 1
   fi
+}
+db_restore_swap() { # db_restore_swap ДАМП ОТМЕТКА — DB_KEPT: имя отложенной рабочей базы, DB_RESTORE_ERROR: причина отказа
+  local bk="$1" db="$POSTGRES_DB" side="pgv_restore_${BASHPID}_${RANDOM}_$RANDOM"
+  DB_KEPT=""
+  db_restore_stage "$bk" "$side" || return 1
   local keep; keep="${db}_$2_$(date +%Y%m%d%H%M%S)"
   _pgq "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '$db' AND pid <> pg_backend_pid()" >/dev/null 2>&1
   _pgq "ALTER DATABASE \"$db\" RENAME TO \"$keep\"" >/dev/null || { _pgq "DROP DATABASE IF EXISTS \"$side\" WITH (FORCE)" >/dev/null 2>&1; DB_RESTORE_ERROR="не удалось отложить рабочую базу"; return 1; }
@@ -78,6 +84,30 @@ db_restore_back() { # вернуть отложенную базу на мест
 }
 
 # scripts/restore.sh. Логика здесь, чтобы её можно было проверить на настоящем PostgreSQL без Docker Compose (tests/scripts/part_restore.sh).
+# В общий каталог обмена попадают только дата и результат. Ошибка индикации не отменяет готовую копию.
+backup_mark() {
+  local dir="$DATA_ROOT/updater" tmp dest
+  [ -d "$dir" ] || return 0
+  dest="$dir/backup-$1-$2.json"
+  tmp="$(mktemp "$dir/.backup-status.XXXXXX")" || return 0
+  if ! { printf '{"at":%s}\n' "$(date +%s.%N)" >"$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$dest"; }; then
+    rm -f -- "$tmp"
+    warn "Не удалось записать состояние резервной копии для администратора"
+  fi
+  return 0
+}
+
+# Выполняется только по явной команде администратора для доверенного дампа.
+restore_check() {
+  local side="pgv_check_${BASHPID}_${RANDOM}_$RANDOM"
+  restore_preflight "$1" "${2:-}" || return 1
+  if [ -n "${2:-}" ] && [ -e "$2.sha256" ] && ! tar -tzf "$2" >/dev/null; then
+    RESTORE_ERROR="Архив файлов не читается"; return 1
+  fi
+  db_restore_stage "$1" "$side" || { RESTORE_ERROR="$DB_RESTORE_ERROR"; return 1; }
+  _pgq "DROP DATABASE \"$side\"" >/dev/null || { RESTORE_ERROR="После проверки не удалось убрать временную базу $side"; return 1; }
+}
+
 restore_preflight() { # restore_preflight ДАМП [АРХИВ]
   local need free file expected actual
   RESTORE_ERROR=""

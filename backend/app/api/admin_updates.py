@@ -74,7 +74,7 @@ async def overview(request: Request, su: SessionUser = Depends(require_admin), d
                                            "started_at", "finished_at", "exit_code", "result", "request_pending", "project", "by", "stale")},
         "outcome": upd.outcome_summary(st), "helper": helper_info(st),
         "remote": remote, "changes": changes_of(remote, s.app_version), "active_meetings": active, "history": history, "last_success": last_ok,
-        "docker": ch.docker_diagnostics(),
+        "docker": ch.docker_diagnostics(), "backups": ch.backup_status(),
         "can_update": not reasons, "reasons": reasons,
         "deploy": deploy, "report": ch.report(),
         "up_to_date": bool(remote and remote.get("ok") and int(remote.get("behind", 0)) == 0) and deploy["consistent"],

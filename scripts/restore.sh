@@ -5,15 +5,17 @@
 # Копия разворачивается в ОТДЕЛЬНУЮ базу и проверяется (таблицы, внешние ключи, версия схемы); рабочая база до этого не тронута. Затем базы меняются именами.
 # Прежняя база остаётся рядом до приёмки. Если приложение не заработало на восстановленной базе той же версии схемы — прежняя возвращается автоматически.
 # Без --yes требуется ввести имя проекта. Перед восстановлением делается страховочный дамп. Останавливаются и запускаются только backend/asr/web ЭТОГО проекта.
+# --check  пробное восстановление доверенной копии в отдельную базу без переключения и остановки приложения
 # --files  архив файлов (backup.sh --full): распаковка рядом и замена каталогов, прежние остаются как <каталог>.before-restore-<время>.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-FILE=""; YES=0; FILES=""
+FILE=""; YES=0; FILES=""; CHECK=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_FILE="$2"; shift 2 ;;
     --files) FILES="$2"; shift 2 ;;
+    --check) CHECK=1; shift ;;
     --yes) YES=1; shift ;;
     -*) die "Неизвестный аргумент: $1" ;;
     *) FILE="$1"; shift ;;
@@ -23,6 +25,18 @@ done
 [ -z "$FILES" ] || [ -f "$FILES" ] || die "Архив файлов не найден: $FILES"
 sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
 require_vars POSTGRES_DB POSTGRES_USER
+
+if [ "$CHECK" = 1 ]; then
+  require_vars DATA_ROOT
+  info "Пробное восстановление в отдельную базу. Приложение продолжит работать."
+  if restore_check "$FILE" "$FILES"; then
+    backup_mark check ok
+    ok "Дамп развёрнут и проверен. Временная база удалена. Рабочая база и файлы не изменены."
+    exit 0
+  fi
+  backup_mark check failed
+  die "$RESTORE_ERROR"
+fi
 
 warn "База '${POSTGRES_DB}' проекта '${COMPOSE_PROJECT_NAME}' будет заменена копией из файла: $FILE"
 [ -z "$FILES" ] || warn "Файлы встреч в ${DATA_ROOT:-?} будут заменены содержимым архива: $FILES"

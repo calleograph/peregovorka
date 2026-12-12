@@ -41,7 +41,7 @@ def check(browser, width):
             elif calls.count(("", 30)) == 1:
                 return route.fulfill(status=503, json={"detail": "Временный сбой"})
             else:
-                data = [meeting(30, "Комната 30")]
+                data = [meeting(29, "Комната 29"), meeting(30, "Комната 30")]
         route.fulfill(json=data)
 
     page.route("**/api/v1/**", respond)

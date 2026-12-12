@@ -116,6 +116,25 @@ class Channel:
     def report(self) -> dict | None:
         return self._json("report.json")
 
+    def backup_status(self) -> dict:
+        """Только отметки времени. Не публикуем имена файлов и содержимое журнала резервного копирования."""
+        def stamp(kind: str, state: str) -> float | None:
+            value = (self._json(f"backup-{kind}-{state}.json") or {}).get("at")
+            return value if type(value) in (float, int) and 0 < value < 253402300800 else None
+
+        out = {}
+        for kind in ("local", "external", "check"):
+            ok = stamp(kind, "ok")
+            failed = stamp(kind, "failed")
+            disabled = stamp(kind, "disabled") if kind == "external" else None
+            if disabled and disabled >= max(ok or 0, failed or 0):
+                out[kind] = {"state": "disabled", "last_ok": ok, "at": disabled}
+            elif failed and failed >= (ok or 0):
+                out[kind] = {"state": "failed", "last_ok": ok, "at": failed}
+            else:
+                out[kind] = {"state": "ok" if ok else "unknown", "last_ok": ok, "at": ok}
+        return out
+
     def docker_diagnostics(self) -> dict | None:
         return self._json("docker.json")
 

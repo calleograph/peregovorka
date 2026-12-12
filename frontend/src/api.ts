@@ -758,6 +758,7 @@ export interface UpdatesOverview {
   history: UpdateAttempt[]; last_success: UpdateAttempt | null; changes?: UpdateChanges | null;
   /** согласованность установки: код на сервере ↔ работающая версия ↔ схема БД (прерванное обновление — не «актуально») */
   deploy: { code: string | null; running: string | null; schema_current: string | null; schema_head: string | null; consistent: boolean; problems: string[] };
+  backups?: Record<"local" | "external" | "check", { state: "ok" | "failed" | "disabled" | "unknown"; at: number | null; last_ok: number | null }>;
   report: UpdateReport | null; docker?: DockerDiagnostics | null;
 }
 /** Единый отчёт последнего обновления (scripts/update.sh → report.json; секреты скрыты при записи) */

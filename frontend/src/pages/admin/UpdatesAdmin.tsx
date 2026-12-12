@@ -231,6 +231,8 @@ export default function UpdatesAdmin({ onOpen }: { onOpen?: (page: string) => vo
         </div>
       </div>
 
+      {ov?.backups && <BackupSummary data={ov.backups} />}
+
       <DockerMaintenanceCard data={ov?.docker ?? null} updater={u} busy={running || !!busy} supported={dockerSupported}
         helperAvailable={!!u?.available} privileged={!!ov?.helper.privileged} restartReason={restartReason}
         diagnosing={isDockerDiagnosis && running} onAction={selectDocker} />
@@ -352,4 +354,28 @@ function attemptRoute(h: UpdateAttempt): string {
   const a = [h.from_version, h.from_commit && h.from_commit.slice(0, 7)].filter(Boolean).join(" · ");
   const b = [h.to_version, h.to_commit && h.to_commit.slice(0, 7)].filter(Boolean).join(" · ");
   return a && b && a !== b ? `${a} → ${b}` : b || a || "—";
+}
+
+function BackupSummary({ data }: { data: NonNullable<UpdatesOverview["backups"]> }) {
+  const title = { local: "Основная копия базы", external: "Копия во втором каталоге", check: "Пробное восстановление" };
+  const failed = { local: "Проверьте доступность PostgreSQL, права записи и место на диске.",
+    external: "Проверьте подключение и свободное место второго хранилища. Предыдущие наборы сохранены.",
+    check: "Посмотрите причину в выводе restore.sh. Сохраните прежние копии." };
+  const date = (ts: number) => fmt(new Date(ts * 1000).toISOString());
+  return <section className="card" aria-label="Резервные копии базы">
+    <h3>Резервные копии базы</h3>
+    <div className="upd-versions">
+      {(["local", "external", "check"] as const).map((key) => {
+        const item = data[key];
+        return <div key={key}><div className="l">{title[key]}</div>
+          {item.state === "failed" && <div className="alert warn">Ошибка {item.at && date(item.at)}. {failed[key]}</div>}
+          {item.state === "disabled" ? <span>Не настроено</span> : item.last_ok
+            ? <span>{item.state === "failed" ? "Последний успех " : ""}{date(item.last_ok)}</span>
+            : <span className="muted">Нет данных</span>}
+        </div>;
+      })}
+    </div>
+    <p className="small muted">Здесь показаны результаты запусков <code>backup.sh</code> и <code>restore.sh --check</code>.
+      Пробная проверка относится к выбранному дампу. Более новые копии нужно проверить отдельно.</p>
+  </section>;
 }

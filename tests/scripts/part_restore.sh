@@ -3,7 +3,7 @@
 # Главная проверка: при любом сбое рабочая база не меняется, приложение запускается. Пропускается, если нет Docker или образа.
 if command -v docker >/dev/null 2>&1 && docker image inspect postgres:16-alpine >/dev/null 2>&1; then
   RS="$TMP/restore"; mkdir -p "$RS"; PGC="pgtest-restore-$$"
-  docker run -d --rm --name "$PGC" --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=pg -e POSTGRES_PASSWORD=x -e POSTGRES_DB=app postgres:16-alpine >/dev/null
+  docker run -d --rm --cpus=1 --name "$PGC" --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=pg -e POSTGRES_PASSWORD=x -e POSTGRES_DB=app postgres:16-alpine >/dev/null
   for _ in $(seq 60); do docker exec "$PGC" pg_isready -U pg -d app >/dev/null 2>&1 && sleep 1 && docker exec "$PGC" psql -U pg -d app -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
   sql() { docker exec -i "$PGC" psql -U pg -d "${2:-app}" -v ON_ERROR_STOP=1 -tAc "$1"; }
   cat > "$RS/lib.sh" <<EOL
@@ -32,6 +32,12 @@ EOL
   t "restore: после неудачи данные рабочей базы на месте" eq "$(sql 'SELECT name FROM users')" "рабочие данные"
   t "restore: после неудачи внешние ключи на месте" eq "$(sql "SELECT count(*) FROM pg_constraint WHERE contype = 'f'")" "2"
   t "restore: вспомогательная база убрана" eq "$(sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'app\_%'" postgres)" "0"
+  t "пробное восстановление: проверка без остановки и смены базы" bash -c '
+    source "$RS/lib.sh"; : > "$RS/calls"
+    restore_check "$RS/good.dump" && [ ! -s "$RS/calls" ]'
+  t "пробное восстановление: рабочие строки не меняются" eq "$(sql 'SELECT name FROM users')" "рабочие данные"
+  t "пробное восстановление: временная база удалена" eq "$(sql "SELECT count(*) FROM pg_database WHERE datname LIKE 'pgv_check_%'" postgres)" "0"
+  t "пробное восстановление: повреждённый дамп отклонён" bash -c 'source "$RS/lib.sh"; ! restore_check "$RS/broken.dump"'
   # нормальное восстановление
   t "restore: копия восстанавливается" run_restore "$RS/good.dump"
   t "restore: приложение запущено после замены базы" grep -q 'up -d --no-build backend asr web' "$RS/calls"
@@ -73,13 +79,14 @@ printf '#!/bin/bash\n[ "$1" = -E ] && shift\necho "$@" > "%s/args"\n' "$IS" > "$
 t "install.sh: параметры не теряются при перезапуске через sudo" bash -c '[ "$(id -u)" -ne 0 ] || exit 0; PATH="$1/bin:$PATH" bash "$2/install.sh" --data /big --ref v1.2.3 >/dev/null 2>&1; grep -q -- "--data /big --ref v1.2.3" "$1/args"' _ "$IS" "$ROOT"
 
 # backup.sh: набор, копия на другой ресурс, ротация целиком. dc подменён: дамп — фиктивный файл
-BK="$TMP/bk"; mkdir -p "$BK/data/recordings/r" "$BK/repo/scripts/lib" "$BK/copy"; echo wav > "$BK/data/recordings/r/a.wav"
+BK="$TMP/bk"; mkdir -p "$BK/data/updater" "$BK/data/recordings/r" "$BK/repo/scripts/lib" "$BK/copy"; echo wav > "$BK/data/recordings/r/a.wav"
 cp "$ROOT"/scripts/backup.sh "$BK/repo/scripts/"; cp "$ROOT"/scripts/lib/* "$BK/repo/scripts/lib/"
 printf 'dc() { case "$1" in ps) echo id ;; exec) case "$*" in *pg_dump*) echo dump ;; esac ;; esac; }\n' >> "$BK/repo/scripts/lib/common.sh"
 printf 'COMPOSE_PROJECT_NAME=bkp\nDATA_ROOT=%s\nPOSTGRES_DB=a\nPOSTGRES_USER=b\nBACKUP_COPY_DIR=%s\nAPP_MASTER_KEY=k\n' "$BK/data" "$BK/copy" > "$BK/.env"
 backup() { bash "$BK/repo/scripts/backup.sh" --env "$BK/.env" "$@"; }
 export -f backup; export BK
 t "backup: полный набор создан" backup --full --keep 2
+t "backup: отметки об успешной записи в оба каталога" bash -c 'test -s "$BK/data/updater/backup-local-ok.json" && test -s "$BK/data/updater/backup-external-ok.json"'
 t "backup: в копии на другом ресурсе весь набор" bash -c 'ls "$BK"/copy/bkp-db-*.dump && ls "$BK"/copy/bkp-env-*.env && ls "$BK"/copy/bkp-files-*.tar.gz && ls "$BK"/copy/bkp-files-*.sha256'
 t "backup: копия .env закрыта от посторонних" bash -c '[ "$(stat -c %a "$BK"/data/backups/bkp-env-*.env)" = 600 ]'
 t "backup: контрольные суммы верны" bash -c 'cd "$BK/copy" && sha256sum -c ./*.sha256'
@@ -125,3 +132,10 @@ t "restore: повреждённый архив с суммой и без неё
   ! restore_preflight "$BK/.env" "$BK/bad.tar.gz" &&
     sha256sum "$BK/.env" > "$BK/bad.tar.gz.sha256" &&
     ! restore_preflight "$BK/.env" "$BK/bad.tar.gz" && [[ "$RESTORE_ERROR" == *"SHA256"* ]]'
+
+t "backup: прошлый успех сохранён рядом с ошибкой копирования" bash -c '
+  cd "$BK/data/updater" && test -s backup-local-failed.json && test -s backup-external-failed.json && test -s backup-external-ok.json'
+t "backup: повреждение при копировании не заменяет проверенную сетевую копию" bash -c '
+  cp() { command cp "$@" || return 1; if [[ "$*" == *".dump "* && "$*" == *"$BK/copy/"* ]]; then echo bad >> "$2/${1##*/}"; fi; }
+  export -f cp
+  backup --label wrong-bytes --keep 1 && ! ls "$BK"/copy/*-wrong-bytes.* && [ "$(ls "$BK"/copy/bkp-db-*.dump | wc -l)" = 3 ]'
