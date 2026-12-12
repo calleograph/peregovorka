@@ -91,7 +91,7 @@ export default function HistoryPage({ isAdmin = false }: { isAdmin?: boolean }) 
         ? <p className="muted">Как администратор вы видите все встречи.</p>
         : <p className="muted">Организаторы и руководители комнаты могут вернуться к материалам и после закрытия страницы. Для остальных участников срок доступа зависит от настроек комнаты и выданных разрешений.</p>}
       <div className="table-scroll"><table className="table hist-table">
-        <thead><tr><th>Комната</th><th>Начало</th><th>Длительность</th><th>Участники</th><th className="num">Кол-во</th><th>Материалы</th><th /></tr></thead>
+        <thead><tr><th>Комната</th><th>Начало</th><th>Длительность</th><th>Участники</th><th className="num">Кол-во</th><th>Материалы</th><th scope="col"><span className="sr-only">Действия со встречей</span></th></tr></thead>
         <tbody>
           {shown.map((m) => (
             <tr key={m.id}>

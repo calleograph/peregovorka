@@ -245,8 +245,8 @@ export default function AdminPage({ version }: { version: string }) {
             const open = !collapsed.has(g.title);
             return (
               <div key={g.title} className={`nav-group ${open ? "open" : ""}`}>
-                <h4><button type="button" className="nav-head" aria-expanded={open} aria-controls={`navg-${gi}`} onClick={() => setGroups(toggleGroup(collapsed, g.title))}
-                            title={open ? "Свернуть раздел" : "Развернуть раздел"}><Icon name="chevronD" size={14} className="chev" /><span>{g.title}</span></button></h4>
+                <h2><button type="button" className="nav-head" aria-expanded={open} aria-controls={`navg-${gi}`} onClick={() => setGroups(toggleGroup(collapsed, g.title))}
+                            title={open ? "Свернуть раздел" : "Развернуть раздел"}><Icon name="chevronD" size={14} className="chev" /><span>{g.title}</span></button></h2>
                 <div id={`navg-${gi}`} className="nav-items" hidden={!open}>
                   {g.pages.map((p) => <button key={p.id} className={tab === p.id ? "active" : ""} aria-current={tab === p.id ? "page" : undefined} onClick={() => pick(p.id)}>
                     <Icon name={ADMIN_ICONS[p.id]} size={18} className="nav-ico" /><span className="nav-label">{p.label}</span>{p.id === "system" && attn > 0 && <span className="nav-badge" aria-label={`требует внимания: ${attn}`}>{attn}</span>}</button>)}

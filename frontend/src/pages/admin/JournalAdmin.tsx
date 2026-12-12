@@ -229,7 +229,7 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
         <span className="check-body">Компактно</span></label>
       <div className={`journal-scroll ${dense ? "dense" : ""}`}>
         <table className="table journal-table">
-          <thead><tr><th className="c-chk" /><th>Время</th><th>Уровень</th><th>Категория</th><th>Событие</th><th>Пользователь</th><th>Комната</th><th>IP</th><th>Браузер и ОС</th><th>Сообщение</th></tr></thead>
+          <thead><tr><th className="c-chk" scope="col"><span className="sr-only">Выбор события</span></th><th>Время</th><th>Уровень</th><th>Категория</th><th>Событие</th><th>Пользователь</th><th>Комната</th><th>IP</th><th>Браузер и ОС</th><th>Сообщение</th></tr></thead>
           <tbody>
             {list.items.map((r) => (
               <Fragment key={r.id}>
