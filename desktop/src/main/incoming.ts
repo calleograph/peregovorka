@@ -1,5 +1,5 @@
 import { BrowserWindow, screen, shell } from "electron";
-import { Dedupe } from "../common/dedupe";
+import { Dedupe, type NotifyPrefs } from "../common/dedupe";
 import { waylandSession } from "../common/linux";
 import type { Ctx } from "./ctx";
 import type { Org } from "./orgs";
@@ -8,6 +8,8 @@ import { shellPrefs, themeBg } from "./window";
 type Call = { id: string; caller: string; room: string; expiresAt: number };
 const TITLE = "Peregovorka — входящий вызов";
 const VALID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const muted = (p: NotifyPrefs, now: number) => !p.enabled || p.dndUntil === -1 || p.dndUntil > now;
 
 export class IncomingCalls {
   win: BrowserWindow | null = null;
@@ -24,9 +26,24 @@ export class IncomingCalls {
     if (typeof id !== "string" || !VALID_ID.test(id) || typeof caller !== "string" || typeof room !== "string" ||
         typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + 120_000) return;
     const key = `${org.rec.id}:${id}`;
-    if (this.pending.size >= 5 || !this.seen.fresh(key, now)) return;
+    if (this.pending.size >= 5 || !this.seen.fresh(key, now) || muted(this.ctx.eff().notifications, now)) return;
     this.pending.set(key, { org, call: { id, caller: caller.slice(0, 160), room: room.slice(0, 160), expiresAt } });
     this.next();
+  }
+
+  preferencesChanged(before: NotifyPrefs, after: NotifyPrefs): void {
+    if (muted(after, Date.now())) {
+      this.pending.clear();
+      this.win?.destroy(); // Закрытие уведомления не отклоняет вызов на других устройствах.
+    } else if (before.hideContent !== after.hideContent) {
+      this.win?.webContents.send("shell:incoming", this.data());
+    }
+  }
+
+  discardOffline(orgs: Org[]): void {
+    const active = (org: Org) => org.status === "online" && orgs.includes(org);
+    for (const [key, { org }] of this.pending) if (!active(org)) this.pending.delete(key);
+    if (this.current && !active(this.current.org)) this.win?.destroy();
   }
 
   dismiss(org: Org, id: unknown): void {
@@ -57,7 +74,7 @@ export class IncomingCalls {
     const prefs = this.ctx.eff().notifications;
     for (const [key, { org, call }] of this.pending) {
       this.pending.delete(key);
-      if (call.expiresAt <= now || org.status !== "online" || !prefs.enabled || prefs.dndUntil === -1 || prefs.dndUntil > now) continue;
+      if (call.expiresAt <= now || org.status !== "online" || muted(prefs, now)) continue;
       const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
       const width = 360, height = 180;
       const win = new BrowserWindow({
@@ -77,7 +94,7 @@ export class IncomingCalls {
       win.once("ready-to-show", () => {
         if (waylandSession(process.env, process.platform)) win.show();
         else win.showInactive();
-        if (prefs.sound) shell.beep();
+        if (this.ctx.eff().notifications.sound) shell.beep();
       });
       void win.loadURL("app://shell/incoming.html").catch(() => { if (!win.isDestroyed()) win.destroy(); });
       return;

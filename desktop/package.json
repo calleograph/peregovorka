@@ -1,7 +1,7 @@
 {
   "name": "peregovorka-desktop",
   "productName": "Peregovorka",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
   "description": "Peregovorka для Windows",
   "author": "Peregovorka",
@@ -32,5 +32,10 @@
   "allowScripts": {
     "esbuild@0.28.2": true,
     "electron-winstaller": false
+  },
+  "overrides": {
+    "tar": "8.1.8",
+    "minimatch@^9": "11.0.12",
+    "minimatch@^10": "11.0.12"
   }
 }

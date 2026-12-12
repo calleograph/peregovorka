@@ -32,7 +32,9 @@ jobs:
             apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates xvfb xauth >/dev/null
             curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sh
             v="$(dpkg-query -W -f "\${Version}" peregovorka)"; [ "$v" = "${{ steps.v.outputs.version }}" ] || { echo "::error::установлена $v, ожидалась ${{ steps.v.outputs.version }}"; exit 1; }
-            apt-cache policy peregovorka | grep -q "https://calleograph.github.io/peregovorka-apt stable/main" || { apt-cache policy peregovorka; exit 1; }
+            # Не прерываем apt-cache через grep -q. При pipefail запись после закрытия канала давала ложный отказ.
+            apt-cache policy peregovorka > /tmp/policy
+            grep -Fq "https://calleograph.github.io/peregovorka-apt stable/main" /tmp/policy || { cat /tmp/policy; exit 1; }
             apt-get update 2>&1 | tee /tmp/u.log; if grep -Eq "^(W|E):.*peregovorka" /tmp/u.log; then echo "::error::apt update: предупреждение об источнике"; exit 1; fi
             useradd -m tester
             su tester -c "timeout 150 xvfb-run -a peregovorka --diagnostics=/tmp/diag.json >/tmp/app.log 2>&1" || true

@@ -251,7 +251,7 @@ function fillPanel(): void {
       h("div", { class: "card flat" },
         sw(O().notifications, "Новые сообщения, упоминания и события встреч из всех подключённых организаций", s.notifications.enabled, (v) => setS({ notifications: { enabled: v } }), isLocked("notifications.enabled")),
         sw("Звук", null, s.notifications.sound, (v) => setS({ notifications: { sound: v } })),
-        sw("Скрывать текст сообщений", "В уведомлении — только «Новое сообщение», без автора и текста", s.notifications.hideContent, (v) => setS({ notifications: { hideContent: v } }), isLocked("notifications.hideContent")),
+        sw("Скрывать содержимое уведомлений", "В уведомлениях о сообщениях скрываются автор и текст, при вызове — имя, комната и организация.", s.notifications.hideContent, (v) => setS({ notifications: { hideContent: v } }), isLocked("notifications.hideContent")),
         sw("Не беспокоить", dnd && s.notifications.dndUntil > 0 ? `До ${new Date(s.notifications.dndUntil).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : "Уведомления не показываются, сообщения копятся в непрочитанных",
           dnd, (v) => setS({ notifications: { dndUntil: v ? -1 : 0 } }))),
       h("div", { class: "row" }, h("span", { class: "muted small" }, "Не беспокоить на:"), ...[[60, "1 час"], [240, "4 часа"]].map(([m, l]) => h("button", { class: "btn sm", on: { click: () => setS({ notifications: { dndUntil: Date.now() + Number(m) * 60_000 } }) } }, String(l)))),

@@ -188,6 +188,7 @@ async function boot(): Promise<void> {
   function emitNow(): void {
     if (main.win.isDestroyed()) return;
     main.win.webContents.send("shell:state", shellState());
+    incoming.discardOffline(orgs.list);
     tray?.update(orgs.list, orgs.activeId);
     main.layout();
     const call = orgs.list.find((o) => o.state.inCall || o.state.sharing);
@@ -270,6 +271,7 @@ async function boot(): Promise<void> {
     const before = ctx.eff();
     settings.patch(a);
     const s = ctx.eff();
+    incoming.preferencesChanged(before.notifications, s.notifications);
     if (s.autostart !== before.autostart) applyAutostart(s.autostart, managedInstall && !!policy.autostart);
     if (JSON.stringify(s.proxy) !== JSON.stringify(before.proxy)) await orgs.applyProxyAll();
     if (s.updateMode !== before.updateMode) updater.schedule();

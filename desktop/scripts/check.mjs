@@ -444,10 +444,12 @@ async function incoming() {
     let popup = await open();
     check("вызов в скрытое окно: видны сотрудник и комната", (await popup.text()).includes("Алексей Тестов\nОтдел продаж"));
     await popup.shot(join(OUT, "21-incoming.png"));
+    await shell.js("window.pg.call('shell:settings', { notifications: { hideContent: true, sound: false } })");
+    check("скрытие содержимого сразу действует на открытый вызов", await popup.until(
+      "document.querySelector('.incoming-details')?.innerText === 'Вас зовут во встречу' && !document.querySelector('.incoming-details [title]:not([title=\"\"])')", 3));
     await choose(popup, false);
     check("отклонение передаёт исходный идентификатор", await org.until(`window.answer?.type === 'call-decline' && window.answer?.callId === '${first}'`, 5));
     check("окно закрывается после ответа", await gone());
-    await shell.js("window.pg.call('shell:settings', { notifications: { hideContent: true, sound: false } })");
     const cancelled = await present();
     popup = await open();
     check("при скрытых уведомлениях имя и комната не видны", !(await popup.text()).includes("Алексей Тестов") && !(await popup.text()).includes("Отдел продаж"));
@@ -456,11 +458,27 @@ async function incoming() {
     await present(2000);
     await open();
     check("просроченный звонок закрывается сам", await gone());
+    const waiting = await present();
+    await open();
+    const queued = await present();
+    await shell.js("window.pg.call('shell:settings', { notifications: { dndUntil: -1 } })");
+    check("«Не беспокоить» сразу закрывает вызов без ответа", await gone() && await org.js(`window.answer?.callId === '${first}'`));
+    await shell.js("window.pg.call('shell:settings', { notifications: { dndUntil: 0 } })");
+    await org.js(`window.peregovorkaDesktop.dismissCall("${waiting}")`);
+    await sleep(500);
+    check("после отключения режима очередь старых вызовов не показывается", await gone());
+    await org.js(`window.peregovorkaDesktop.dismissCall("${queued}")`);
     const accepted = await present();
     popup = await open();
     await choose(popup, true);
     check("кнопка принятия передаёт исходный идентификатор странице организации", await org.until(`window.answer?.type === 'call-answer' && window.answer?.callId === '${accepted}'`, 5));
     check("окно принятого вызова закрывается", await gone());
+    await shell.js("window.pg.call('shell:page', { page: 'settings' })");
+    await present();
+    await open();
+    await present();
+    await shell.js(`window.pg.call('shell:signout', { id: "${added.id}" })`);
+    check("выход из организации убирает открытый и ожидающий вызовы", await gone());
     org.close();
     shell.close();
   } finally {

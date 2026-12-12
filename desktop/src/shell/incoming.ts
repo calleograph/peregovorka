@@ -1,8 +1,8 @@
-import { call, h } from "./ui";
+import { call, h, pg } from "./ui";
 
 type Info = { id: string; caller: string; room: string; organization: string };
 
-void call<Info | null>("shell:incoming:data").then((info) => {
+function render(info: Info | null): void {
   if (!info) return;
   const choose = (accept: boolean) => () => void call("shell:incoming:choose", { id: info.id, accept });
   document.getElementById("app")!.replaceChildren(
@@ -19,4 +19,9 @@ void call<Info | null>("shell:incoming:data").then((info) => {
       ),
     ),
   );
-});
+}
+
+// Изменение приватности может прийти раньше ответа на первоначальный запрос.
+let updated = false;
+pg.on("shell:incoming", (data) => { updated = true; render(data as Info); });
+void call<Info | null>("shell:incoming:data").then((info) => { if (!updated) render(info); });
