@@ -438,7 +438,7 @@ label.inline select, label.inline input { width: auto; min-width: 120px; }
 .journal-table tr.lv-error td.c-chk { box-shadow: inset 3px 0 var(--danger); }
 .journal-table tr.lv-warn td.c-chk { box-shadow: inset 3px 0 var(--warn); }
 .journal-table .nowrap { white-space: nowrap; }
-.journal-table .msg { max-width: 460px; overflow-wrap: anywhere; color: var(--muted); }
+.journal-table .journal-message { max-width: 460px; overflow-wrap: anywhere; color: var(--muted); }
 .cell-link { background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; font: inherit; text-align: left; border-bottom: 1px dotted var(--line-strong); }
 .cell-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
 .lvl { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--soft); color: var(--muted); white-space: nowrap; }

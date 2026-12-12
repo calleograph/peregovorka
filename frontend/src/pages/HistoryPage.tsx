@@ -8,21 +8,24 @@ import { ListFooter, useInfinite } from "../useInfinite";
 import { moreLabel, summarizeParticipants } from "../meetingPeople";
 import { duration, fmt } from "../util";
 import RoomIcon from "../components/RoomIcon";
+import "./historyPage.css";
 
 export { fmt } from "../util";
 const FORMATS: [ExportFormat, string][] = [["docx", "Word (.docx)"], ["pdf", "PDF (.pdf)"], ["md", "Markdown (.md)"], ["txt", "Обычный текст (.txt)"]];
 
 /** Участники встречи в таблице: только ФИО, по одному в строке, первые несколько; остальные — «+ N». Должность и подразделение — в карточке участника (не здесь). */
 function People({ m }: { m: Meeting }) {
-  const s = summarizeParticipants(m.participants);
+  const [expanded, setExpanded] = useState(false);
+  const s = summarizeParticipants(m.participants, expanded ? m.participants.length : undefined);
   if (!s.total) return <span className="muted">—</span>;
-  const all = m.participants.map((p) => p.display_name).join(", ");
   return (
-    <div className="people" title={s.more ? all : undefined}>
+    <div className="people" title={s.more ? m.participants.map((p) => p.display_name).join(", ") : undefined}>
       {s.shown.map((p) => (
         <div key={p.user_id ?? p.guest_id ?? p.display_name} className={`pn${p.role ? ` ${p.role}` : ""}`} title={p.role === "organizer" ? `${p.display_name} — организатор` : p.role === "leader" ? `${p.display_name} — руководитель` : p.display_name}>{p.display_name}</div>
       ))}
-      {s.more > 0 && <div className="pn more">{moreLabel(s.more)}</div>}
+      {(s.more > 0 || expanded) && <button type="button" className="h-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "Свернуть список" : moreLabel(s.more)}
+      </button>}
     </div>
   );
 }
@@ -30,15 +33,15 @@ function People({ m }: { m: Meeting }) {
 /** Материалы встречи: значки со счётчиками вместо длинной строки; полное название — в подсказке. */
 function Materials({ m, isAdmin }: { m: Meeting; isAdmin: boolean }) {
   const items: [Parameters<typeof Icon>[0]["name"], number, string][] = [
-    ["transcript", m.segments, "реплик стенограммы"], ["file", m.protocols, "документов (протоколов и резюме)"],
-    ...(isAdmin ? [["record", m.recordings, "записей аудио"] as [Parameters<typeof Icon>[0]["name"], number, string]] : []),
-    ["chat", m.chat_messages ?? 0, "сообщений чата"],
+    ["transcript", m.segments, "Реплики стенограммы"], ["file", m.protocols, "Протоколы и резюме"],
+    ...(isAdmin ? [["record", m.recordings, "Аудиозаписи"] as [Parameters<typeof Icon>[0]["name"], number, string]] : []),
+    ["chat", m.chat_messages ?? 0, "Сообщения чата"],
   ];
   const shown = items.filter(([, n]) => n > 0);
   if (!shown.length && !m.whiteboard_shapes) return <span className="muted small">—</span>;
   return (
-    <span className="mat" role="img" aria-label={[...shown.map(([, n, t]) => `${n} ${t}`), m.whiteboard_shapes && "есть схема на доске"].filter(Boolean).join(", ")}>
-      {shown.map(([icon, n, t]) => <span key={t} className="mat-i" title={`${n} ${t}`}><Icon name={icon} size={14} />{n}</span>)}
+    <span className="mat" role="img" aria-label={[...shown.map(([, n, t]) => `${t} — ${n}`), m.whiteboard_shapes && "есть схема на доске"].filter(Boolean).join(", ")}>
+      {shown.map(([icon, n, t]) => <span key={t} className="mat-i" title={`${t} — ${n}`}><Icon name={icon} size={14} />{n}</span>)}
       {m.whiteboard_shapes ? <span className="mat-i" title="есть схема на доске"><Icon name="board" size={14} /></span> : null}
     </span>
   );
@@ -79,31 +82,40 @@ export default function HistoryPage({ isAdmin = false }: { isAdmin?: boolean }) 
   const rooms = useMemo(() => [...new Map(items.map((m) => [m.room_id, m.room_name])).entries()].sort((a, b) => a[1].localeCompare(b[1], "ru")), [items]);
 
   return (
-    <section>
-      <div className="row" style={{ flexWrap: "wrap", gap: 8 }}><h1 style={{ margin: 0 }}>История встреч</h1><div className="spacer" />
-        <select disabled={!rooms.length} value="" onChange={(e) => e.target.value && navigate(`/history/rooms/${e.target.value}`)} style={{ maxWidth: 260 }}
+    <section className="history-page">
+      <div className="h-tools">
+        <h1>История встреч</h1>
+        <label className="search">
+          <Icon name="search" size={18} />
+          <input type="search" maxLength={256} value={q} onChange={(e) => setQ(e.target.value)}
+                 placeholder="Комната или участник" aria-label="Поиск по истории" />
+        </label>
+        <select disabled={!rooms.length} value="" onChange={(e) => e.target.value && navigate(`/history/rooms/${e.target.value}`)}
                 aria-label="Эволюция обсуждений комнаты" title="Как темы комнаты развивались от встречи к встрече">
           <option value="">Эволюция обсуждений…</option>
           {rooms.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-        <input type="search" maxLength={256} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск по комнате или участнику" style={{ maxWidth: 320 }} aria-label="Поиск по истории" /></div>
-      {isAdmin
-        ? <p className="muted">Как администратор вы видите все встречи.</p>
-        : <p className="muted">Организаторы и руководители комнаты могут вернуться к материалам и после закрытия страницы. Для остальных участников срок доступа зависит от настроек комнаты и выданных разрешений.</p>}
-      <div className="table-scroll"><table className="table hist-table">
-        <thead><tr><th>Комната</th><th>Начало</th><th>Длительность</th><th>Участники</th><th className="num">Кол-во</th><th>Материалы</th><th scope="col"><span className="sr-only">Действия со встречей</span></th></tr></thead>
+      </div>
+      <p className="h-access muted">{isAdmin
+        ? "Вам доступны все встречи организации."
+        : "Организаторы и руководители комнаты сохраняют доступ к материалам после закрытия страницы. Для остальных участников срок доступа зависит от настроек комнаты и выданных разрешений."}</p>
+      {query && legacy && <p className="h-access muted">На этой версии сервера поиск идёт по мере загрузки встреч.</p>}
+      {shown.length > 0 && <div className="table-scroll"><table className="table hist-table" aria-label="История встреч">
+        <thead><tr><th>Комната</th><th>Начало и длительность</th><th>Участники</th><th className="num">Кол-во</th><th>Материалы</th><th scope="col"><span className="sr-only">Действия со встречей</span></th></tr></thead>
         <tbody>
           {shown.map((m) => (
             <tr key={m.id}>
-              <td className="h-room"><Link to={`/history/${m.id}`} className="h-room-link"><RoomIcon name={m.room_name} icon={m.room_icon} size={26} />{m.room_name}</Link></td>
-              <td data-label="Начало">{fmt(m.started_at)}</td>
-              <td data-label="Длительность">{m.ended_at ? duration(m.started_at, m.ended_at) : <span className="badge rec">идёт</span>}</td>
-              <td data-label="Участники" className="h-people"><People m={m} /></td>
-              <td data-label="Участников" className="num h-count">{m.participants.length}</td>
-              <td data-label="Материалы"><Materials m={m} isAdmin={isAdmin} /></td>
+              <td className="h-room"><Link to={`/history/${m.id}`} className="h-room-link"><RoomIcon name={m.room_name} icon={m.room_icon} size={32} /><span>{m.room_name}</span></Link></td>
+              <td className="h-time">
+                <time dateTime={m.started_at}>{fmt(m.started_at)}</time>
+                {m.ended_at ? <span className="muted">{duration(m.started_at, m.ended_at)}</span> : <span className="badge rec">идёт</span>}
+              </td>
+              <td data-label={`Участники · ${m.participants.length}`} className="h-people"><People m={m} /></td>
+              <td className="num h-count">{m.participants.length}</td>
+              <td data-label="Материалы" className="h-materials"><Materials m={m} isAdmin={isAdmin} /></td>
               <td className="actions">
-                <Link className="btn mini primary" to={`/history/${m.id}`}>Открыть</Link>{" "}
-                <Menu label="Ещё" className="btn mini" title="Скачать стенограмму">
+                <Link className="btn mini" aria-label={`Открыть встречу «${m.room_name}»`} to={`/history/${m.id}`}>Открыть</Link>{" "}
+                <Menu label="Скачать" className="btn mini" title="Скачать стенограмму">
                   {FORMATS.map(([f, l]) => <a key={f} href={api.transcriptExportUrl(m.id, f)} download>Стенограмма: {l}</a>)}
                 </Menu>{" "}
                 {isAdmin && <MeetingAdminActions meeting={m} onChanged={list.reload} />}
@@ -111,8 +123,9 @@ export default function HistoryPage({ isAdmin = false }: { isAdmin?: boolean }) 
             </tr>
           ))}
         </tbody>
-      </table></div>
-      <ListFooter list={list} count={shown.length} empty={query ? "Ничего не найдено." : "Пока нет доступных встреч."} />
+      </table></div>}
+      <ListFooter list={list} count={shown.length} empty={query ? "Ничего не найдено. Проверьте название комнаты или имя участника." : "Пока нет доступных встреч."} />
+      {query && list.done && !shown.length && <button className="btn h-reset" type="button" onClick={() => setQ("")}>Показать все встречи</button>}
     </section>
   );
 }

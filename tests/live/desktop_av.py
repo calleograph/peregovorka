@@ -54,7 +54,7 @@ async def main():
         ok = await page.wait("!!document.querySelector('.precheck')", 25)
         check("страница входа в комнату открыта (проверка оборудования)", ok)
         if ok:
-            await page.js("(() => { const b = [...document.querySelectorAll('.precheck button')].find((x) => x.textContent.includes('Разрешить доступ')); b?.click(); })()")
+            await page.js("document.querySelector('.pc-perm button')?.click()")
             await asyncio.sleep(2.5)
             sel = await page.js("(() => { const s = document.querySelector('.precheck select[aria-label=\"Микрофон\"]'); return s ? s.selectedOptions[0]?.textContent : null; })()")
             check("в списке микрофонов выбран тот, что указан в настройках приложения (по названию)", sel and "Fake Audio Input 2" in sel, str(sel))

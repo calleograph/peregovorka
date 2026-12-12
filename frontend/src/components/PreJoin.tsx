@@ -37,7 +37,9 @@ export default function PreJoin({ room, needPassword, password, onPassword, erro
   const [micOn, setMicOn] = useState(() => initialMic(mode, room?.mute_on_join));
   const lastHw = useRef<(PreJoinHw & { micOk: boolean }) | null>(null);
   useEffect(() => { if (lastHw.current && onHw) onHw({ ...lastHw.current, micOn }); }, [micOn]);       // eslint-disable-line react-hooks/exhaustive-deps
-  const facts: [Parameters<typeof Icon>[0]["name"], string, string][] = micFacts(mode, mode === "regular" ? !room?.mute_on_join : micOn).map((f) => [f.icon, f.title, f.text]);
+  const facts: [Parameters<typeof Icon>[0]["name"], string, string][] = micDenied
+    ? [["micOff", mode === "leader" ? "Вы входите как руководитель без микрофона" : "Микрофон заблокирован", "Чтобы говорить, разрешите доступ к микрофону в браузере."]]
+    : micFacts(mode, mode === "regular" ? !room?.mute_on_join : micOn).map((f) => [f.icon, f.title, f.text]);
   if (room?.transcription_enabled !== false) facts.push(["transcript", "Ведётся стенограмма", "Реплики попадут в протокол встречи."]);
   if (room?.lifetime === "temporary") facts.push(["sparkle", "Временная комната", "Закроется после встречи; материалы останутся в «Истории»."]);
   const rec = room?.auto_record ? "Запись звука начнётся сразу. Отметка «Идёт запись» видна всем участникам." : room?.record_audio ? "Руководитель может включить запись звука — об этом появится заметная отметка." : "";
@@ -87,7 +89,7 @@ export default function PreJoin({ room, needPassword, password, onPassword, erro
                     <button type="button" role="radio" aria-checked={micOn} className={`btn mini${micOn ? " primary" : ""}`} onClick={() => setMicOn(true)}>Включён</button>
                     <button type="button" role="radio" aria-checked={!micOn} className={`btn mini${!micOn ? " primary" : ""}`} onClick={() => setMicOn(false)}>Выключен</button>
                   </div>
-                  <p className="pc-p">{micOn ? "После входа вас сразу будет слышно." : "Вы войдёте с выключенным микрофоном и включите его, когда начнёте говорить."}</p>
+                  <p className="pc-p">{micDenied ? "Выбранный режим сработает, если разрешить доступ к микрофону до входа." : micOn ? "После входа вас сразу будет слышно." : "Вы войдёте с выключенным микрофоном и включите его, когда начнёте говорить."}</p>
                 </div>
               )}
               <PreJoinCheck cameraAllowed={room?.camera_allowed !== false} previewHost={previewHost} onChange={(p) => { setMicDenied(p.micDenied); lastHw.current = p; onHw({ ...p, micOn }); }} />
@@ -102,7 +104,7 @@ export default function PreJoin({ room, needPassword, password, onPassword, erro
             </label>
           )}
           {rec && <div className="alert warn pj-rec" role="note"><Icon name="record" size={15} /> {rec}</div>}
-          {micDenied && <div className="alert warn pj-nomic" role="alert"><b>Вы войдёте без возможности говорить:</b> микрофон заблокирован в браузере.</div>}
+          {micDenied && <div className="alert warn pj-nomic" role="alert"><b>Вы войдёте без микрофона.</b> Другие участники вас не услышат.</div>}
           {error && <div className="alert error" role="alert">{error}</div>}
           {progress}
           <div className="row pj-actions" role="group" aria-label="Вход в комнату">

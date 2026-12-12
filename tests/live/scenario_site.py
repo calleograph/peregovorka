@@ -153,7 +153,7 @@ async def main():
         # --------------------------------------------------- камера
         await G.start(); await G.goto(S.ROOM, 2.5); await accept_consent(G)
         await G.wait_for("!!document.querySelector('.pj-video')", 20)
-        await G.js("[...document.querySelectorAll('.precheck button')].filter(b=>/Разрешить доступ/.test(b.textContent)).forEach(b=>b.click())"); await asyncio.sleep(1.0)
+        await G.js("document.querySelector('.pc-perm button')?.click()"); await asyncio.sleep(1.0)
         # реакция на нажатие и время до первого кадра
         t = await G.js("""(async()=>{const b=[...document.querySelectorAll('.precheck button')].find(b=>/Проверить камеру/.test(b.textContent));const t0=performance.now();b.click();
           await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const react=Math.round(performance.now()-t0);

@@ -176,7 +176,7 @@ function StaffApp() {
         {wizard && <SetupWizard onGo={goAdmin} onClose={() => setWizard(false)} />}
         <Suspense fallback={<div className="muted">Загрузка…</div>}>
         <Routes>
-          <Route path="/" element={<RoomsPage isAdmin={me.user.is_admin} />} />
+          <Route path="/" element={<RoomsPage key={me.user.id} userId={me.user.id} isAdmin={me.user.is_admin} />} />
           <Route path="/rooms/:roomId" element={<RoomRoute selfName={me.user.display_name} />} />
           <Route path="/p/:code" element={<PeerOpenPage />} />
           {AudienceDemo && <Route path="/__dev/audience" element={<Suspense fallback={null}><AudienceDemo /></Suspense>} />}

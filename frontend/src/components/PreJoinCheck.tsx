@@ -100,7 +100,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
     cancelAnimationFrame(raf.current);
     micStream.current?.getTracks().forEach((t) => t.stop()); micStream.current = null;
     void ctxRef.current?.close().catch(() => undefined); ctxRef.current = null;
-    setLevel(0);
+    setMicOk(false); setLevel(0);
   }, []);
 
   const startMic = useCallback(async (id?: string) => {
@@ -111,8 +111,14 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
       const stream = await track(() => navigator.mediaDevices.getUserMedia({ audio: id ? { deviceId: { exact: id } } : true }));
       if (ticket !== micTicket.current) { stream.getTracks().forEach((t) => t.stop()); return; }          // за время запроса запустили другой или закрыли проверку: этот поток никому не нужен
       micStream.current = stream;
+      const audio = stream.getAudioTracks()[0];
+      audio?.addEventListener("ended", () => {
+        if (ticket !== micTicket.current) return;
+        stopMic(); setMicId("");
+        setMicErr("Проверка прервалась. Проверьте подключение микрофона и доступ к нему в браузере.");
+      }, { once: true });
       setMicOk(true);
-      const used = stream.getAudioTracks()[0]?.getSettings().deviceId;
+      const used = audio?.getSettings().deviceId;
       if (used && !id) setMicId(used);
       const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AC(); ctxRef.current = ctx;
@@ -123,7 +129,8 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
       tick();
       await listDevices(); // подписи устройств доступны только после разрешения
     } catch (e) {
-      setMicOk(false);
+      if (ticket !== micTicket.current) return;
+      stopMic();
       setMicErr(describeMediaError(e, "mic").message);
     }
   }, [listDevices, stopMic, track]);
@@ -189,22 +196,34 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
   }, []);
 
   /** Один клик «Запросить разрешения»: микрофон (проверка уровня) и, если комната допускает камеру, доступ к камере (камера при этом не включается). */
-  const requestAll = async () => {
+  const requestAll = async (permissions = perm) => {
     setAsked(true);
-    if (perm.mic !== "denied") await startMic(micId || undefined);
-    if (cameraAllowed && perm.cam !== "denied" && !camOn && !camStarting) {
-      try { const s = await track(() => navigator.mediaDevices.getUserMedia({ video: true })); s.getTracks().forEach((t) => t.stop()); setCamErr(""); await listDevices(); }
-      catch (e) { setCamErr(describeMediaError(e, "camera").message); }
+    const camera = camTicket.current;
+    if (permissions.mic !== "denied") await startMic(micId || undefined);
+    if (camera === camTicket.current && cameraAllowed && permissions.cam !== "denied" && !camOn && !camStarting) {
+      try {
+        const stream = await track(() => navigator.mediaDevices.getUserMedia({ video: true }));
+        stream.getTracks().forEach(t => t.stop());
+        if (camera !== camTicket.current) return;
+        setCamErr("");
+        await listDevices();
+      } catch (e) {
+        if (camera === camTicket.current) setCamErr(describeMediaError(e, "camera").message);
+      }
     }
   };
   const denied = perm.mic === "denied" || (cameraAllowed && perm.cam === "denied");
   const plan = planFor(navigator.userAgent);
   /** «Проверить снова»: прочитать состояние разрешений заново (после того как пользователь поправил их у адресной строки) и повторить запрос, если он больше не запрещён. */
   const recheck = async () => {
-    for (const [k, name] of [["mic", "microphone"], ["cam", "camera"]] as const) { const r = await queryPerm(name); setPerm((p) => ({ ...p, [k]: r.state })); }
+    const ticket = micTicket.current;
+    const [mic, cam] = await Promise.all([queryPerm("microphone"), queryPerm("camera")]);
+    if (ticket !== micTicket.current) return;
+    const permissions = { mic: mic.state, cam: cam.state };
+    setPerm(permissions);
     setMicErr(""); setCamErr("");
     await listDevices();
-    await requestAll();
+    if (ticket === micTicket.current) await requestAll(permissions);
   };
 
   // В приложении Windows выбор из «Настроек → Звук и видео» подставляется один раз, пока пользователь сам ничего не выбрал: устройства сопоставляются по названию
@@ -252,6 +271,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
 
   const canSink = "setSinkId" in HTMLMediaElement.prototype;
   const bars = 16;
+  const needsAccess = (!micOk && perm.mic !== "granted") || (cameraAllowed && !camOn && perm.cam !== "granted" && perm.cam !== "denied");
   const micState = perm.mic === "denied" ? "запрещён" : micOk || perm.mic === "granted" ? "разрешён" : "не разрешён";
   const camState = perm.cam === "denied" ? "запрещена" : camOn || perm.cam === "granted" ? "разрешена" : "не разрешена";
   return (
@@ -263,9 +283,6 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
             <button type="button" className="btn mini primary" onClick={() => void recheck()}>Проверить снова</button>
             <button type="button" className="btn mini" onClick={async () => { setCopied(await copyText(settingsAddress().url)); }}>{copied ? "Скопировано — вставьте в адресную строку" : `Скопировать адрес настроек (${settingsAddress().name})`}</button>
           </div>
-          {perm.mic === "denied"
-            ? <div className="perm-nomic"><b>Без микрофона вы войдёте в комнату, но не сможете говорить.</b> Остальные вас не услышат.</div>
-            : <div>Камера отдельно: микрофон работает, войти можно и без видео.</div>}
         </div>
       )}
       <div className="pc-card pc-perm">
@@ -275,9 +292,13 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
           <span className={`pill ${perm.mic === "granted" || micOk ? "live" : ""}`}>Микрофон: {micState}</span>
           {cameraAllowed && <span className={`pill ${perm.cam === "granted" || camOn ? "live" : ""}`}>Камера: {camState}</span>}
         </div>
-        <div className="pc-btns">
-          {perm.mic !== "denied" && <button type="button" className="btn mini primary" onClick={() => void requestAll()}>Разрешить доступ</button>}
-        </div>
+        {perm.mic !== "denied" && (needsAccess || !micOk) && (
+          <div className="pc-btns">
+            <button type="button" className="btn mini primary" onClick={() => void requestAll()}>
+              {needsAccess ? "Разрешить доступ" : "Проверить устройства"}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="pc-card">
@@ -333,12 +354,12 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
 
       {pending && <PermissionCallout plan={plan} />}
       {previewHost && cameraAllowed && createPortal(
-        <div className={`pj-video ${camReady ? "on" : "off"}`}>
+        <div className={`pj-video ${camReady ? "on" : "off"}${perm.cam === "denied" && !camOn ? " blocked" : ""}`}>
           <video ref={video} className="pj-video-el" autoPlay playsInline muted aria-label="Предпросмотр камеры" hidden={!camOn} onPlaying={onFirstFrame} onLoadedData={onFirstFrame} />
           {!camReady && (
             <div className="pj-video-ph" role="status">
               <b role="status">{camStarting || camOn ? "Включаем камеру…" : perm.cam === "denied" ? "Доступ к камере запрещён" : !devices.videoinput.length ? "Камера не обнаружена" : "Камера выключена"}</b>
-              <span>{camStarting || camOn ? "Первый кадр появится через мгновение." : perm.cam === "denied" ? "Разрешите камеру в настройках сайта в браузере — войти можно и без видео." : !devices.videoinput.length ? "Войти можно без видео." : "Нажмите «Проверить камеру», чтобы увидеть себя до входа."}</span>
+              <span>{camStarting || camOn ? "Первый кадр появится через мгновение." : perm.cam === "denied" ? "Вы можете войти без видео." : !devices.videoinput.length ? "Войти можно без видео." : "Нажмите «Проверить камеру», чтобы увидеть себя до входа."}</span>
             </div>
           )}
         </div>, previewHost)}

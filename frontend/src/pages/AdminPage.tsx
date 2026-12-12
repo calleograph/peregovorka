@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import "./adminNav.css";
+import { useFocusOnMount } from "../useInitialFocus";
 import { ADMIN_DOCS, helpUrl } from "../help/docs";
-import { useLocation } from "react-router-dom";
-import { tabFromSearch } from "../navMenu";
+import { useLocation, useNavigate } from "react-router-dom";
+import { nextIndex, tabFromSearch } from "../navMenu";
 import { focusAnchor } from "../focusAnchor";
 import { api } from "../api";
 import { collapseAll, expandAll, initialCollapsed, saveCollapsed, toggleGroup } from "../adminNav";
@@ -155,6 +157,7 @@ const GROUPS: Group[] = [
 
 /** Дополнительные слова для поиска по меню: технические названия остаются в подсказках, а не в названиях разделов. */
 const KEYWORDS: Record<string, string> = {
+  updates: "обновление сервер версия docker containerd резервная копия базы резервные копии бэкап backup восстановление дамп",
   restore: "восстановление найти материалы перенос хранилища записи стенограммы протоколы паспорт manifest сканирование диск потерялись не отображаются",
   network: "порты межсетевой экран firewall nat udp tcp livekit публикация интернет reverse proxy turn stun доступность сеть",
   config_backup: "экспорт импорт настройки перенос восстановление архив бэкап пароль секреты", system: "состояние здоровье сервисы проблемы", system_tech: "cpu память ядро asr rtf тайминги обслуживание очистка", ldap: "active directory ad ldaps домен каталог", ca: "сертификат ssl tls корневой",
@@ -163,24 +166,58 @@ const KEYWORDS: Record<string, string> = {
   public_api: "ключи токены интеграции rest webhook scopes права swagger openapi", video: "видеозапись egress mp4 запись видео экран качество 720p 1080p квота", sip: "телефония asterisk звонок атс инструкция порты rtp журнал вызовов", sip_policy: "телефония политика лимит звонков запрещённые направления перебор", bitrix24: "битрикс портал должность подразделение фото аватарка сотрудники профиль webhook", journal: "события ошибки лог", audit: "аудит действия", privacy: "cookie данные политика", site: "название логотип favicon цвет тема оформление брендинг организация контакты поддержка документы политика согласие соглашение персональные данные", screen: "показ экрана трансляция", users: "учётные записи сотрудники", rooms: "переговорки комнаты ссылки",
 };
 
+const normalize = (text: string) => text.toLowerCase().replace(/ё/g, "е");
+const pages = GROUPS.flatMap((g) => g.pages.map((p) => ({
+  ...p, group: g.title,
+  title: normalize(p.label),
+  keywords: normalize(`${p.label} ${KEYWORDS[p.id] ?? ""}`),
+})));
+const ids = pages.map((p) => p.id);
+
+/** Совпадения в названии важнее служебных слов и названия группы. Enter открывает первый результат. */
+export function findSections(query: string) {
+  const needle = normalize(query.trim());
+  if (!needle) return null;
+  const words = needle.split(/\s+/);
+  const matches = (text: string) => words.every((word) => text.includes(word));
+  return pages.flatMap((page) => {
+    if (!matches(page.keywords + " " + normalize(page.group))) return [];
+    const rank = page.title.startsWith(needle) ? 0 : matches(page.title) ? 1 : matches(page.keywords) ? 2 : 3;
+    return [{ ...page, rank }];
+  }).sort((a, b) => a.rank - b.rank);
+}
+
 export default function AdminPage({ version }: { version: string }) {
-  const ids = GROUPS.flatMap((g) => g.pages.map((p) => p.id));
   const location = useLocation();
+  const navigate = useNavigate();
   const [tab, setTab] = useState(() => tabFromSearch(location.search, ids) ?? (() => { const t = sessionStorage.getItem("adminTab"); return t && ids.includes(t) ? t : "system"; })());
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => initialCollapsed(GROUPS.map((g) => g.title), GROUPS.find((g) => g.pages.some((p) => p.id === tab))?.title));
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => initialCollapsed(GROUPS.map((g) => g.title), pages.find((p) => p.id === tab)?.group));
   const [q, setQ] = useState("");
-  const needle = q.trim().toLowerCase();
-  const found = needle ? GROUPS.flatMap((g) => g.pages.filter((p) => `${p.label} ${g.title} ${KEYWORDS[p.id] ?? ""}`.toLowerCase().includes(needle)).map((p) => ({ id: p.id, label: p.label, group: g.title }))) : null;
+  const [selected, setSelected] = useState(0);
+  const found = findSections(q);
+  const result = found?.[selected];
+  const toggle = useRef<HTMLButtonElement>(null);
+  const focusSearch = useFocusOnMount<HTMLDivElement>();
+  const search = (value: string) => { setQ(value); setSelected(0); };
   const [navOpen, setNavOpen] = useState(false);                     // узкий экран: список разделов свёрнут в одну кнопку с названием текущего
   const setGroups = (s: Set<string>) => { setCollapsed(s); saveCollapsed(s); };
   // переход к странице (из мастера настройки, верхнего меню) раскрывает её раздел, чтобы пункт не оказался скрытым
-  const pick = (t: string) => {
+  const pick = (t: string, fromUrl = false) => {
     if (t !== tab && !confirmLeave()) return;
+    if (navOpen) toggle.current?.focus({ preventScroll: true });
     setNavOpen(false);
+    search("");
     setTab(t);
+    if (t !== tab) window.scrollTo(0, 0);
+    if (!fromUrl && t !== tab) {
+      const params = new URLSearchParams(location.search);
+      params.set("tab", t);
+      params.delete("focus");
+      navigate({ search: params.toString() }, { replace: true });
+    }
     try { sessionStorage.setItem("adminTab", t); } catch { /* ignore */ }
-    const g = GROUPS.find((x) => x.pages.some((p) => p.id === t));
-    if (g) setCollapsed((c) => { if (!c.has(g.title)) return c; const n = new Set(c); n.delete(g.title); saveCollapsed(n); return n; });
+    const group = pages.find((p) => p.id === t)?.group;
+    if (group && collapsed.has(group)) setGroups(toggleGroup(collapsed, group));
   };
   // переход из мастера первоначальной настройки (страница могла быть уже открыта)
   useEffect(() => {
@@ -188,11 +225,11 @@ export default function AdminPage({ version }: { version: string }) {
     window.addEventListener("admin:goto", on);
     return () => window.removeEventListener("admin:goto", on);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [tab, location.search, navOpen, collapsed]);
   // переход из верхнего меню (/admin?tab=…) при уже открытой странице
   useEffect(() => {
     const t = tabFromSearch(location.search, ids);
-    if (t) pick(t);
+    if (t) pick(t, true);
     const f = new URLSearchParams(location.search).get("focus");
     if (f && /^[\w-]{1,80}$/.test(f)) focusAnchor(f);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -203,9 +240,9 @@ export default function AdminPage({ version }: { version: string }) {
     const f = () => api.admin.attention().then((a) => setAttn(a.counts.critical + a.counts.warning)).catch(() => undefined);
     void f(); const t = window.setInterval(f, 60000); return () => window.clearInterval(t);
   }, []);
-  const page = GROUPS.flatMap((g) => g.pages).find((p) => p.id === tab);
+  const page = pages.find((p) => p.id === tab);
   // прокрутка меню сохраняется при уходе со страницы администрирования и возврате; выбранный пункт всегда в видимой области меню
-  const navRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const n = navRef.current;
     if (!n) return;
@@ -215,45 +252,71 @@ export default function AdminPage({ version }: { version: string }) {
     return () => n.removeEventListener("scroll", save);
   }, []);
   useEffect(() => {
-    const n = navRef.current, a = n?.querySelector<HTMLElement>("[aria-current='page']");
+    const n = navRef.current;
+    const a = n?.querySelector<HTMLElement>(found ? '[aria-selected="true"]' : '[aria-current="page"]');
     if (!n || !a) return;
     const nr = n.getBoundingClientRect(), ar = a.getBoundingClientRect();                    // только внутри меню: scrollIntoView прокрутил бы и страницу
     if (ar.top < nr.top) n.scrollTop -= nr.top - ar.top + 8;
     else if (ar.bottom > nr.bottom) n.scrollTop += ar.bottom - nr.bottom + 8;
-  }, [tab]);
+  }, [tab, q, selected, navOpen]);
   return (
     <section>
-      <div className="row"><h1>Администрирование</h1><div className="spacer" /><span className="muted small">Версия: {version || "—"}</span></div>
+      <div className="admin-title"><h1>Администрирование</h1><span className="muted small">Версия: {version || "—"}</span></div>
       <div className="admin-layout">
-        <nav ref={navRef} className={`admin-nav ${navOpen ? "nav-open" : ""}`} aria-label="Разделы администрирования">
-          <button type="button" className="nav-toggle" aria-expanded={navOpen} onClick={() => setNavOpen((o) => !o)}>
+        <nav className={`admin-nav ${navOpen ? "nav-open" : ""}`} aria-label="Разделы администрирования"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+            if (q) { e.preventDefault(); search(""); }
+            else if (navOpen) { setNavOpen(false); toggle.current?.focus(); }
+          }}>
+          <button type="button" ref={toggle} className="nav-toggle" aria-expanded={navOpen} onClick={() => setNavOpen((o) => !o)}>
             <span className="muted small">Раздел</span>{page && <Icon name={ADMIN_ICONS[page.id]} size={18} className="nav-ico" />}<b>{page?.label ?? "—"}</b><Icon name="chevronD" size={16} className="chev" />
           </button>
-          <input type="search" className="nav-search" placeholder="Найти раздел…" aria-label="Поиск по разделам администрирования" value={q} onChange={(e) => setQ(e.target.value)}
-                 onKeyDown={(e) => { if (e.key === "Enter" && found?.length) { pick(found[0].id); setQ(""); } if (e.key === "Escape") setQ(""); }} />
-          {found && (
-            <div className="nav-found" role="list">
-              {found.length === 0 && <div className="muted small">Ничего не найдено</div>}
-              {found.map((x) => <button key={x.id} role="listitem" className={tab === x.id ? "active" : ""} onClick={() => { pick(x.id); setQ(""); }}><Icon name={ADMIN_ICONS[x.id]} size={18} className="nav-ico" /><span className="nav-label">{x.label}<span className="muted small nav-sub">{x.group}</span></span></button>)}
+          <div className="nav-toolbar" ref={navOpen ? focusSearch : undefined}>
+            <div className="nav-query">
+              <Icon name="search" size={16} />
+              <input type="search" className="nav-search" placeholder="Найти раздел" aria-label="Поиск по разделам администрирования"
+                role="combobox" aria-autocomplete="list" aria-expanded={!!found?.length} aria-controls={found?.length ? "nav-matches" : undefined}
+                aria-activedescendant={result ? `nav-match-${result.id}` : undefined}
+                value={q} onChange={(e) => search(e.target.value)}
+                onKeyDown={(e) => {
+                  if (!found || !result || e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") { e.preventDefault(); pick(result.id); }
+                  if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSelected(nextIndex(e.key, selected, found.length) ?? selected);
+                  }
+                }} />
             </div>
-          )}
-          <div className="nav-tools" role="group" aria-label="Все разделы меню" hidden={!!found}>
-            <button type="button" className="icon-btn" onClick={() => setGroups(expandAll())} title="Развернуть все разделы" aria-label="Развернуть все разделы"><Icon name="expandAll" size={16} /></button>
-            <button type="button" className="icon-btn" onClick={() => setGroups(collapseAll(GROUPS.map((g) => g.title)))} title="Свернуть все разделы" aria-label="Свернуть все разделы"><Icon name="collapseAll" size={16} /></button>
+            {!found && <div className="nav-tools" role="group" aria-label="Все разделы меню">
+              <button type="button" className="icon-btn" onClick={() => setGroups(expandAll())} title="Развернуть все разделы" aria-label="Развернуть все разделы"><Icon name="expandAll" size={16} /></button>
+              <button type="button" className="icon-btn" onClick={() => setGroups(collapseAll(GROUPS.map((g) => g.title)))} title="Свернуть все разделы" aria-label="Свернуть все разделы"><Icon name="collapseAll" size={16} /></button>
+            </div>}
           </div>
-          {!found && GROUPS.map((g, gi) => {
-            const open = !collapsed.has(g.title);
-            return (
-              <div key={g.title} className={`nav-group ${open ? "open" : ""}`}>
-                <h2><button type="button" className="nav-head" aria-expanded={open} aria-controls={`navg-${gi}`} onClick={() => setGroups(toggleGroup(collapsed, g.title))}
-                            title={open ? "Свернуть раздел" : "Развернуть раздел"}><Icon name="chevronD" size={14} className="chev" /><span>{g.title}</span></button></h2>
-                <div id={`navg-${gi}`} className="nav-items" hidden={!open}>
-                  {g.pages.map((p) => <button key={p.id} className={tab === p.id ? "active" : ""} aria-current={tab === p.id ? "page" : undefined} onClick={() => pick(p.id)}>
-                    <Icon name={ADMIN_ICONS[p.id]} size={18} className="nav-ico" /><span className="nav-label">{p.label}</span>{p.id === "system" && attn > 0 && <span className="nav-badge" aria-label={`требует внимания: ${attn}`}>{attn}</span>}</button>)}
+          <div className="nav-list" ref={navRef}>
+            {found && <div role="status" className={found.length ? "sr-only" : "nav-empty muted"}>
+              {found.length ? `Найдено разделов: ${found.length}` : "Разделов не найдено. Попробуйте другое название или аббревиатуру, например SMTP."}
+            </div>}
+            {!!found?.length && <div id="nav-matches" className="nav-found" role="listbox" aria-label="Найденные разделы">
+              {found.map((x, i) => <button key={x.id} id={`nav-match-${x.id}`} type="button" role="option" tabIndex={-1}
+                aria-selected={selected === i} aria-current={tab === x.id ? "page" : undefined} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(x.id)}>
+                <Icon name={ADMIN_ICONS[x.id]} size={18} className="nav-ico" /><span className="nav-label">{x.label}<span className="muted small nav-sub">{x.group}</span></span>
+              </button>)}
+            </div>}
+            {!found && GROUPS.map((g, gi) => {
+              const open = !collapsed.has(g.title);
+              return (
+                <div key={g.title} className={`nav-group ${open ? "open" : ""}`}>
+                  <h2><button type="button" className="nav-head" aria-expanded={open} aria-controls={`navg-${gi}`} onClick={() => setGroups(toggleGroup(collapsed, g.title))}
+                              title={open ? "Свернуть раздел" : "Развернуть раздел"}><Icon name="chevronD" size={14} className="chev" /><span>{g.title}</span></button></h2>
+                  <div id={`navg-${gi}`} className="nav-items" hidden={!open}>
+                    {g.pages.map((p) => <button key={p.id} className={tab === p.id ? "active" : ""} aria-current={tab === p.id ? "page" : undefined} onClick={() => pick(p.id)}>
+                      <Icon name={ADMIN_ICONS[p.id]} size={18} className="nav-ico" /><span className="nav-label">{p.label}</span>{p.id === "system" && attn > 0 && <span className="nav-badge" aria-label={`требует внимания: ${attn}`}>{attn}</span>}</button>)}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </nav>
         <div style={{ minWidth: 0 }}>
           {ADMIN_DOCS[tab] && <p className="admin-doc"><a href={helpUrl(ADMIN_DOCS[tab])} target="_blank" rel="noopener noreferrer">Инструкция к этому разделу</a></p>}

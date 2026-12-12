@@ -28,19 +28,22 @@
 
 /* карточка-плитка: кнопки справа на уровне значка, название и статус — отдельной строкой на всю ширину (названия не рвутся посреди слова);
    теги и нижняя строка прижаты вниз и стоят на одной линии у соседних карточек ряда */
-.rc-cell .rc-actions { align-items: center; top: 22px; }
+.rc-cell .rc-actions { align-items: center; top: 19px; right: 16px; }
 .rc-cell .rc-top { flex-direction: column; gap: 10px; padding-right: 0; }
 .rc-cell .rc-title { width: 100%; flex: none; }
-.rc-cell .rc-title h2 { overflow-wrap: break-word; hyphens: manual; }
+.rc-cell .rc-title h2 { overflow-wrap: anywhere; hyphens: manual; }
 .rc-cell .rc-desc { min-height: 0; }
 .rc-cell .rc-tags { margin-top: auto; } .rc-cell .rc-foot { margin-top: 0; }
 /* «Предстоящие встречи»: статус слева, кнопки справа; длинное название переносится и не накрывается */
 .upc-top .rc-actions.inline { margin: -4px -4px -4px 0; flex: none; }
-.upc-top .upc-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upc-top .upc-status { min-width: 0; white-space: normal; }
 .upc-foot .upc-kind { flex: 0 1 auto; }
 .upc-row-act .rc-actions.inline { gap: 6px; }
 @media (max-width: 520px) {
-  .rc-actions .iconbtn, .iconbtn.lc { width: 32px; height: 32px; }
-  .rc-cell .rc-actions { top: 23px; }
+  .rc-actions, .rc-actions .lc-group { gap: 4px; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .rc-actions .iconbtn { width: 40px; height: 40px; }
+  .rc-cell .rc-actions { top: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .iconbtn.lc { transition: none; } .iconbtn.lc.done { transform: none; } }

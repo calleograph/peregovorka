@@ -1,8 +1,10 @@
 """Общее для живых сценариев презентации: что видит сам сервер звонков (участники, права, дорожки) и перехватчики страницы (getUserMedia, токен входа)."""
+import os
+
 from livekit import api as lkapi
 from livekit.protocol import models as _m
 
-LK_URL, LK_KEY, LK_SECRET = "http://127.0.0.1:7880", "devkey", "s" * 40
+LK_URL, LK_KEY, LK_SECRET = f"http://127.0.0.1:{os.environ.get('LIVE_LK_PORT', '7880')}", "devkey", "s" * 40
 
 # счётчик вызовов getUserMedia и запись ответов входа в комнату (identity, токен, имя комнаты LiveKit)
 INIT_HOOKS = r"""

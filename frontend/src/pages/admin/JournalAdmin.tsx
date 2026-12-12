@@ -41,6 +41,7 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
   const [confirm, setConfirm] = useState<"selected" | "matching" | "purge" | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
   const [dense, setDense] = useState(() => { try { return localStorage.getItem("pg:journalDense") === "1"; } catch { return false; } });
+  const [pixel, setPixel] = useState(() => { try { return localStorage.getItem("pg:journalPixel") === "1"; } catch { return false; } });
 
   useEffect(() => { const t = window.setTimeout(() => setQ(text), 300); return () => window.clearTimeout(t); }, [text]);
 
@@ -225,9 +226,13 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
       {note && <div className="alert ok" role="status">{note} <button className="btn mini ghost" onClick={() => setNote("")}>Закрыть</button></div>}
       {err && <div className="alert error" role="alert">{err}</div>}
 
-      <label className="check dense-toggle"><input type="checkbox" checked={dense} onChange={(e) => { setDense(e.target.checked); try { localStorage.setItem("pg:journalDense", e.target.checked ? "1" : "0"); } catch { /* не запомнится */ } }} />
-        <span className="check-body">Компактно</span></label>
-      <div className={`journal-scroll ${dense ? "dense" : ""}`}>
+      <div className="row dense-toggle">
+        <label className="check"><input type="checkbox" checked={dense} onChange={(e) => { setDense(e.target.checked); try { localStorage.setItem("pg:journalDense", e.target.checked ? "1" : "0"); } catch { /* не запомнится */ } }} />
+          <span className="check-body">Компактно</span></label>
+        <label className="check"><input type="checkbox" checked={pixel} onChange={(e) => { setPixel(e.target.checked); try { localStorage.setItem("pg:journalPixel", e.target.checked ? "1" : "0"); } catch { /* не запомнится */ } }} />
+          <span className="check-body">Пиксельный шрифт</span></label>
+      </div>
+      <div className={`journal-scroll${dense ? " dense" : ""}${pixel ? " pixel" : ""}`}>
         <table className="table journal-table">
           <thead><tr><th className="c-chk" scope="col"><span className="sr-only">Выбор события</span></th><th>Время</th><th>Уровень</th><th>Категория</th><th>Событие</th><th>Пользователь</th><th>Комната</th><th>IP</th><th>Браузер и ОС</th><th>Сообщение</th></tr></thead>
           <tbody>
@@ -236,7 +241,12 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
                 <tr className={`${selected.has(r.id) ? "sel" : ""} lv-${r.level}`} onClick={() => setOpen(open === r.id ? null : r.id)}>
                   <td className="c-chk" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={selected.has(r.id)} onChange={() => undefined} onClick={(e) => toggle(r.id, e.shiftKey)} aria-label={`Выбрать запись ${r.id}`} /></td>
-                  <td className="nowrap">{time(r.at)}</td>
+                  <td className="nowrap">
+                    <button className="cell-link" type="button" aria-expanded={open === r.id}
+                            aria-label={`Событие ${time(r.at)}. ${open === r.id ? "Скрыть подробности" : "Показать подробности"}`}>
+                      {time(r.at)}
+                    </button>
+                  </td>
                   <td><span className={`lvl ${r.level}`}>{LEVEL_LABEL[r.level] ?? r.level}</span></td>
                   <td><Cell field="category" value={r.category} label={CATEGORY_LABEL[r.category]} onPick={pick} /></td>
                   <td><Cell field="event" value={r.event} onPick={pick} /></td>
@@ -244,7 +254,7 @@ export default function JournalAdmin({ onOpenSettings }: { onOpenSettings?: () =
                   <td><Cell field="room" value={r.room} onPick={pick} /></td>
                   <td><Cell field="ip" value={r.ip} onPick={pick} /></td>
                   <td className="small"><Cell field="client" value={r.client} onPick={pick} /></td>
-                  <td className="msg small">{r.message ?? ""}</td>
+                  <td className="journal-message small">{r.message ?? ""}</td>
                 </tr>
                 {open === r.id && (
                   <tr className="detail"><td colSpan={10}>

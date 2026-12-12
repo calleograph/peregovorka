@@ -17,7 +17,7 @@ async def main():
         await A.wait_for("!!document.querySelector('.pj-video')", 20)
         g = await A.js(GEO)
         S.check("слева заглушка «камера выключена», а не пустой прямоугольник", "Камера" in g["ph"] and g["prev"] is not None, g["ph"][:80])
-        await A.js("[...document.querySelectorAll('.precheck button')].filter(b=>/Разрешить доступ/.test(b.textContent)).forEach(b=>b.click())"); await asyncio.sleep(1)
+        await A.js("document.querySelector('.pc-perm button')?.click()"); await asyncio.sleep(1)
         S.check("камера включается кнопкой «Проверить камеру»", await A.js("(()=>{const b=[...document.querySelectorAll('.precheck button')].find(b=>/Проверить камеру/.test(b.textContent));if(!b)return false;b.click();return true})()"))
         S.check("в предпросмотре идёт видео", await A.wait_for("(()=>{const v=document.querySelector('.pj-video-el');return !!v&&!v.hidden&&v.videoWidth>0})()", 15))
         for w, h in ((1366, 768), (1920, 1080)):

@@ -1,0 +1,71 @@
+.admin-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 16px;
+}
+.admin-title h1 { font-size: 24px; margin: 0; }
+
+/* Поле поиска и кнопка закрытия остаются на месте при прокрутке длинного списка. */
+.admin-layout .admin-nav {
+  flex-flow: column nowrap;
+  gap: 8px;
+  overflow: visible;
+  padding: 0;
+  scrollbar-gutter: auto;
+}
+.admin-nav .nav-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+}
+.admin-nav .nav-toolbar {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.admin-nav .nav-query { position: relative; min-width: 0; flex: 1; }
+.admin-nav .nav-query > svg {
+  color: var(--muted);
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.admin-nav .nav-search { margin: 0; padding: 8px 8px 8px 36px; min-height: 40px; font-size: 14px; }
+.admin-nav .nav-tools { gap: 0; width: auto; margin: 0; }
+.admin-nav .icon-btn { width: 36px; height: 40px; color: var(--muted); }
+.admin-nav .nav-head { text-transform: none; font-size: 14px; letter-spacing: normal; }
+.admin-nav .nav-group + .nav-group { margin-top: 4px; }
+.admin-nav .nav-items button, .admin-nav .nav-found button { padding: 8px; gap: 8px; font-size: 14px; }
+.admin-nav .nav-items .active { box-shadow: inset 3px 0 var(--accent); }
+.admin-nav .nav-found [aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--link);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.admin-nav .nav-empty { padding: 8px; font-size: 14px; }
+@media (max-width: 860px) {
+  .admin-title h1 { font-size: 20px; }
+  .admin-nav .nav-toggle { flex: none; }
+  .admin-nav .nav-toggle b { white-space: normal; overflow-wrap: anywhere; }
+  .admin-nav .nav-search { min-height: 44px; font-size: 16px; }
+  .admin-nav .icon-btn { width: 44px; height: 44px; }
+  .admin-nav .nav-found button { min-height: 44px; }
+}
+@media (min-width: 861px) and (max-width: 1024px) {
+  .admin-nav .nav-query > svg { left: 8px; }
+  .admin-nav .nav-search { padding-left: 28px; }
+}
+@media (max-width: 680px) {
+  /* На телефоне нижняя панель приложения закреплена над содержимым. */
+  .admin-layout .admin-nav.nav-open {
+    max-height: clamp(180px, calc(100dvh - 200px - env(safe-area-inset-bottom, 0px)), 70dvh);
+  }
+}

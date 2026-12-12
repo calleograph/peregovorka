@@ -7,7 +7,11 @@ import { Icon, type IconName } from "./Icons";
 import { adminHref } from "../navMenu";
 
 function RailLink({ to, end, icon, children }: { to: string; end?: boolean; icon: IconName; children: ReactNode }) {
-  return <NavLink to={to} end={end} className="rail-item" title={String(children)}><Icon name={icon} size={22} /><span>{children}</span></NavLink>;
+  return <NavLink to={to} end={end} className={to === "/" ? "rail-item rail-home" : "rail-item"} title={String(children)}>
+    <Icon name={icon} size={22} />
+    <span className="rail-long">{children}</span>
+    {to === "/" && <span className="rail-short">Комнаты</span>}
+  </NavLink>;
 }
 
 /** Левая узкая панель разделов (на телефоне — нижняя полоса). «Чаты» — кнопка со счётчиком; «Админ» — сразу «Обзор» администрирования (без промежуточного меню). */

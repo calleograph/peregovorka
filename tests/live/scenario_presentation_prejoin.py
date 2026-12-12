@@ -87,7 +87,7 @@ async def main():
         room_name = await R.js("window.__join && window.__join.livekit_room")
         await asyncio.sleep(8)
         st = await lk_state(room_name)
-        lead = next((v for k, v in st.items() if v["name"] == "Администратор"), None)
+        lead = st.get(await R.js("window.__join.identity"))
         S.check("сервер звонков: выбрано «Выключен» — микрофон руководителя НЕ включился", lead is not None and "mic" not in lead["tracks"], str(lead))
         S.check("предварительно проверенная камера доехала до комнаты", lead is not None and "cam" in lead["tracks"], str(lead))
         labels = await R.js("[...document.querySelectorAll('.rbtn')].map(b=>b.getAttribute('aria-label')+(b.disabled?'[off]':''))")
@@ -95,6 +95,8 @@ async def main():
         S.check("зритель видит число зрителей и руководителя (презентация работает)", await A.wait_for("document.querySelectorAll('.tile').length>=1", 20))
         await R.close()
 
+        # После закрытия вкладки прошлое подключение ещё может числиться в LiveKit.
+        # Проверяем дорожки именно нового подключения по identity из ответа на вход.
         # ------------------------------------------------------------------------------ руководитель: микрофон включён
         R = S.Client("lead2", "root", "root-pass", 9564)
         await R.start()
@@ -104,7 +106,7 @@ async def main():
         S.check("руководитель вошёл со включённым микрофоном", await click_join(R))
         await asyncio.sleep(8)
         st = await lk_state(room_name)
-        lead = next((v for k, v in st.items() if v["name"] == "Администратор"), None)
+        lead = st.get(await R.js("window.__join.identity"))
         S.check("сервер звонков: выбрано «Включён» — микрофон руководителя опубликован", lead is not None and "mic" in lead["tracks"], str(lead))
         await R.shot("leader-in-room")
         await R.close()
