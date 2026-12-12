@@ -1,6 +1,10 @@
 package org.peregovorka.android
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.peregovorka.android.data.Server
@@ -148,5 +152,55 @@ class ServerApiTest {
         assertNull(st.cookie("s1")); assertNull(st.trust("s1"))
         assertEquals("/api/v1/auth/logout", web.takeRequest().path)
         assertEquals("/api/v1/desktop/forget", web.takeRequest().path)
+    }
+
+    @Test fun `два одновременных 401 возобновляют сеанс один раз и оба запроса завершаются`() = runTest {
+        st.setCookie("s1", "old"); st.setTrust("s1", "trust-1")
+        val attempts = AtomicInteger()
+        web.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/desktop/resume" -> if (attempts.incrementAndGet() == 1)
+                    json("""{"token":"trust-2"}""").addHeader("Set-Cookie", "vm_session=fresh; Path=/")
+                    else json("{}", 401)
+                request.getHeader("Cookie") != "vm_session=fresh" -> json("{}", 401)
+                request.path == "/api/v1/auth/me" -> json("""{"user":{"id":"u"},"csrf_token":"new-csrf"}""")
+                request.path == "/api/v1/rooms" -> json("""[{"id":"r","name":"Тест"}]""")
+                else -> json("""{"items":[]}""")
+            }
+        }
+        val rooms = async { api.rooms() }
+        val upcoming = async { api.upcoming() }
+        assertEquals("r", rooms.await().single().id)
+        assertTrue(upcoming.await().isEmpty())
+        assertEquals(1, attempts.get())
+        assertEquals("trust-2", st.trust("s1"))
+        assertEquals("new-csrf", st.csrf("s1"))
+        assertEquals(6, web.requestCount)
+    }
+
+    @Test fun `временная недоступность каталога не означает выход из аккаунта`() = runTest {
+        st.setCookie("s1", "old"); st.setTrust("s1", "trust-1")
+        web.enqueue(json("{}", 401))
+        web.enqueue(json("""{"detail":{"message":"Каталог недоступен"}}""", 503).setHeader("Retry-After", "30"))
+        val err = assertFailsWith<ApiError> { api.rooms() }
+        assertEquals(503, err.status); assertEquals(30, err.retryAfter)
+        assertEquals("trust-1", st.trust("s1"))
+    }
+
+    @Test fun `некорректный ответ и обрыв при передаче данных не завершают приложение`() = runTest {
+        web.enqueue(json("<html>Заглушка</html>"))
+        assertEquals("invalid_response", assertFailsWith<ApiError> { api.rooms() }.code)
+        web.enqueue(json("{}").setHeader("Content-Length", "50").setHeader("Connection", "close"))
+        assertEquals("network", assertFailsWith<ApiError> { api.join("r", null) }.code)
+    }
+
+    @Test fun `выход с истёкшей сессией отзывает токен без создания новой сессии`() = runTest {
+        st.setCookie("s1", "old"); st.setTrust("s1", "trust-1")
+        web.enqueue(json("{}", 401)); web.enqueue(MockResponse().setResponseCode(204)); web.enqueue(MockResponse().setResponseCode(204))
+        api.logout()
+        assertEquals("/api/v1/auth/logout", web.takeRequest().path)
+        assertEquals("/api/v1/desktop/forget", web.takeRequest().path)
+        assertEquals(2, web.requestCount)
+        assertNull(st.trust("s1"))
     }
 }

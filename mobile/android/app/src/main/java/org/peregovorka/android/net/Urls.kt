@@ -14,8 +14,9 @@ fun normalizeServerUrl(raw: String, allowLocalHttp: Boolean = false): String? {
     val local = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2"
     val scheme = u.scheme?.lowercase()
     if (scheme != "https" && !(scheme == "http" && allowLocalHttp && local)) return null
+    if (u.port != -1 && u.port !in 1..65535) return null
     val port = if (u.port == -1 || (scheme == "https" && u.port == 443) || (scheme == "http" && u.port == 80)) "" else ":${u.port}"
-    val h = if (host.contains(':')) "[$host]" else host
+    val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
     return "$scheme://$h$port"
 }
 

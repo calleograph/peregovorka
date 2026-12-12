@@ -3,7 +3,9 @@ package org.peregovorka.android.net
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -20,7 +22,6 @@ import org.peregovorka.android.BuildConfig
 import org.peregovorka.android.data.*
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Ошибка запроса к серверу. `code` — машинный код из ответа (например, `wrong_password`), `message` — готовый текст для человека. */
@@ -40,7 +41,7 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { c ->
     c.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) { if (!c.isCancelled) c.resumeWithException(e) }
-        override fun onResponse(call: Call, response: Response) { c.resume(response) }
+        override fun onResponse(call: Call, response: Response) { c.resume(response) { _, value, _ -> value.close() } }
     })
 }
 
@@ -48,6 +49,7 @@ private val JSON_MT = "application/json".toMediaType()
 
 /** Клиент API одного сервера. Cookie сессии и CSRF-токен берёт из [Store]; при 401 один раз пробует войти по токену доверенного устройства. */
 class ServerApi(val server: Server, private val store: Sessions, private val userAgent: String) {
+    private val sessionLock = Mutex()
     private val base get() = server.url + "/api/v1"
     private val cookieName: String get() = store.cookieName(server.id)
 
@@ -61,8 +63,21 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
         return b
     }
 
+    // Сервер мог прислать только заголовки. При обрыве во время чтения OkHttp тоже выбрасывает IOException.
+    private suspend fun Response.readText(): String = try {
+        withContext(Dispatchers.IO) { body.string() }
+    } catch (_: IOException) {
+        throw ApiError(0, "network", "Связь с сервером прервалась. Проверьте подключение и повторите попытку.")
+    }
+
+    private fun <T> decode(type: DeserializationStrategy<T>, text: String): T = try {
+        AppJson.decodeFromString(type, text)
+    } catch (_: IllegalArgumentException) {
+        throw ApiError(200, "invalid_response", "Не удалось прочитать ответ сервера. Повторите попытку.")
+    }
+
     private suspend fun error(r: Response): ApiError {
-        val text = withContext(Dispatchers.IO) { r.body?.string().orEmpty() }
+        val text = r.readText()
         var code: String? = null
         var msg = ""
         runCatching {
@@ -94,13 +109,19 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
         var r = once()
         if (r.code == 401) {
             r.close()
-            if (!resume()) throw SessionExpired()
+            // У чата и списка участников сессия истекает одновременно. Одноразовый токен обменивает
+            // первый запрос, остальные повторяют своё действие с уже обновлённой сессией.
+            sessionLock.withLock {
+                val current = store.cookie(server.id)
+                val refreshed = current != null && r.request.header("Cookie") != "$cookieName=$current"
+                if (!refreshed && !resume()) throw SessionExpired()
+            }
             r = once()
             if (r.code == 401) { r.close(); throw SessionExpired() }
         }
         r.use {
             if (!it.isSuccessful) throw error(it)
-            return withContext(Dispatchers.IO) { it.body?.string().orEmpty() }
+            return it.readText()
         }
     }
 
@@ -109,7 +130,7 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
         val r = exec(builder("/desktop/info", false).get().build())
         r.use {
             if (!it.isSuccessful) throw ApiError(it.code, "not_peregovorka", "По этому адресу нет сервера Peregovorka.")
-            val text = withContext(Dispatchers.IO) { it.body?.string().orEmpty() }
+            val text = it.readText()
             val i = runCatching { AppJson.decodeFromString(ServerInfo.serializer(), text) }.getOrNull()
             if (i == null || i.product != "peregovorka") throw ApiError(200, "not_peregovorka", "По этому адресу нет сервера Peregovorka.")
             if (i.api > SUPPORTED_API) throw ApiError(200, "server_too_new", "Сервер использует более новую версию протокола. Обновите приложение.")
@@ -126,15 +147,16 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
     suspend fun adoptCookie(cookie: String): Boolean {
         val r = exec(builder("/auth/me", false).header("Cookie", "$cookieName=$cookie").get().build())
         r.use {
-            if (!it.isSuccessful) return false
-            val me = runCatching { AppJson.decodeFromString(MeDto.serializer(), withContext(Dispatchers.IO) { it.body?.string().orEmpty() }) }.getOrNull() ?: return false
+            if (it.code == 401 || it.code == 403) return false
+            if (!it.isSuccessful) throw error(it)
+            val me = decode(MeDto.serializer(), it.readText())
             store.setCookie(server.id, cookie); store.setCsrf(server.id, me.csrf)
             return true
         }
     }
 
     suspend fun me(): MeDto {
-        val me = AppJson.decodeFromString(MeDto.serializer(), authed("GET", "/auth/me"))
+        val me = decode(MeDto.serializer(), authed("GET", "/auth/me"))
         store.setCsrf(server.id, me.csrf)
         return me
     }
@@ -151,25 +173,27 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
         val token = store.trust(server.id) ?: return false
         val body = AppJson.encodeToString(JsonObject.serializer(), JsonObject(mapOf("token" to JsonPrimitive(token))))
         val req = builder("/desktop/resume", false).header("X-Peregovorka-Desktop", "1").post(body.toRequestBody(JSON_MT)).build()
-        val r = try { exec(req) } catch (_: ApiError) { return false }     // сеть недоступна: токен сохраняем, пробуем позже
+        val r = exec(req)
         r.use {
             if (it.code == 401) { store.setTrust(server.id, null); return false }
+            if (it.code == 429 || it.code >= 500) throw error(it)
             if (!it.isSuccessful) return false
             val cookie = setCookieValue(it, cookieName) ?: return false
             // Токен одноразовый: сервер уже забрал его и прислал следующий (null — срок кончился, дальше только вход паролем). Не сохранить его значит потерять вход.
-            val next = runCatching { AppJson.parseToJsonElement(withContext(Dispatchers.IO) { it.body?.string().orEmpty() }).jsonObject }.getOrNull()
-            if (next != null && "token" in next) store.setTrust(server.id, next["token"]?.jsonPrimitive?.contentOrNull)
+            val next = decode(JsonObject.serializer(), it.readText())
+            if ("token" in next) store.setTrust(server.id, (next["token"] as? JsonPrimitive)?.contentOrNull)
             // CSRF новой сессии в этом ответе нет, он приходит только из /auth/me; без него следующий POST получил бы 403
-            return runCatching { adoptCookie(cookie) }.getOrDefault(false)
+            return adoptCookie(cookie)
         }
     }
 
     /** Есть ли что-то для входа без пароля (cookie или токен доверенного устройства). */
     fun hasCredentials(): Boolean = store.cookie(server.id) != null || store.trust(server.id) != null
 
-    suspend fun logout() {
+    suspend fun logout() = sessionLock.withLock {
         val token = store.trust(server.id)
-        runCatching { authed("POST", "/auth/logout") }
+        // При выходе не создаём новую сессию взамен истёкшей и отзываем действующий токен.
+        runCatching { exec(builder("/auth/logout", true).post("".toRequestBody(JSON_MT)).build()).close() }
         if (token != null) runCatching {
             val body = AppJson.encodeToString(JsonObject.serializer(), JsonObject(mapOf("token" to JsonPrimitive(token))))
             exec(builder("/desktop/forget", false).header("X-Peregovorka-Desktop", "1").post(body.toRequestBody(JSON_MT)).build()).close()
@@ -178,23 +202,23 @@ class ServerApi(val server: Server, private val store: Sessions, private val use
     }
 
     // ── данные ───────────────────────────────────────────────────────────────────────────
-    suspend fun rooms(): List<RoomDto> = AppJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(RoomDto.serializer()), authed("GET", "/rooms"))
-    suspend fun upcoming(): List<UpcomingItem> = AppJson.decodeFromString(UpcomingDto.serializer(), authed("GET", "/rooms/upcoming")).items
+    suspend fun rooms(): List<RoomDto> = decode(kotlinx.serialization.builtins.ListSerializer(RoomDto.serializer()), authed("GET", "/rooms"))
+    suspend fun upcoming(): List<UpcomingItem> = decode(UpcomingDto.serializer(), authed("GET", "/rooms/upcoming")).items
 
     suspend fun join(roomId: String, password: String?): JoinDto {
         val body = AppJson.encodeToString(JsonObject.serializer(), JsonObject(if (password.isNullOrEmpty()) emptyMap() else mapOf("password" to JsonPrimitive(password))))
-        return AppJson.decodeFromString(JoinDto.serializer(), authed("POST", "/rooms/$roomId/join", body))
+        return decode(JoinDto.serializer(), authed("POST", "/rooms/$roomId/join", body))
     }
 
     suspend fun leave(meetingId: String) { runCatching { authed("POST", "/meetings/$meetingId/leave") } }
 
-    suspend fun hands(meetingId: String): List<HandDto> = AppJson.decodeFromString(HandsDto.serializer(), authed("GET", "/meetings/$meetingId/hands")).hands
+    suspend fun hands(meetingId: String): List<HandDto> = decode(HandsDto.serializer(), authed("GET", "/meetings/$meetingId/hands")).hands
     suspend fun setHand(meetingId: String, raised: Boolean) {
         authed("POST", "/meetings/$meetingId/hand", """{"raised":$raised}""")
     }
 
     suspend fun chat(meetingId: String, afterId: Long = 0): ChatPage =
-        AppJson.decodeFromString(ChatPage.serializer(), authed("GET", "/meetings/$meetingId/chat" + if (afterId > 0) "?after_id=$afterId" else ""))
+        decode(ChatPage.serializer(), authed("GET", "/meetings/$meetingId/chat" + if (afterId > 0) "?after_id=$afterId" else ""))
     suspend fun sendChat(meetingId: String, text: String) {
         val body = AppJson.encodeToString(JsonObject.serializer(), JsonObject(mapOf("text" to JsonPrimitive(text))))
         authed("POST", "/meetings/$meetingId/chat", body)

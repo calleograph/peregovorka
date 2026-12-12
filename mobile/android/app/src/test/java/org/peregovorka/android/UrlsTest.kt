@@ -28,6 +28,12 @@ class UrlsTest {
         assertNull(normalizeServerUrl("localhost"))          // без точки в имени и не localhost-режим
     }
 
+    @Test fun `порт проверяется до подключения и IPv6 получает ровно одну пару скобок`() {
+        assertNull(normalizeServerUrl("https://meeting.example.org:0"))
+        assertNull(parseMeetingLink("https://meeting.example.org:65536/rooms/main"))
+        assertEquals("https://[2001:db8::1]:8443", normalizeServerUrl("https://[2001:db8::1]:8443"))
+    }
+
     @Test fun `http разрешён только для локального адреса в отладке`() {
         assertEquals("http://10.0.2.2:8004", normalizeServerUrl("http://10.0.2.2:8004", allowLocalHttp = true))
         assertNull(normalizeServerUrl("http://meeting.example.org", allowLocalHttp = true))

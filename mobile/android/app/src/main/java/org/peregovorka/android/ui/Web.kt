@@ -24,6 +24,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import org.peregovorka.android.data.Server
 import org.peregovorka.android.data.Store
+import org.peregovorka.android.net.ApiError
 
 /** Путь страницы сайта, которая сама по себе открывает конференцию: в приложении её ведёт нативный экран (звук, служба переднего плана), а не WebView. */
 private val ROOM_PATH = Regex("^/rooms/([A-Za-z0-9._~-]{1,120})$")
@@ -91,13 +92,20 @@ fun LoginScreen(server: Server, cookieName: String, onCookie: suspend (String) -
     val ctx = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
     BackHandler { if (web?.canGoBack() == true) web?.goBack() else onBack() }
+    var loginError by remember(server.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(server.id) {
         val cm = CookieManager.getInstance()
         cm.removeAllCookies(null)      // чужая прежняя сессия не должна подхватиться
         while (true) {
             delay(1000)
             val v = cm.getCookie(server.url)?.split(";")?.map { it.trim() }?.firstOrNull { it.startsWith("$cookieName=") }?.substringAfter('=')
-            if (!v.isNullOrEmpty() && onCookie(v)) break
+            try {
+                if (!v.isNullOrEmpty() && onCookie(v)) break
+                loginError = null
+            } catch (e: ApiError) {
+                loginError = e.message
+                delay((e.retryAfter ?: 5).coerceIn(1, 300) * 1000L)
+            }
         }
     }
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -105,6 +113,7 @@ fun LoginScreen(server: Server, cookieName: String, onCookie: suspend (String) -
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "К списку серверов") }
             Column { Text("Вход", style = MaterialTheme.typography.titleMedium); Text(server.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        loginError?.let { Banner(it) }
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { c -> secureWebView(c, server.url, { openExternal(ctx, it) }).also { w -> web = w; w.loadUrl(server.url + "/") } },

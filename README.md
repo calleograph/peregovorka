@@ -25,7 +25,7 @@ Peregovorka — система видеовстреч, которую орган
 - Протокол вместо ручного конспекта: решения, задачи «кто, что, срок», открытые вопросы.
 - Встречи с внешними участниками по гостевой ссылке.
 - Трансляции для зрителей по ссылке и параллельно на внешних площадках.
-- Единое место для материалов встреч с правами и сроками хранения.
+- Поиск по всей доступной истории встреч по названию комнаты или имени участника. Для материалов действуют права доступа и сроки хранения.
 - Переписка сотрудников внутри организации.
 
 ## Основные возможности
@@ -137,11 +137,11 @@ sudo ./scripts/smoke-test.sh
 ### Windows и Linux
 
 <!-- desktop-release:start -->
-**Версия 1.6.0** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.6.0) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.6.0/SHA256SUMS.txt)
+**Версия 1.7.0** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.7.0) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/SHA256SUMS.txt)
 
-- **[Peregovorka-Setup-1.6.0.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.6.0/Peregovorka-Setup-1.6.0.exe)** — установка для себя, без прав администратора
-- **[Peregovorka-1.6.0-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.6.0/Peregovorka-1.6.0-x64.msi)** — для развёртывания в организации (групповые политики)
-- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.6.0_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.6.0/peregovorka_1.6.0_amd64.deb)
+- **[Peregovorka-Setup-1.7.0.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/Peregovorka-Setup-1.7.0.exe)** — установка для себя, без прав администратора
+- **[Peregovorka-1.7.0-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/Peregovorka-1.7.0-x64.msi)** — для развёртывания в организации (групповые политики)
+- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.7.0_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/peregovorka_1.7.0_amd64.deb)
 
 Несколько серверов организаций в одном окне, трей и уведомления, оформление «Стекло». Для Windows установщики пока не подписаны сертификатом издателя: при первом запуске Windows может показать SmartScreen — «Подробнее» → «Выполнить в любом случае». Для Linux пакеты ставятся и обновляются через APT, подпись репозитория проверяет сам apt ([docs/LINUX.md](docs/LINUX.md)).
 <!-- desktop-release:end -->
@@ -149,11 +149,11 @@ sudo ./scripts/smoke-test.sh
 ### Android
 
 <!-- android-release:start -->
-**Версия 0.1.9** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/android-v0.1.9) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/android-v0.1.9/SHA256SUMS.txt)
+**Версия 0.2.0** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/android-v0.2.0) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/android-v0.2.0/SHA256SUMS.txt)
 
-- **[Peregovorka-0.1.9-android.apk](https://github.com/calleograph/peregovorka/releases/download/android-v0.1.9/Peregovorka-0.1.9-android.apk)** — установка вручную (Android 8.0 и новее; для аккуратного вида разделов нужен сервер 0.49.6 или новее)
+- **[Peregovorka-0.2.0-android.apk](https://github.com/calleograph/peregovorka/releases/download/android-v0.2.0/Peregovorka-0.2.0-android.apk)** — установка вручную (Android 8.0 и новее; для аккуратного вида разделов нужен сервер 0.49.6 или новее)
 
-Приложение подключается к серверу вашей организации (адрес сообщает администратор), вход выполняет сам сервер. APK подписан постоянным ключом организации: следующие версии ставятся поверх с сохранением данных (0.1.9 ставится поверх 0.1.7, 0.1.6, 0.1.5 и 0.1.4; переход с 0.1.3 и ранее — один раз через удаление прежней версии). Проверено на эмуляторах Android 10, 14 и 16 в CI (клавиатура, вход в конференцию с настоящим LiveKit, фон и возврат, плавающее окно встречи, показ своего экрана) и автотестами клиента; **звонок с камерой и микрофоном на настоящем телефоне и работа с живым сервером ещё не проверены**. Версии для iPhone и iPad нет.
+Приложение подключается к серверу вашей организации (адрес сообщает администратор), вход выполняет сам сервер. APK подписан постоянным ключом организации: следующие версии ставятся поверх с сохранением данных (0.2.0 ставится поверх 0.1.9, 0.1.8, 0.1.7, 0.1.6, 0.1.5 и 0.1.4; переход с 0.1.3 и ранее — один раз через удаление прежней версии). Проверено на эмуляторах Android 10, 14 и 16 в CI (клавиатура, вход в конференцию с настоящим LiveKit, фон и возврат, плавающее окно встречи, показ своего экрана) и автотестами клиента; **звонок с камерой и микрофоном на настоящем телефоне и работа с живым сервером ещё не проверены**. Версии для iPhone и iPad нет.
 <!-- android-release:end -->
 
 ## Где инструкции и техническая документация
@@ -190,7 +190,7 @@ flowchart LR
   B -.-> I["AD, почта, хранилища,<br/>языковая модель"]
 ```
 
-Обновление: **Администрирование → Система → Обновления и версии → Обновить проект** или `sudo ./scripts/update.sh`, [Как обновить и откатить](https://github.com/calleograph/peregovorka/wiki/Как-обновить-и-откатить). Резервные копии: `sudo scripts/backup.sh --full`, [Резервирование и восстановление](https://github.com/calleograph/peregovorka/wiki/Архитектура-Резервирование-и-восстановление).
+Обновление: **Администрирование → Система → Обновления и версии → Обновить проект** или `sudo ./scripts/update.sh`, [Как обновить и откатить](https://github.com/calleograph/peregovorka/wiki/Как-обновить-и-откатить). Для создания резервной копии выполните `sudo scripts/backup.sh --full`. Для пробного восстановления доверенного дампа без остановки сервера используйте `sudo scripts/restore.sh <файл.dump> --check`. Подробнее в разделе [Резервирование и восстановление](https://github.com/calleograph/peregovorka/wiki/Архитектура-Резервирование-и-восстановление).
 
 - [Вики](https://github.com/calleograph/peregovorka/wiki): руководства, архитектура, решение проблем, справочники.
 - [Указатель документов](docs/README.md): техническая документация репозитория.
