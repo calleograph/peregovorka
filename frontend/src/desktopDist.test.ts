@@ -12,8 +12,8 @@ describe("ссылка на приложение для Windows в подвал�
   it("README показывает тот же установщик", () => {
     expect(readFileSync(resolve(__dirname, "../../README.md"), "utf8")).toContain(`[Peregovorka-Setup-${DESKTOP_VERSION}.exe](${DESKTOP_SETUP_URL})`);
   });
-  it("в подвале ссылка скрыта внутри самого приложения Windows", () => {
+  it("кнопка Windows ведёт на установщик из общего подвала", () => {
     const src = readFileSync(resolve(__dirname, "components/ProductInfo.tsx"), "utf8");
-    expect(src).toMatch(/!desktop && <>[\s\S]*DESKTOP_SETUP_URL/);
+    expect(src).toContain("href={DESKTOP_SETUP_URL}");
   });
 });

@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Modal } from "./Dialogs";
 import HelpDialog from "./HelpDialog";
 import { useSite } from "../site";
-import { desktop } from "../desktop";
+import { Icon } from "./Icons";
 import { ANDROID_RELEASE_URL, ANDROID_VERSION } from "../androidDist";
 import { DESKTOP_LINUX_URL, DESKTOP_SETUP_URL, DESKTOP_VERSION } from "../desktopDist";
 import { PROJECT_URL } from "../projectUrl";
@@ -67,6 +67,7 @@ export function AboutDialog({ info, onClose }: { info: BuildInfo | null; onClose
 /** Спокойный подвал рабочих страниц: слева — организация (или название системы), версия, документы и помощь; справа — сведения о проекте Peregovorka. */
 export function AppFooter({ info }: { info: BuildInfo | null }) {
   const [open, setOpen] = useState(false);
+  const [iphone, setIphone] = useState(false);
   const [help, setHelp] = useState(false);
   const site = useSite();
   return (
@@ -80,10 +81,42 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
             {site.footer_text && <><span className="sep" aria-hidden>·</span><span>{site.footer_text}</span></>}
             {site.org.url && <><span className="sep" aria-hidden>·</span><a href={site.org.url} target="_blank" rel="noopener noreferrer">{site.org.url.replace(/^https?:\/\//, "")}</a></>}
           </span>
-          <span><a href={PROJECT_URL} target="_blank" rel="noopener noreferrer">Peregovorka (open source)</a>{!desktop && <><span className="sep" aria-hidden>·</span><a href={DESKTOP_SETUP_URL} rel="noopener noreferrer" title={`Скачать установщик Peregovorka для Windows ${DESKTOP_VERSION}`}>Приложение для Windows {DESKTOP_VERSION}</a><span className="sep" aria-hidden>·</span><a href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title="Установка в Ubuntu и Debian из репозитория APT">для Linux</a></>}<span className="sep" aria-hidden>·</span><a href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={`Страница выпуска Peregovorka для Android ${ANDROID_VERSION}: файл APK и контрольные суммы`}>Приложение для Android {ANDROID_VERSION}</a><span className="sep" aria-hidden>·</span><a href={CHANGELOG_URL} target="_blank" rel="noopener noreferrer">Что нового</a></span>
+          <div className="app-foot-tools">
+            <div className="app-foot-downloads" role="group" aria-label="Приложения Peregovorka">
+              <span>Скачать для</span>
+              <a className="app-foot-platform" href={DESKTOP_SETUP_URL} title={`Скачать установщик Windows ${DESKTOP_VERSION}`}>
+                <Icon name="windows" size={16} /> Windows
+              </a>
+              <a className="app-foot-platform" href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title="Установка в Ubuntu и Debian">
+                <Icon name="linux" size={18} /> Linux
+              </a>
+              <a className="app-foot-platform" href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={`Выпуск Android ${ANDROID_VERSION} с файлом APK`}>
+                <Icon name="android" size={18} /> Android
+              </a>
+            </div>
+            <button type="button" className="app-foot-platform" aria-haspopup="dialog" title="Добавить Peregovorka на экран «Домой»" onClick={() => setIphone(true)}>
+              <Icon name="smartphone" size={17} /> iPhone
+            </button>
+            <div className="app-foot-links">
+              <a href={PROJECT_URL} target="_blank" rel="noopener noreferrer">Peregovorka (open source)</a>
+              <a href={CHANGELOG_URL} target="_blank" rel="noopener noreferrer">Что нового</a>
+            </div>
+          </div>
           <AuthorCredit />
         </div>
       </footer>
+      {iphone && <Modal title="Переговорка на iPhone" onClose={() => setIphone(false)}>
+        <div className="iphone-setup">
+          <p>На iPhone доступна веб-версия. Добавьте её значок на экран «Домой».</p>
+          <ol>
+            <li>Откройте главную страницу вашей Переговорки в Safari.</li>
+            <li>Нажмите <b>«Поделиться»</b> и выберите <b>«На экран „Домой“»</b>. В Safari «Поделиться» может быть в меню страницы.</li>
+            <li>Если есть переключатель <b>«Открыть как веб-приложение»</b>, включите его. Нажмите <b>«Добавить»</b>.</li>
+          </ol>
+          <p>Затем открывайте Переговорку с нового значка.</p>
+          <button type="button" className="btn primary" onClick={() => setIphone(false)}>Понятно</button>
+        </div>
+      </Modal>}
       {open && <AboutDialog info={info} onClose={() => setOpen(false)} />}
       {help && <HelpDialog onClose={() => setHelp(false)} />}
     </>
