@@ -24,6 +24,7 @@ from .pipeline import Flags, ParticipantPipeline, is_user_microphone_track
 from .publisher import SegmentPublisher
 
 log = logging.getLogger("asr.worker")
+TRACK_RESTARTS = 3                                 # перезапусков конвейера одной дорожки после ошибки
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ class RoomWorker:
         self._streams: dict[str, asyncio.Task] = {}  # track sid -> задача конвейера
         self._sid_of: dict[str, str] = {}             # identity -> sid его текущего микрофонного трека: один конвейер на участника
         self._closing: set[asyncio.Task] = set()  # отменённые, но ещё не завершённые конвейеры
+        self._restarts: dict[str, int] = {}        # sid -> число перезапусков после сбоя конвейера
         self._joined_once = False
         self.connected = False
 
@@ -201,9 +203,32 @@ class RoomWorker:
                 await stream.aclose()
 
         task = asyncio.create_task(pipeline.run(frames()), name=f"track-{sid}")
-        task.add_done_callback(lambda t: HEALTH.fail("pipeline", t.exception()) if not t.cancelled() and t.exception() is not None else None)
+        task.add_done_callback(lambda t: self._track_done(t, rtc, track, sid, identity))
         self._streams[sid] = task
         log.info("Начата транскрибация трека", extra={"room": self.info.room_name, "identity": identity})
+
+    def _track_done(self, task: asyncio.Task, rtc, track, sid: str, identity: str) -> None:  # noqa: ANN001
+        """Завершившийся сам конвейер убирается из учёта: иначе _start_stream для этого sid молча выходит и участник
+        остаётся без стенограммы до переподключения. После ошибки конвейер перезапускается с паузой, не более TRACK_RESTARTS раз."""
+        if self._streams.get(sid) is not task:
+            return                                   # остановлен штатно (_stop_stream) или уже заменён
+        del self._streams[sid]
+        if self._sid_of.get(identity) == sid:
+            del self._sid_of[identity]
+        if task.cancelled() or task.exception() is None:
+            return
+        HEALTH.track_failed(task.exception())
+        n = self._restarts.get(sid, 0)
+        if n >= TRACK_RESTARTS or self._stop.is_set():
+            log.error("Транскрибация трека остановлена после повторных сбоев",
+                      extra={"room": self.info.room_name, "identity": identity, "restarts": n})
+            return
+        self._restarts[sid] = n + 1
+
+        def restart() -> None:
+            if not self._stop.is_set() and self.connected and identity not in self._sid_of:
+                self._start_stream(rtc, track, sid, identity)
+        asyncio.get_running_loop().call_later(2.0 * (n + 1), restart)
 
     def _stop_stream(self, sid: str) -> None:
         for ident, cur in list(self._sid_of.items()):

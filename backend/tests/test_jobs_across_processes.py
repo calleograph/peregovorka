@@ -86,3 +86,61 @@ def test_running_jobs_are_visible_cancellable_and_safe_from_other_processes(clie
         await a.mark_read(rec, 120)
         assert await b.recently_read(rec, 120)
     client.portal.call(scenario)
+
+
+def test_inline_auto_document_is_not_declared_interrupted(client, monkeypatch):
+    """Автопротокол после встречи, рассылка и задания API ждут документ на месте (run_tracked). Раньше прямой run_protocol не был
+    зарегистрирован, и recover_orphans через минуту ставил идущему документу «прервано перезапуском», а модель продолжала работать."""
+    _room, mid = meeting_with_two(client)
+    end_by_alice(client, mid)
+    app = client.app_obj
+    ps: ProtocolService = app.state.protocols
+    gate = asyncio.Event()
+
+    async def slow_generate(*a, **kw):
+        await gate.wait()
+        return "текст", {}
+    monkeypatch.setattr(ps, "_generate", slow_generate)
+
+    async def scenario():
+        pid = await ps.create_protocol_row(uuid.UUID(mid), "protocol", "auto", None)
+        t = asyncio.create_task(ps.run_tracked(pid))
+        await asyncio.sleep(0.3)
+        closed = await ps.recover_orphans()
+        async with app.state.bg_session_maker() as db:
+            during = (await db.get(Protocol, pid)).status
+        gate.set()
+        await t
+        return closed, during
+    closed, during = client.portal.call(scenario)
+    assert closed == 0 and during in ("pending", "running")
+
+
+def test_finalize_waits_for_asr_queue_to_drain(client, monkeypatch):
+    """Заключительные фразы: обработка встречи ждёт, пока ASR допишет очередь (по пульсу), но не бесконечно."""
+    import json as _json
+
+    app = client.app_obj
+    ps: ProtocolService = app.state.protocols
+    slept: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(s):
+        slept.append(s)
+        beats.pop(0) if beats else None
+        await app.state.redis.set("asr:heartbeat", _json.dumps(beats[0] if beats else {"queue_depth": 0}))
+        await real_sleep(0)
+    monkeypatch.setattr(protocols_mod.asyncio, "sleep", fake_sleep)
+
+    async def scenario():
+        await app.state.redis.set("asr:heartbeat", _json.dumps({"queue_depth": 3, "inference_busy": 1}))
+        await ps._settle_transcript()  # noqa: SLF001
+        n_busy = len(slept)
+        slept.clear()
+        await app.state.redis.set("asr:heartbeat", _json.dumps({"queue_depth": 0, "inference_busy": 0}))
+        await ps._settle_transcript()  # noqa: SLF001
+        return n_busy, len(slept)
+
+    beats = [{"queue_depth": 1}, {"queue_depth": 0}]
+    busy_sleeps, idle_sleeps = client.portal.call(scenario)
+    assert busy_sleeps >= 2 and idle_sleeps == 0

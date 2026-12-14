@@ -12,3 +12,45 @@ describe("пауза переподключения", () => {
     expect(backoffDelay(3, () => 1)).toBe(5200);
   });
 });
+
+describe("повтор при закрывающемся сокете", () => {
+  it("в вкладке остаётся один сокет, и stop() закрывает его", async () => {
+    const { vi } = await import("vitest");
+    const listeners: Record<string, () => void> = {};
+    const all: FakeWs[] = [];
+    class FakeWs {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((m: { data: string }) => void) | null = null;
+      onclose: ((e: { code: number }) => void) | null = null;
+      constructor() { all.push(this); }
+      send() { /* нет */ }
+      close() { this.readyState = 2; }
+    }
+    vi.useFakeTimers();
+    const t = globalThis as unknown as Record<string, (...a: unknown[]) => unknown>;     // таймеры берутся в момент вызова — уже поддельные
+    vi.stubGlobal("window", { addEventListener: (k: string, f: () => void) => { listeners[k] = f; }, removeEventListener() {},
+      setTimeout: (...a: unknown[]) => t.setTimeout(...a), clearTimeout: (...a: unknown[]) => t.clearTimeout(...a),
+      setInterval: (...a: unknown[]) => t.setInterval(...a), clearInterval: (...a: unknown[]) => t.clearInterval(...a) });
+    vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {}, visibilityState: "visible" });
+    vi.stubGlobal("location", { protocol: "https:", host: "x" });
+    vi.stubGlobal("WebSocket", FakeWs);
+    try {
+      const { LiveSocket } = await import("./liveSocket");
+      const s = new LiveSocket("m1", () => undefined, () => undefined);
+      s.start();
+      const a = all[0]; a.readyState = 1; a.onopen?.();
+      a.readyState = 2; listeners.online();          // связь вернулась, пока старый сокет ещё закрывается
+      const b = all[1]; b.readyState = 1; b.onopen?.();
+      a.readyState = 3; a.onclose?.({ code: 1006 }); // запоздалое закрытие старого: обработчик отвязан
+      vi.advanceTimersByTime(20_000);
+      expect(all).toHaveLength(2);
+      s.stop();
+      expect(all.filter((w) => w.readyState <= 1)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});

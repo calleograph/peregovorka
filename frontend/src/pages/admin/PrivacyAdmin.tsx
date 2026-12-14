@@ -65,7 +65,7 @@ export default function PrivacyAdmin() {
           <label className="check"><input type="checkbox" checked={!!draft.enabled} onChange={(e) => set("enabled", e.target.checked)} />
             <span className="check-body">Руководители комнат могут включать обезличивание<InfoTip>По умолчанию в комнате оно выключено; включает его руководитель комнаты в её настройках (вкладка «Встреча и запись» → «Обезличивание»).</InfoTip></span></label>
           <label className="check"><input type="checkbox" checked={!!draft.required} onChange={(e) => set("required", e.target.checked)} />
-            <span className="check-body">Обязательно для всех комнат<InfoTip>Комната не сможет его выключить. Если обезличивание не выполнится (например, не установлены модели), документ не формируется и текст в модель не отправляется.</InfoTip></span></label>
+            <span className="check-body">Обязательно для всех комнат<InfoTip>Комната не сможет его выключить. Если полный разбор не выполнится (например, не установлены модели), документ всё равно формируется: текст обезличивается по правилам, в документе появляется предупреждение.</InfoTip></span></label>
           <div className="cols">
             <label>Профиль по умолчанию
               <select value={String(draft.default_profile)} onChange={(e) => set("default_profile", e.target.value)}>

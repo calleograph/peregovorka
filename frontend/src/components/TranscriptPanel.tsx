@@ -2,7 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } fr
 import { transcriptionStoppedText } from "../recordingNotice";
 import { api, type Segment } from "../api";
 import { LiveBus, LiveSocket, type LiveEvent, type SocketStatus } from "../liveSocket";
-import { formatTime, mergeSegment, mergeSegments, transcriptCopyText } from "../transcript";
+import { fetchTranscript, formatTime, mergeSegment, mergeSegments, transcriptCopyText } from "../transcript";
 import { copyText } from "../util";
 import { useContextMenu, type MenuItem } from "./ContextMenu";
 import { chatSoundEnabled, playChatSound, setChatSoundEnabled } from "../chatSound";
@@ -107,11 +107,13 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
 
   useEffect(() => {
     let cancelled = false;
+    let lastId = 0;     // последний id, полученный по REST: после переподключения догружается только новое, а длинная встреча не обрывается на первых 2000 репликах
     setSegments([]);
     const load = () => {
       bus.resync(); // чат и доска тоже догружают пропущенное
       if (guest) return Promise.resolve(); // стенограмма гостю не отдаётся
-      return api.transcript(meetingId).then((t) => { if (!cancelled) setSegments((cur) => mergeSegments(cur, t.segments)); }).catch(() => undefined);
+      return fetchTranscript((after) => api.transcript(meetingId, after), lastId)
+        .then((t) => { if (cancelled) return; lastId = t.lastId; setSegments((cur) => mergeSegments(cur, t.segments)); }).catch(() => undefined);
     };
     const sock = new LiveSocket(meetingId, (e) => {
       if (e.type === "segment") setSegments((cur) => mergeSegment(cur, e.segment));

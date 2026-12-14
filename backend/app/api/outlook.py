@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 import secrets
 import uuid
@@ -49,6 +50,8 @@ async def _addin_user(request: Request, db: AsyncSession | None = None) -> Sessi
         if u is None or not u.is_active:
             await ol.revoke(request.app.state.redis, _bearer(request))
             su = None
+        elif su.is_admin and not u.last_is_admin:                          # права администратора сняты: токен их больше не даёт
+            su = dataclasses.replace(su, is_admin=False)
     if su is None:
         raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Нужен вход: токен надстройки истёк или не выдан."})
     r = request.app.state.redis
@@ -162,7 +165,7 @@ async def refresh(request: Request, db: AsyncSession = Depends(get_db)):
     cfg = await _cfg(request, db)
     if not cfg.enabled or not ol.allowed(cfg, su):
         raise HTTPException(status_code=403, detail="Создавать конференции из Outlook вам не разрешено.")
-    new = await ol.refresh_token(request.app.state.redis, _bearer(request), cfg.token_ttl_hours)
+    new = await ol.refresh_token(request.app.state.redis, _bearer(request), cfg.token_ttl_hours, su=su)
     if new is None:
         raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Срок входа истёк: войдите снова."})
     return Response('{"token":"%s","expires_in":%d}' % new, media_type="application/json", headers={"Cache-Control": "no-store"})

@@ -335,8 +335,8 @@ def create_app(
         app.state.chat_files = protocols.chat_files
         app.state.journal = journal
         app.state.sip_routing.journal = journal
-        meetings_svc.on_started = lambda mid: asyncio.get_running_loop().create_task(app.state.sip_routing.on_meeting_started(mid))
-        meetings_svc.on_ended_extra = lambda mid: asyncio.get_running_loop().create_task(app.state.sip_routing.on_meeting_ended(mid))
+        meetings_svc.on_started = lambda mid: protocols.spawn(app.state.sip_routing.on_meeting_started(mid), f"sip-start-{mid}")  # spawn хранит ссылку: голую задачу мог собрать сборщик мусора
+        meetings_svc.on_ended_extra = lambda mid: protocols.spawn(app.state.sip_routing.on_meeting_ended(mid), f"sip-end-{mid}")
         app.state.profiles = profiles
         mail = MailService(settings_svc, ca)
         delivery = DeliveryService(bg_sm, settings_svc, mail, protocols, directory, settings.link_base, journal)

@@ -27,3 +27,28 @@ describe("transcript", () => {
     expect(text).toContain("Алиса: добрый день");
   });
 });
+
+describe("стенограмма длинной встречи", () => {
+  it("догружает все страницы после 2000 реплик и продолжает с последнего id", async () => {
+    const { fetchTranscript } = await import("./transcript");
+    const rows = Array.from({ length: 4500 }, (_, i) => ({ id: i + 1 }));
+    const asked: number[] = [];
+    const page = async (after: number) => {
+      asked.push(after);
+      const segs = rows.filter((r) => r.id > after).slice(0, 2000);
+      return { segments: segs as never[], has_more: segs.length === 2000 && segs[segs.length - 1].id < rows.length };
+    };
+    const t = await fetchTranscript(page);
+    expect(t.segments).toHaveLength(4500);
+    expect(t.lastId).toBe(4500);
+    expect(asked).toEqual([0, 2000, 4000]);
+    expect((await fetchTranscript(page, t.lastId)).segments).toHaveLength(0);
+  });
+
+  it("пакетное слияние не дублирует и упорядочивает по времени", async () => {
+    const { mergeSegments } = await import("./transcript");
+    const s = (uid: string, id: number, t: string) => ({ uid, id, started_at: t }) as never;
+    const out = mergeSegments([s("b", 2, "2026-01-01T10:00:02Z")], [s("a", 1, "2026-01-01T10:00:01Z"), s("b", 2, "2026-01-01T10:00:02Z"), s("a", 1, "2026-01-01T10:00:01Z")]);
+    expect(out.map((x: { uid: string }) => x.uid)).toEqual(["a", "b"]);
+  });
+});

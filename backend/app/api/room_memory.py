@@ -273,7 +273,7 @@ async def feedback(room_id: uuid.UUID, request: Request, body: dict = Body(...),
 async def ask(room_id: uuid.UUID, request: Request, body: dict = Body(...), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)) -> dict:
     """Вопрос к истории: код выбирает до 40 подходящих событий из ДОСТУПНЫХ пользователю встреч, модель отвечает только по ним со ссылками [E…].
     В модель уходят формулировки событий без цитат и имён; при обезличивании комнаты — после обезличивания. Без модели — только найденные события."""
-    from ..privacy.policy import document_privacy  # noqa: PLC0415
+    from ..privacy.policy import room_privacy  # noqa: PLC0415
     from ..services.llm_choice import resolve_llm  # noqa: PLC0415
 
     question = " ".join(str(body.get("question") or "").split())[:400]
@@ -298,18 +298,17 @@ async def ask(room_id: uuid.UUID, request: Request, body: dict = Body(...), su: 
         out["note"] = "Языковая модель недоступна — показаны найденные события."
         return out
     an_cfg = await ps._svc.get(db, "anonymizer")
-    do_anon, an_profile = document_privacy(an_cfg, room, None)
+    an_profile = room_privacy(an_cfg, room)[1]       # в модель — всегда после обезличивания, независимо от настроек комнаты
     await release(db)
     kind_word = {"mention": "обсуждение", "decision": "решение", "task": "поручение", "proposal": "предложение", "question": "вопрос"}
     ctx = "\n".join(f"[{k}] {e.at.strftime('%d.%m.%Y')} · тема «{titles.get(e.thread, '')}» · {kind_word[e.kind]}: {e.text}"
                     + (f" (срок: {e.deadline})" if e.deadline else "") for k, e in refs.items())
     user = f"ВОПРОС: {question}\n\nСОБЫТИЯ:\n{ctx}"
     try:
-        if do_anon:
-            user = await ps.mask_session(an_cfg, an_profile, [], lambda anon: anon.process(user).text)
+        user = await ps.mask_session(an_cfg, an_profile, [], lambda anon: anon.process(user).text)
         llm = ps.llm.client(choice.settings, ca_file=ps._ca(), transport=ps._transports.get("llm"), purpose="map")
         r = await llm.complete(ASK_SYSTEM, user, max_tokens=700)
-        out.update(answer=r.text.strip()[:3000], basis="ai", anonymized=do_anon)
+        out.update(answer=r.text.strip()[:3000], basis="ai", anonymized=True)
     except Exception as exc:  # noqa: BLE001 — без модели вопрос всё равно полезен: найденные события
         out["note"] = f"Модель не ответила ({type(exc).__name__}) — показаны найденные события."
     async with ps._sm() as db2:

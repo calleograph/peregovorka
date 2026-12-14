@@ -100,6 +100,9 @@ async def ws_endpoint(ws: WebSocket):
             await ws.close(code=4401)
             return
         su = SessionUser.from_session(sid, data)
+        if su.must_change or su.must_totp:       # сессия только для смены пароля / настройки 2FA: события встреч ей не положены
+            await ws.close(code=4403)
+            return
         await ws.accept()
 
     hub = app.state.event_hub

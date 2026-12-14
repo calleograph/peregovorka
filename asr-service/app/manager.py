@@ -68,7 +68,7 @@ class SessionManager:
 
     async def run(self) -> None:
         """Цикл команд не должен умирать молча: сбой Redis — пауза и продолжение с той же позиции, а готовность службы честно показывает проблему."""
-        pause = 1.0
+        self._pause = 1.0
         while True:
             try:
                 await self._run_commands()
@@ -77,9 +77,9 @@ class SessionManager:
                 raise
             except Exception as exc:  # noqa: BLE001
                 self.commands_ok, self.commands_error = False, f"{type(exc).__name__}: {exc}"[:200]
-                log.warning("Сбой чтения команд Redis, повтор", extra={"error": type(exc).__name__, "pause_s": pause})
-                await asyncio.sleep(pause)
-                pause = min(pause * 2, 30.0)
+                log.warning("Сбой чтения команд Redis, повтор", extra={"error": type(exc).__name__, "pause_s": self._pause})
+                await asyncio.sleep(self._pause)
+                self._pause = min(self._pause * 2, 30.0)
 
     async def _run_commands(self) -> None:
         # Запоминаем позицию стрима ДО чтения hash — команды, пришедшие между, не теряются (идемпотентность). После сбоя продолжаем с запомненной: команды паузы не теряются.
@@ -95,6 +95,7 @@ class SessionManager:
             while True:
                 resp = await self._r.xread({CONTROL_STREAM: self._last_id}, block=2000, count=50)
                 self.commands_ok, self.commands_error = True, None
+                self._pause = 1.0              # после восстановления следующий сбой снова ждёт 1 с, а не накопленные 30 с
                 for _stream, messages in resp or []:
                     for msg_id, f in messages:
                         self._last_id = msg_id

@@ -18,6 +18,7 @@ from .conftest import login, make_room, make_settings, put_settings, running_app
 
 API = "/api/v1/rooms"
 TITLE_GOLD = {t["title"]: t["gold"] for m in mc.MEETINGS for t in m}
+SUMMARY_GOLD = {(t.get("summary") or "")[:160]: t["gold"] for m in mc.MEETINGS for t in m if t.get("summary")}
 
 
 def gold_llm(seen: list):
@@ -26,11 +27,13 @@ def gold_llm(seen: list):
         body = json.loads(req.content)
         user = body["messages"][-1]["content"]
         seen.append(user)
-        threads = dict(re.findall(r"^(T\d+) \| ([^|]+?) \|", user, re.M))
+        # текст приходит обезличенным: слово с опечаткой может стать «Лицо 1», поэтому эталон ищется и по сути темы
+        gold = lambda title, summary: TITLE_GOLD.get(title.strip()) or SUMMARY_GOLD.get(summary.strip()[:160])   # noqa: E731
+        threads = {t: gold(title, summary) for t, title, summary in re.findall(r"^(T\d+) \| ([^|]+?) \| ([^|\n]*)$", user, re.M)}
         links = []
-        for n, title, cands in re.findall(r"^(N\d+) \| ([^|]+?) \|.*кандидаты: (.*)$", user, re.M):
-            g = TITLE_GOLD.get(title.strip())
-            pick = next((c.strip() for c in cands.split(",") if c.strip() in threads and TITLE_GOLD.get(threads[c.strip()].strip()) == g), "new")
+        for n, title, summary, cands in re.findall(r"^(N\d+) \| ([^|]+?) \| ([^|]*?) \| кандидаты: (.*)$", user, re.M):
+            g = gold(title, summary)
+            pick = next((c.strip() for c in cands.split(",") if c.strip() in threads and threads[c.strip()] == g), "new")
             links.append({"topic": n, "thread": pick})
         links.append({"topic": "N1", "thread": "T999"}) if links else None            # чужой идентификатор должен быть отвергнут
         content = json.dumps({"links": links}, ensure_ascii=False)

@@ -6,6 +6,7 @@ import json
 import logging
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -18,6 +19,7 @@ log = logging.getLogger("asr.publisher")
 
 SEGMENTS_STREAM = "asr:segments"
 HEARTBEAT_KEY = "asr:heartbeat"
+BACKLOG_MAX = 5000      # реплик в памяти, пока Redis недоступен (~1 МБ); сверх — теряются самые старые, счётчик lost
 
 
 def _iso(ts: float) -> str:
@@ -29,6 +31,10 @@ class SegmentPublisher:
         self._r = redis
         self._model_info = model_info
         self._awaiting_first: set[str] = set()  # встречи, где ещё не было ни одной реплики
+        # Распознанный текст, который не удалось записать в Redis: раньше терялся при перезапуске Redis
+        self._backlog: deque[dict] = deque()
+        self._flush_lock = asyncio.Lock()       # публикация и пульс не дописывают одну реплику дважды
+        self.lost = 0
 
     async def record_timing(self, name: str, ms: float) -> None:
         """Метрика времени для админки (Redis-список timings:<имя>, те же правила, что у backend/services/timings.py)."""
@@ -63,12 +69,36 @@ class SegmentPublisher:
             "infer_ms": str(jr.infer_ms),
             "queue_ms": str(jr.queue_ms),
         }
-        await self._r.xadd(SEGMENTS_STREAM, fields, maxlen=100_000, approximate=True)
+        if len(self._backlog) >= BACKLOG_MAX:
+            self._backlog.popleft()
+            self.lost += 1
+        self._backlog.append(fields)
+        await self.flush()
+
+    @property
+    def backlog(self) -> int:
+        return len(self._backlog)
+
+    async def flush(self) -> None:
+        """Дописать отложенные реплики по порядку; при ошибке Redis оставить их до следующей попытки (публикация или пульс)."""
+        async with self._flush_lock:
+            while self._backlog:
+                try:
+                    await self._r.xadd(SEGMENTS_STREAM, self._backlog[0], maxlen=100_000, approximate=True)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("Redis недоступен: реплики ждут записи", extra={"backlog": len(self._backlog), "lost": self.lost, "error": type(exc).__name__})
+                    return
+                self._backlog.popleft()
 
 
-async def heartbeat_loop(redis: Redis, snapshot: Callable[[], dict], interval: float = 10.0, ttl: int = 30) -> None:
+async def heartbeat_loop(redis: Redis, snapshot: Callable[[], dict], interval: float = 10.0, ttl: int = 30,
+                         publisher: SegmentPublisher | None = None) -> None:
     while True:
         try:
+            if publisher is not None and publisher.backlog:
+                await publisher.flush()
             await redis.set(HEARTBEAT_KEY, json.dumps(snapshot()), ex=ttl)
         except asyncio.CancelledError:
             raise

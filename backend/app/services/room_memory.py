@@ -446,9 +446,9 @@ class MemoryService:
         await db.execute(delete(RoomThread).where(RoomThread.room_id == room_id, RoomThread.id.not_in(used)))
 
     async def _llm_links(self, room: Room, meeting_id: uuid.UUID, topics: list[dict], cands: dict[str, list[dict]], th_list: list[dict]) -> dict[str, str]:
-        """Одно обращение на встречу: названия и суть тем + кандидаты. Модель — та же, что строит карты; обезличивание — по правилам комнаты и сервера.
+        """Одно обращение на встречу: названия и суть тем + кандидаты. Модель — та же, что строит карты; текст в модель — всегда после обезличивания.
         Сбой или модель недоступна — {} (решит строгое правило кода)."""
-        from ..privacy.policy import document_privacy  # noqa: PLC0415
+        from ..privacy.policy import room_privacy  # noqa: PLC0415
         from .llm_choice import resolve_llm  # noqa: PLC0415
 
         ps = self.ps
@@ -459,7 +459,7 @@ class MemoryService:
                 if not choice.available:
                     return {}
                 an_cfg = await ps._svc.get(db, "anonymizer")
-                do_anon, an_profile = document_privacy(an_cfg, meeting.room, None)
+                an_profile = room_privacy(an_cfg, meeting.room)[1]       # в модель — всегда после обезличивания, независимо от настроек комнаты
                 await release(db)
             ids: list[str] = []
             for t in topics:
@@ -475,8 +475,7 @@ class MemoryService:
                 cs = [short[c["id"]] for c in cands[t["id"]] if c["id"] in short]
                 lines.append(f"N{i + 1} | {t['title']} | {(t.get('summary') or '')[:200]} | кандидаты: {', '.join(cs) or 'нет'}")
             user = "\n".join(lines)
-            if do_anon:
-                user = await ps.mask_session(an_cfg, an_profile, [], lambda anon: anon.process(user).text)
+            user = await ps.mask_session(an_cfg, an_profile, [], lambda anon: anon.process(user).text)
             llm = ps.llm.client(choice.settings, ca_file=ps._ca(), transport=ps._transports.get("llm"), purpose="map")
             r = await llm.complete(LINK_SYSTEM, user, json_schema=LINK_SCHEMA, max_tokens=900)
             allowed = {f"N{i + 1}": {short[c["id"]] for c in cands[t["id"]] if c["id"] in short} for i, t in enumerate(topics)}

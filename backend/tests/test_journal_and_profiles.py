@@ -148,7 +148,8 @@ def test_required_anonymization_cannot_be_switched_off_by_a_room(tmp_path, direc
         assert c.patch(f"/api/v1/rooms/{room['id']}/manage", json={"anonymize_profile": "strict"}).status_code == 422
 
 
-def test_failing_anonymizer_still_blocks_when_it_is_enabled(tmp_path, directory, monkeypatch):
+def test_failing_anonymizer_falls_back_to_rules_and_the_protocol_is_still_made(tmp_path, directory, monkeypatch):
+    """Обезличивание не останавливает протокол: полный разбор упал — разбор по правилам, предупреждение в документе, исходный текст в модель не уходит."""
     from app.privacy import engine
 
     calls, gen, _ = _app(tmp_path, directory)
@@ -156,17 +157,23 @@ def test_failing_anonymizer_still_blocks_when_it_is_enabled(tmp_path, directory,
         put_settings(c, "anonymizer", required=True)
         put_settings(c, "llm", enabled=True, type="openai", model="m", api_key="k")
         _room, mid = _meeting_with_text(c)
+        orig = engine.Anonymizer.process
 
         def broken(self, text):
-            raise engine.PrivacyError("verification_failed", "После обезличивания в тексте остался секрет: отправка остановлена.")
+            if type(self) is engine.Anonymizer:
+                raise RuntimeError("сбой разбора")
+            return orig(self, text)
         monkeypatch.setattr(engine.Anonymizer, "process", broken)
         got = _make_protocol(c, mid)
-        assert got["status"] == "failed" and calls["llm"] == [] and "остался секрет" in got["error"], "включённое обезличивание — fail closed"
+        assert got["status"] == "ready" and got["generation"]["anonymized"] is True, got
+        sent = _sent(calls)
+        assert "Qw3rty!2026xZ" not in sent and "db01.corp.local" not in sent and "бюджет" in sent
+        assert any("Полный разбор имён был недоступен" in w for w in got["warnings"]), got["warnings"]
 
 
-def test_secrets_never_reach_the_model_and_a_broken_check_blocks_the_request(tmp_path, directory, monkeypatch):
+def test_secrets_never_reach_the_model_even_when_checks_break(tmp_path, directory, monkeypatch):
     """Все пути в модель: без обезличивания пароль и токен из стенограммы и из инструкции всё равно скрыты; непредвиденный сбой обезличивания
-    или обязательной маскировки секретов — документ не создаётся, запрос в модель не уходит."""
+    или обязательной маскировки секретов документ не останавливает — срабатывает запасная маска, секреты в модель не уходят."""
     from app.integrations import llm as llm_mod
     from app.privacy import engine
 
@@ -184,15 +191,16 @@ def test_secrets_never_reach_the_model_and_a_broken_check_blocks_the_request(tmp
         def boom(_text):
             raise RuntimeError("сбой")
         monkeypatch.setattr(llm_mod, "mask_secrets", boom)
-        n = len(calls["llm"])
         got = _make_protocol(c, mid)
-        assert got["status"] == "failed" and len(calls["llm"]) == n and "пароли и ключи" in got["error"], got
+        sent = _sent(calls)
+        assert got["status"] == "ready" and "P@ssw0rd" not in sent and "ghp_abcdef" not in sent and "пятницу" in sent, "сбой точной проверки — грубая маска, без остановки"
         monkeypatch.undo()
 
         put_settings(c, "anonymizer", required=True)
         monkeypatch.setattr(engine.Anonymizer, "process", lambda self, text: boom(text))
         got = _make_protocol(c, mid)
-        assert got["status"] == "failed" and len(calls["llm"]) == n and "не отправлялся" in got["error"], "непредвиденная ошибка обезличивания — тоже отказ без отправки"
+        sent = _sent(calls)
+        assert got["status"] == "ready" and "P@ssw0rd" not in sent and "ghp_abcdef" not in sent, "и правила упали — обязательная маска секретов, документ сформирован"
 
 
 # ===================================================================================== API-профили

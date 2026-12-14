@@ -112,7 +112,7 @@ class JobRunner:
                         error = (cm.error if cm else None) or "Карта не сформирована"
             else:
                 pid = await self.ps.create_protocol_row(meeting_id, kind, actor, instruction, None)
-                await self.ps.run_protocol(pid)
+                await self.ps.run_tracked(pid)
                 async with self._sm() as db:
                     rec2 = await db.get(Protocol, pid)
                     if rec2 is not None and rec2.status == "ready":

@@ -107,6 +107,13 @@ export class LiveSocket {
   private open(): void {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     this.onStatus({ state: this.attempt === 0 && !this.everOpened ? "connecting" : "reconnecting", attempt: this.attempt });
+    // Прежний сокет мог быть ещё в CLOSING (повтор по online/visibilitychange): без отвязки его onclose планировал второе открытие,
+    // и в вкладке жили два сокета — двойные события, а один переживал stop().
+    const prev = this.ws;
+    if (prev) {
+      prev.onopen = prev.onmessage = prev.onclose = null;
+      if (prev.readyState < WebSocket.CLOSING) prev.close();
+    }
     const ws = new WebSocket(`${proto}://${location.host}/api/v1/ws${this.guestToken ? "?guest=1" : ""}`);
     this.ws = ws;
     const subscribe = () => ws.send(JSON.stringify({ type: "subscribe", meeting_id: this.meetingId }));

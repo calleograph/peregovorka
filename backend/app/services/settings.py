@@ -209,6 +209,11 @@ class AnonymizerSettings(_Group):
             term, cat, rep = str(t["term"]).strip(), str(t.get("category") or "custom"), str(t.get("replacement") or "").strip()
             if cat not in cats or len(term) > 200 or len(rep) > 100:
                 raise ValueError(f"Словарь, строка {i + 1}: категория из {', '.join(sorted(cats))}, термин до 200 знаков, замена до 100")
+            if term.startswith("re:"):
+                try:
+                    re.compile(term[3:])
+                except re.error as exc:
+                    raise ValueError(f"Словарь, строка {i + 1}: шаблон «re:» с ошибкой ({exc})") from None
             out.append({"term": term, "category": cat, "replacement": rep})
         if len(out) > 5000:
             raise ValueError("Словарь: не больше 5000 терминов")

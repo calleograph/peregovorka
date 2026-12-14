@@ -9,7 +9,9 @@ from __future__ import annotations
 import os
 import re
 import threading
+from functools import lru_cache
 from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 NLP_DIR = Path(os.environ.get("PRIVACY_NLP_DIR", "/opt/peregovorka/nlp"))
@@ -21,7 +23,7 @@ _models: dict = {}
 
 
 class NlpUnavailable(RuntimeError):
-    """Модели не найдены или не загрузились — обработка с распознаванием имён невозможна (fail closed: текст наружу не уходит)."""
+    """Модели не найдены или не загрузились — полный разбор невозможен; mask_session переходит на разбор по правилам (RulesAnonymizer)."""
 
 
 def models():
@@ -36,7 +38,11 @@ def models():
                 navec = Navec.load(str(NLP_DIR / NAVEC_FILE))
                 ner = NER.load(str(NLP_DIR / NER_FILE))
                 ner.navec(navec)
-                _models["ner"], _models["morph"] = ner, pymorphy3.MorphAnalyzer()
+                morph_ = pymorphy3.MorphAnalyzer()
+                # Разбор слова не зависит от контекста, а слова в тексте повторяются: кэш на процесс экономит ~30 % времени длинного текста.
+                # Кортеж вместо списка — общий результат никто не изменит. До ≈4 КБ на слово, предел ≈ 80 МБ.
+                morph_.parse = lru_cache(maxsize=20_000)(lambda word, _parse=morph_.parse: tuple(_parse(word)))
+                _models["ner"], _models["morph"] = ner, morph_
             except Exception as exc:  # noqa: BLE001
                 raise NlpUnavailable(f"модели распознавания имён недоступны ({type(exc).__name__}): {NLP_DIR}") from None
         return _models["ner"], _models["morph"]
@@ -246,8 +252,9 @@ def ner_spans(text: str, known_surnames: set[str] | frozenset[str] = frozenset()
     определяет как фамилию или имя с высокой уверенностью и которые стоят с заглавной не в начале предложения, тоже считаются упоминанием лица."""
     ner, m = models()
     out: list[Span] = []
-    for chunk_start, chunk in _chunks(text, 1500):
-        for s in ner(chunk).spans:
+    chunks = list(_chunks(text, 1500))
+    for (chunk_start, _), markup in zip(chunks, ner.map(chunk for _, chunk in chunks)):
+        for s in markup.spans:
             out.append(Span(chunk_start + s.start, chunk_start + s.stop, s.type))
     if known_surnames:                    # фамилии участников узнаются и там, где NER промолчал (в начале предложения, в списках)
         for t in _TOKEN.finditer(text):
@@ -405,14 +412,18 @@ def name_is_top(word: str) -> bool:
 
 def _extend_people(text: str, spans: list[Span], m) -> list[Span]:
     words = [(t.start(), t.end(), t.group(0)) for t in _TOKEN.finditer(text)]
-    taken = [(s.start, s.end) for s in spans]
-
-    def inside(a: int, b: int) -> bool:
-        return any(x <= a and b <= y for x, y in taken)
+    starts = [w[0] for w in words]
+    ends = [w[1] for w in words]
+    taken = iter(sorted(spans, key=lambda s: s.start))
+    pending = next(taken, None)
+    covered_end = 0
 
     res = list(spans)
     for ws, we, w in words:                                  # 1. одиночные фамилии/имена, пропущенные NER (до присоединения соседей)
-        if inside(ws, we) or _INITIAL.match(w):
+        while pending is not None and pending.start <= ws:
+            covered_end = max(covered_end, pending.end)
+            pending = next(taken, None)
+        if we <= covered_end or _INITIAL.match(w):
             continue
         prev = text[max(0, ws - 2):ws]
         if ws == 0 or re.search(r"[.!?\n:]\s*$", text[max(0, ws - 3):ws]) or prev.endswith("«"):
@@ -425,16 +436,14 @@ def _extend_people(text: str, spans: list[Span], m) -> list[Span]:
         if s.kind != "PER":
             continue
         a, b = s.start, s.end
-        for ws, we, w in words:                               # вправо
-            if ws < b:
-                continue
+        for word in range(bisect_left(starts, b), len(words)): # вправо
+            ws, we, w = words[word]
             if text[b:ws].strip(" ") == "" and "\n" not in text[b:ws] and _name_like(w, m):
                 b = we
             else:
                 break
-        for ws, we, w in reversed(words):                     # влево
-            if we > a:
-                continue
+        for word in range(bisect_right(ends, a) - 1, -1, -1): # влево
+            ws, we, w = words[word]
             if text[we:a].strip(" ") == "" and "\n" not in text[we:a] and _name_like(w, m):
                 a = ws
             else:

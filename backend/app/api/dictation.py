@@ -59,6 +59,9 @@ async def dictation(ws: WebSocket):
         await ws.close(code=4401)
         return
     su = SessionUser.from_session(sid_cookie, data)
+    if su.must_change or su.must_totp:
+        await ws.close(code=4403)
+        return
     async with app.state.session_maker() as db:
         cfg = await app.state.settings_svc.get(db, "chats")
     await ws.accept()

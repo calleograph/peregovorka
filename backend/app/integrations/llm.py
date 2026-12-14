@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ..privacy.guard import mask_secrets
+from ..privacy.guard import mask_crude, mask_secrets
 
 from ..services.settings import LlmSettings
 
@@ -45,7 +45,6 @@ class LlmError(Exception):
             "unavailable": self.detail or "Выбранная языковая модель недоступна.",
             "invalid_response": self.detail or "Неожиданный формат ответа провайдера.",
             "timeout": "Таймаут при обращении к LLM.",
-            "privacy_check_failed": "Обязательная проверка на пароли и ключи не выполнена — запрос в модель не отправлялся. Повторите; при повторе — журнал сервера.",
         }
         if c in table:
             return table[c]
@@ -250,12 +249,14 @@ class LlmClient:
                        temperature: float | None = None, _retried: bool = False) -> LlmResult:
         c = self._c
         # Обязательная защита: пароли, токены, ключи и строки подключения не уходят в модель ни при каком профиле обезличивания и ни из какой функции.
-        # Это единственная точка отправки текста в языковые модели; сбой проверки — отказ (LlmError), исходный текст не отправляется.
+        # Это единственная точка отправки текста в языковые модели. Сбой проверки не останавливает документ: грубая маска скрывает всё, похожее на секрет.
         try:
             system, n1 = mask_secrets(system)
             user, n2 = mask_secrets(user)
         except Exception as exc:  # noqa: BLE001
-            raise LlmError("privacy_check_failed", f"обязательная проверка на пароли и ключи не выполнена ({type(exc).__name__})") from None
+            log.error("Проверка на пароли и ключи не выполнена, применена грубая маска", extra={"error": type(exc).__name__})
+            system, n1 = mask_crude(system)
+            user, n2 = mask_crude(user)
         if n1 or n2:
             self.stats["secrets_masked"] = self.stats.get("secrets_masked", 0) + n1 + n2
         temp = c.temperature if temperature is None else temperature

@@ -40,6 +40,11 @@ Backend подтверждает (`XACK`) сообщение только пос
 ASR раз в 10 с пишет ключ `asr:heartbeat` (JSON: `model_loaded`, `queue_depth`,
 `active_meetings`, `version`) с TTL 30 с. Readiness backend учитывает этот ключ.
 
+Счётчики надёжности (с 2026-12-14): `pipeline.track_failures` и `pipeline.last_track_error` — сбои конвейеров отдельных дорожек
+(на готовность службы не влияют, дорожка перезапускается до трёх раз); `publish_backlog` — распознанные реплики, ждущие записи
+в `asr:segments`, пока Redis недоступен; `publish_lost` — вытесненные из этого буфера (больше 5000). После окончания встречи
+backend ждёт до 90 с, пока `queue_depth`, `inference_busy` и `publish_backlog` не станут нулевыми, и только потом выгружает стенограмму.
+
 ## Запись аудио (общий том)
 
 При `record_audio=true` ASR дописывает сырой PCM (int16, 16 кГц, моно, без заголовка) в

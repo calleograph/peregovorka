@@ -144,7 +144,7 @@ def test_map_lines_keep_order_time_links_and_one_alias_per_person():
 
     from zoneinfo import ZoneInfo
 
-    from app.privacy.engine import Anonymizer, Policy, PrivacyError
+    from app.privacy.engine import Anonymizer, Policy, Result
     from app.services.conv_map import build_lines, mask_lines
 
     t0 = datetime(2026, 11, 5, 9, 0, tzinfo=timezone.utc)
@@ -164,12 +164,11 @@ def test_map_lines_keep_order_time_links_and_one_alias_per_person():
     assert "Мишунин" not in " ".join(m.line.render() for m in masked) + " ".join(head), "ни в репликах, ни в шапке"
     assert "Алексей М." in masked[1].line.text and res.replacements
 
-    class Broken:
+    class Broken:                       # замена «съела» переносы строк: сопоставить общий текст нельзя — каждая строка отдельно
         def process(self, text):
-            return SimpleNamespace(text=text.split("\n")[0])
-    import pytest
-    with pytest.raises(PrivacyError):
-        mask_lines(Broken(), [], lines)
+            return Result(text.split("\n")[0].replace("Мишунин", "[участник]"), [])
+    head2, masked2, _res = mask_lines(Broken(), [], lines)
+    assert [m.seg_id for m in masked2] == [10, 11, 12] and "Мишунин" not in " ".join(m.line.render() for m in masked2)
 
 
 def test_transcript_can_be_downloaded_masked_and_mail_follows_the_room(tmp_path, directory):

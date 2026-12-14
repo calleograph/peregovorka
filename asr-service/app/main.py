@@ -74,7 +74,7 @@ async def watch_desired_model(redis: Redis, models: ModelManager, interval: floa
 async def amain() -> None:
     settings = AsrSettings()
     configure_logging(settings.log_level, settings.log_format)
-    redis = Redis.from_url(settings.effective_redis_url, decode_responses=True)
+    redis = Redis.from_url(settings.effective_redis_url, decode_responses=True, socket_timeout=15, socket_connect_timeout=5)  # зависший Redis не держит распознавание бесконечно; блокирующие xread — до 3 с
     holder: dict = {}
 
     def busy_reason() -> str | None:
@@ -97,7 +97,7 @@ async def amain() -> None:
             "models": [{k: m[k] for k in ("id", "title", "runtime", "quant", "status", "present", "size_bytes", "error")} for m in st["models"]],
             "queue_depth": queue.depth, "queue_capacity": settings.asr_queue_size,
             "inference_busy": queue.busy, "max_concurrent": settings.asr_max_concurrent_inference,
-            "processed": queue.processed, "dropped": queue.dropped, "errors": queue.errors, **queue.latency_stats(),
+            "processed": queue.processed, "dropped": queue.dropped, "errors": queue.errors, "publish_backlog": publisher.backlog, "publish_lost": publisher.lost, **queue.latency_stats(),
             "torch_threads": models.threads.get("intra"), "torch_interop_threads": models.threads.get("interop"), "livekit_sdk": _livekit_sdk(), "transcribe_cpp": _pkg_version("transcribe-cpp"), "packages": runtime_packages(), "pipeline": HEALTH.snapshot(),
             **recorder_stats.snapshot(), "recorder_queue": recorder_stats.snapshot()["recorder_queue_kb"], "vad": current_vad(),
             "redis_ok": manager.commands_ok, "commands_error": manager.commands_error, "active_meetings": manager.active_meetings, "dictation": {"active": len(dictation.active), **dictation.stats}, "version": settings.app_version, "commit": settings.app_git_commit, "built_at": settings.app_built_at,
@@ -146,7 +146,7 @@ async def amain() -> None:
                         "будут мешать друг другу и растить задержку; уменьшите потоки или ASR_MAX_CONCURRENT_INFERENCE (замер: scripts/asr-bench.sh --concurrency)",
                         extra={"threads": threads, "concurrent": settings.asr_max_concurrent_inference, "cpu_count": os.cpu_count()})
         queue.start()
-        tasks.append(asyncio.create_task(heartbeat_loop(redis, snapshot), name="heartbeat"))
+        tasks.append(asyncio.create_task(heartbeat_loop(redis, snapshot, publisher=publisher), name="heartbeat"))
         tasks.append(asyncio.create_task(watch_desired_model(redis, models), name="model-watch"))
         tasks.append(asyncio.create_task(manager.run(), name="manager"))
         tasks.append(asyncio.create_task(dictation.run(), name="dictation"))

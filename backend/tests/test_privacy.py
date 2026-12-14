@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from app.privacy.engine import Anonymizer, Policy, PrivacyError, Term
+from app.privacy.engine import Anonymizer, Policy, Term
 from app.privacy.patterns import inn_ok, luhn_ok, ogrn_ok, snils_ok
 from app.privacy.secrets import find_secrets
 
@@ -207,15 +207,22 @@ def test_protocol_keeps_structure_decisions_tasks_and_who_is_who():
     assert len(re.findall(r"Иван И\.|Ивану И\.", out)) == 3 and "Сергей К." in out
 
 
-def test_verification_fails_closed_when_a_secret_survives(monkeypatch):
-    from app.privacy import engine
-
-    monkeypatch.setattr(engine, "find_secrets", lambda t: [] if "ЗАМЕНА" not in t else find_secrets("password=Leaked-Value-123"))
+def test_verification_hides_a_surviving_secret_instead_of_stopping():
+    """Основной разбор пропустил секрет — независимая проверка скрывает его, документ не останавливается."""
     a = Anonymizer(Policy.from_profile("basic", use_ner=False))
-    monkeypatch.setattr(a, "find", lambda t: [])
-    with pytest.raises(PrivacyError) as e:
-        a.process("ЗАМЕНА password=Leaked-Value-123")
-    assert e.value.code == "verification_failed"
+    a.find = lambda t: []                                   # основной разбор «ничего не нашёл»
+    res = a.process("Итоги встречи.\npassword=Leaked-Value-123\nпин-код: 4821")
+    assert "Leaked-Value-123" not in res.text and "4821" not in res.text and "Итоги встречи." in res.text
+    assert res.warnings and res.stats().get("secret")
+
+
+def test_rules_fallback_hides_participants_and_secrets_without_name_models():
+    from app.privacy.engine import RulesAnonymizer
+
+    a = RulesAnonymizer(Policy.from_profile("basic"), ["Иван Петров"], "модели не установлены")
+    res = a.process("Петрову поручено. Пароль: Spring#Load77, почта i.petrov@example.org")
+    assert "Петров" not in res.text and "Spring#Load77" not in res.text and "i.petrov@example.org" not in res.text
+    assert "поручено" in res.text and any("модели не установлены" in w for w in res.warnings)
 
 
 # ------------------------------------------------- правила, перенесённые из прежнего PHP-обезличивателя (сверка — docs/ANONYMIZATION.md)
@@ -410,3 +417,25 @@ def test_lab_text_file_formats_draft_settings_limits_and_rights(client):
     login(client, "alice")
     assert client.post("/api/v1/admin/privacy/lab", json={"text": "x"}).status_code == 403
     assert client.get("/api/v1/admin/privacy/catalog").status_code == 403
+
+
+@pytest.mark.parametrize("text,gone,kept", [
+    ("Пин-код от сейфа 4821, никому не говори.", ["4821"], ["сейфа"]),
+    ("Заходи под i.petrov : Spring#Load77 и проверь отчёт.", ["Spring#Load77"], ["проверь отчёт"]),
+    ("Одноразовый код: 739204", ["739204"], []),
+    ("db:\n  password: |\n    correct horse\n    battery staple\n  port: 5432", ["correct horse", "battery staple"], ["port: 5432"]),
+    ('{"db_password": "Xq9!pLm2zT", "port": 5432}', ["Xq9!pLm2zT"], ["5432"]),
+    ("Обсудили ВКС, ГИС и СЗИ.", [], ["ВКС", "ГИС", "СЗИ"]),
+    ("Встреча в 10:30, в зале 4821 место, смотри http://host/a.b/Path?x=1", [], ["10:30", "4821", "http://host/a.b/Path?x=1"]),
+])
+def test_rules_carried_over_from_is_manager(text, gone, kept):
+    """Правила, перенесённые из IS Manager (подписанные поля, сказанные вслух коды, пара логин : пароль, технические аббревиатуры) и их границы."""
+    for prof in ("basic", "strict"):
+        out = Anonymizer(Policy.from_profile(prof)).process(text).text
+        assert not [g for g in gone if g in out] and not [k for k in kept if k not in out], (prof, out)
+
+
+def test_dictionary_regex_terms_and_a_broken_one_does_not_stop_processing():
+    pol = Policy.from_profile("basic", use_ner=False, terms=[Term("re:ДП-\\d{4}/\\d+", "custom", ""), Term("re:([", "custom", "")])
+    res = Anonymizer(pol).process("Договорились по ДП-2026/118 и дп-2025/7.")
+    assert "2026/118" not in res.text and "2025/7" not in res.text and any("с ошибкой" in w for w in res.warnings), res

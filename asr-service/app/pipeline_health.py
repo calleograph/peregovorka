@@ -16,6 +16,8 @@ class PipelineHealth:
         self.stage: str | None = None
         self.at: float | None = None
         self.checked = False                      # хотя бы одна проверка VAD/обработчика выполнена
+        self.track_failures = 0                   # сбои конвейеров отдельных дорожек: не делают сервис «неготовым»
+        self.last_track_error: str | None = None
 
     def ok(self, stage: str = "vad") -> None:
         with self._lock:
@@ -31,9 +33,19 @@ class PipelineHealth:
             self.checked, self.error, self.stage, self.at = True, msg, stage, time.time()
         log.error("Конвейер транскрибации не работает", extra={"stage": stage, "error": msg})
 
+    def track_failed(self, exc: BaseException) -> None:
+        """Сбой конвейера одного участника. Раньше записывался как fail("pipeline"), который ничто не снимало:
+        одна ошибка делала /readyz 503 и показывала «Транскрибация недоступна» во всех комнатах до перезапуска."""
+        msg = f"{type(exc).__name__}: {str(exc)[:200]}"
+        with self._lock:
+            self.track_failures += 1
+            self.last_track_error = msg
+        log.error("Конвейер дорожки остановлен ошибкой", extra={"error": msg})
+
     def snapshot(self) -> dict:
         with self._lock:
-            return {"ready": self.error is None, "checked": self.checked, "error": self.error, "stage": self.stage, "at": self.at}
+            return {"ready": self.error is None, "checked": self.checked, "error": self.error, "stage": self.stage, "at": self.at,
+                    "track_failures": self.track_failures, "last_track_error": self.last_track_error}
 
 
 HEALTH = PipelineHealth()

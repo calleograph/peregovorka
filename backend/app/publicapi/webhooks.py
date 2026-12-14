@@ -27,7 +27,9 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
 
+from ..db import release
 from ..models import WebhookDelivery, WebhookEndpoint, utcnow
 from ..services.audit import write_audit
 from .ssrf import UrlRejected, pinned_url, validate_url
@@ -198,6 +200,7 @@ class WebhookService:
             cfg = await self._svc.get(db, "api")
             err, status, ms = None, None, 0
             body = json.dumps(d.payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            await release(db)        # соединение с базой не держится, пока медленный получатель отвечает (до webhook_timeout_s на каждый адрес)
             t0 = time.perf_counter()
             try:
                 host, port, scheme, ips = await validate_url(ep.url, allow_http=cfg.webhook_allow_http, allow_text=cfg.webhook_allow_hosts, resolver=self._resolver)  # type: ignore[attr-defined]
@@ -253,7 +256,12 @@ class WebhookService:
             if ep.status == "degraded":
                 ep.status = "active"
             return
-        ep.consecutive_failures += 1
+        # атомарно в базе: параллельные попытки к одному получателю читали одно значение, и четыре неудачи давали +1
+        n = (await db.execute(update(WebhookEndpoint).where(WebhookEndpoint.id == ep.id)
+                              .values(consecutive_failures=WebhookEndpoint.consecutive_failures + 1)
+                              .returning(WebhookEndpoint.consecutive_failures)
+                              .execution_options(synchronize_session=False))).scalar_one()
+        set_committed_value(ep, "consecutive_failures", n)
         ep.last_failure_at, ep.last_error = now, err
         if d.attempts >= cfg.webhook_max_attempts:
             d.status = "failed"

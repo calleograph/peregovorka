@@ -16,7 +16,7 @@ import SendMaterialsDialog from "../components/SendMaterialsDialog";
 import ProtocolDialog from "../components/ProtocolDialog";
 import { docState, generationLine } from "../components/GenerationInfo";
 import ProtocolViewer from "../components/ProtocolViewer";
-import { formatTime, renderProtocol, transcriptText } from "../transcript";
+import { fetchTranscript, formatTime, mergeSegments, renderProtocol, transcriptText } from "../transcript";
 import { findSegment } from "../mapExport";
 import LiveQuestionsPanel from "../components/LiveQuestionsPanel";
 import { useToast } from "../components/Toast";
@@ -91,17 +91,9 @@ export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
     void loadMeeting();
     void loadProtocols().then((l) => { const first = l.find((p) => p.status === "ready"); if (first) setOpenId((cur) => cur ?? first.id); });
     loadRecordings();
-    (async () => {
-      let after = 0; const all: Segment[] = [];
-      for (;;) {
-        const page = await api.transcript(meetingId, after);
-        all.push(...page.segments);
-        if (!page.has_more || page.segments.length === 0) break;
-        after = Math.max(...page.segments.map((s) => s.id));
-      }
-      all.sort((a, b) => a.started_at.localeCompare(b.started_at) || a.id - b.id);
-      setSegments(all);
-    })().catch((e) => setError((e as ApiError).message));
+    fetchTranscript((after) => api.transcript(meetingId, after))
+      .then(({ segments: all }) => setSegments(mergeSegments([], all)))
+      .catch((e) => setError((e as ApiError).message));
     return () => window.clearTimeout(timer.current);
   }, [meetingId, loadMeeting, loadProtocols, loadRecordings]);
 

@@ -254,15 +254,16 @@ def test_summary_goes_through_anonymizer_and_llm_only_sees_masked_text(tmp_path,
         assert c.get(f"/api/v1/meetings/{a['meeting_id']}/protocols/{pid}").status_code == 404
 
 
-def test_summary_fails_closed_when_anonymization_cannot_run(tmp_path, directory, monkeypatch):
-    """Обезличивание включено, а встроенная подсистема не может работать (модели распознавания недоступны): документ не создаётся, в модель ничего не уходит."""
+def test_document_is_made_by_rules_when_name_models_are_unavailable(tmp_path, directory, monkeypatch):
+    """Обезличивание включено, а модели распознавания имён недоступны: документ всё равно создаётся — разбор по правилам и списку участников,
+    предупреждение в документе; имена участников в модель не уходят."""
     from app.privacy import names as nm
 
-    llm_calls = []
+    sent = []
 
     def llm(req):
-        llm_calls.append(1)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "не должно вызываться"}}]})
+        sent.append(req.content.decode())
+        return httpx.Response(200, json={"choices": [{"message": {"content": "## Итоги\nОтчёт к пятнице."}, "finish_reason": "stop"}]})
 
     def broken():
         raise nm.NlpUnavailable("модели распознавания имён недоступны (FileNotFoundError): /nowhere")
@@ -278,8 +279,10 @@ def test_summary_fails_closed_when_anonymization_cannot_run(tmp_path, directory,
         pid = c.post(f"/api/v1/meetings/{a['meeting_id']}/protocols", json={"kind": "protocol"}).json()["protocol_id"]
         _drain(c)
         got = c.get(f"/api/v1/meetings/{a['meeting_id']}/protocols/{pid}").json()
-        assert got["status"] == "failed" and "Обезличивание не выполнено" in got["error"] and "не отправлялся" in got["error"]
-        assert llm_calls == [], "при отказе обезличивания данные в LLM не отправляются"
+        assert got["status"] == "ready", got
+        assert any("Полный разбор имён был недоступен" in w and "не установлены" in w for w in got["warnings"]), got["warnings"]
+        assert sent and not any("Alice" in s or "Bob" in s for s in sent), "имена участников в модель не уходят"
+        assert any("пятниц" in s for s in sent)
 
 
 def test_summary_requires_configured_services_and_auto_generate(tmp_path, directory):

@@ -203,10 +203,10 @@ export default function ChatPanel({ meetingId, bus, readOnly = false, visible = 
   useEffect(() => {
     let cancelled = false;
     setItems([]); setLoaded(false); setHasMore(false); setError("");
-    api.chat(meetingId).then((r) => { if (!cancelled) { setItems(r.messages); setHasMore(r.has_more); setLoaded(true); setMe(r.me ?? ""); setReactSet(r.reactions ?? []); } })
+    api.chat(meetingId).then((r) => { if (!cancelled) { merge(r.messages); /* слияние: сообщение из WebSocket, пришедшее раньше ответа, не пропадает */ setHasMore(r.has_more); setLoaded(true); setMe(r.me ?? ""); setReactSet(r.reactions ?? []); } })
       .catch((e) => { if (!cancelled) { setError((e as ApiError).message || "Не удалось загрузить чат"); setLoaded(true); } });
     return () => { cancelled = true; };
-  }, [meetingId]);
+  }, [meetingId, merge]);
 
   // новые сообщения по WebSocket; после переподключения — догрузка пропущенного (по id последнего)
   useEffect(() => {

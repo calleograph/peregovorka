@@ -1,6 +1,8 @@
 """Обязательная защита исходящих запросов к языковым моделям: секреты (пароли, токены, ключи, строки подключения) маскируются всегда."""
 from __future__ import annotations
 
+import re
+
 from .secrets import find_secrets
 
 MASK = "[секрет удалён]"
@@ -23,3 +25,11 @@ def mask_secrets(text: str) -> tuple[str, int]:
         pos = e
     out.append(text[pos:])
     return "".join(out), len(merged)
+
+
+_CRUDE = re.compile(r"(?=\S*\d)(?=\S*[A-Za-zА-Яа-яЁё])[^\s\"'«»,;()]{6,}|[A-Za-z0-9_+/=-]{16,}")
+
+
+def mask_crude(text: str) -> tuple[str, int]:
+    """Запасная маска, когда точная проверка упала: скрывает любое слово из букв и цифр от 6 знаков и длинные ключеподобные строки. Лишнее скрыть лучше, чем остановить документ."""
+    return _CRUDE.subn(MASK, text)

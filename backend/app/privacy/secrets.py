@@ -77,9 +77,14 @@ _STOP_VALUES = {"не", "нет", "none", "null", "true", "false", "отсутс
                 "будет", "у", "от", "для", "на", "в", "по", "из", "такой", "этот", "тот", "он", "она", "надо", "нужно", "нужен", "нужна", "сбросить", "менять"}
 
 # --- 3. энтропия: случайная строка рядом с маркерной фразой
-# ключевое слово, до четырёх слов, затем значение, похожее на пароль (буквы и цифры или спецсимволы): «пароль администратора стенда P@ssw0rd-1»
+# ключевое слово, до четырёх слов, затем значение, похожее на пароль (буквы и цифры или спецсимволы): упоминание пароля администратора
 NEAR = re.compile(r"(?i)(?<![\w-])(?:парол[ьяеюи]\w*|password|passwd|pwd|passphrase|pass|секрет\w*|secret|токен\w*|token|api[\s_-]?key)(?:\s+[а-яёa-z]{1,20}\b){0,5}(?:\s*\([^)\n]{0,30}\))?\s*[.…]*\s*[:=—-]?\s*[«\"']?(?<![^\s:=—«\"'-])(?P<v>(?=[^\s\"'»]*\d)(?=[^\s\"'»]*[A-Za-zА-Яа-яЁё])[^\s\"'»,;]{6,128})")
 _MARKER = re.compile(r"(?i)(?:временн\w+ ключ|одноразов\w+ (?:ключ|код|пароль)|diagnostic key|one-?time|резервн\w+ код|recovery code|backup code)")
+# сказанное вслух: «пин-код от сейфа 4821», «код подтверждения пришёл 739204» — цифры после слова-маркера, до трёх слов между ними
+_SPOKEN_CODE = re.compile(r"(?i)(?<![\w-])(?:пин[ -]?код\w*|pin(?:[ -]?code)?|код\w*\s+(?:доступа|подтверждения|от)|одноразов\w+\s+код\w*|cvv|cvc)"
+                          r"(?:\s+[а-яёa-z]{1,15}){0,3}?\s*[:=—-]?\s*(?P<v>\d{4,8})(?!\d)")
+# пара «логин : пароль»: латинский логин с точкой или подчёркиванием, двоеточие, значение с цифрой, буквой и спецсимволом (без «/» — не путь и не адрес)
+_LOGIN_PAIR = re.compile(r"(?<![\w@./:])[a-z][a-z0-9]*[._][a-z0-9._-]{1,40}\s*:\s*(?P<v>(?=[^\s/]*\d)(?=[^\s/]*[A-Za-z])(?=[^\s/]*[!#$%&*?@^~+=])[^\s|,;/]{6,64})(?![^\s|,;])")
 _TOKENISH = re.compile(r"[A-Za-z0-9_+/=-]{16,}")
 
 
@@ -255,7 +260,8 @@ def _tables(text: str) -> list[Found]:
 
 _LAT2CYR = str.maketrans("aceopxyuAEOPCTHBKMX", "асеорхуиАЕОРСТНВКМХ")
 _CYR2LAT = str.maketrans("асеорхуАЕОРСТНВКМХ", "aceopxyAEOPCTHBKMX")
-_MIXED = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+# English and Russian words written in a single alphabet need no normalization.
+_MIXED = re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:[A-Za-z]+[А-Яа-яЁё]|[А-Яа-яЁё]+[A-Za-z])[A-Za-zА-Яа-яЁё]*")
 
 
 def shadow(text: str) -> str:
@@ -264,8 +270,6 @@ def shadow(text: str) -> str:
     def fix(m: re.Match) -> str:
         w = m.group(0)
         lat = sum(c < "\u0400" for c in w)
-        if not lat or lat == len(w):
-            return w
         if re.search(r"[A-Z]{2,}[А-ЯЁа-яё]|[А-ЯЁ]{2,}[A-Za-z]|[а-яё][A-Z]{2,}|[a-z][А-ЯЁ]{2,}", w):
             return w                                            # слитная аббревиатура (HTTPПароль, APIКлюч, КлючAPI) — не подмена букв
         return w.translate(_LAT2CYR if lat * 2 < len(w) else _CYR2LAT)
@@ -297,9 +301,151 @@ def _find(text: str) -> list[Found]:
             continue                      # «пароль: не менять», «токен — сбросить»: слово, а не значение
         out.append(Found(m.start("v"), m.start("v") + len(v), "secret", "context_keyword"))
     out += [f for f in credentials(text) if f.category == "secret"]
+    out += [Found(m.start("v"), m.end("v"), "secret", "spoken_code") for m in _SPOKEN_CODE.finditer(text)]
+    out += [Found(m.start("v"), m.end("v"), "secret", "login_pair") for m in _LOGIN_PAIR.finditer(text)]
     for m in _MARKER.finditer(text):
         tail = text[m.end(): m.end() + 120].split("\n")[0]            # только та же строка: после замены первого значения правило не должно дотягиваться до следующего
         t = _TOKENISH.search(tail)
         if t and _random_looking(t.group(0)):
             out.append(Found(m.end() + t.start(), m.end() + t.end(), "secret", "entropy_near_marker"))
     return out
+
+
+# Ticket fields can contain short PINs, ordinary passphrases and YAML block scalars.
+_FIELD = re.compile(
+    r"""(?ix)(?<!\w)["']?(?: (?:new[_-]?|temp(?:orary)?[_-]?|db[_-]?)?pass(?:word|wd|phrase)
+    | pwd | (?:client|app|shared)[_-]?secret | secret | (?:api|access|refresh|auth|session)[ _-]?(?:key|token)
+    | (?:license|licence|product|private|signing|encryption|activation|shared)[ _-]?key
+    | (?:secret|credential)[ _-]?value | api[ _-]?credential | credential
+    | key | token | otp | totp | pin(?:[ -]?code)? | cvv | пароль(?:[ \t]+(?:к|от|для)[ \t]+[\w.-]+)?
+    | (?:одноразовый|временный|резервный)[ \t]+код | (?:пин[ -]?код|код[ \t]+(?:доступа|подтверждения))
+    | секрет(?:ный[ \t]+ключ)? | токен | (?:лицензионный|приватный|закрытый|секретный)[ \t]+ключ
+    | ключ(?:[ \t]+(?:доступа|api|апи|шифрования|подписи|активации|лицензии))? )["']?[ \t]*[:=][ \t]*"""
+)
+_QUOTED = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|«[^»]*»''')
+_REDACTED = "[секрет удалён]"
+_BLOCK = re.compile(r"\s*(?:([|>][+-]?\d?)\s*)?")
+_NUMBER = re.compile(r"\d+(?=\s*[,}])")
+_DELIMITER = re.compile(r"""\t|[;&,](?=\s*["']?[\w.-]{1,64}["']?\s*[:=])""")
+_BLANK = re.compile(r"\s*")
+
+
+def explicit_fields(text):
+    import json
+
+    pos = line_end = 0
+    while match := _FIELD.search(text, pos):
+        start = match.end()
+        # A compact JSON export can have thousands of fields on one line.
+        if start > line_end:
+            line_end = text.find("\n", start)
+            if line_end < 0:
+                line_end = len(text)
+        end = line_end
+        if block := _BLOCK.fullmatch(text, start, end):
+            parent = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
+            indent = len(parent) - len(parent.lstrip(" \t"))
+            first = end + 1
+            while end < len(text):
+                stop = text.find("\n", end + 1)
+                stop = len(text) if stop < 0 else stop
+                following = text[end + 1:stop]
+                if following.strip() and len(following) - len(following.lstrip(" \t")) <= indent:
+                    if end + 1 == first and not block[1]:
+                        end = stop
+                    break
+                end = stop
+        elif text[start] in ('"', "'", '«') and (quoted := _QUOTED.match(text, start)):
+            start, end = start + 1, quoted.end() - 1
+        elif text.startswith(_REDACTED, start):
+            tail = start + len(_REDACTED)
+            if text.startswith((",", ";", "}", "\t"), tail) or _BLANK.fullmatch(text, tail, end):
+                end = tail
+        elif text[start] in '{[':
+            try:
+                _, end = json.JSONDecoder().raw_decode(text, start)
+            except (ValueError, RecursionError):
+                pass
+        elif text[start:start + 1].isdigit() and text[match.start():match.start() + 1] == '"':
+            number = _NUMBER.match(text, start, end)
+            if number:
+                end = number.end()
+        else:
+            # Retain distinct TSV columns, URL parameters and configuration fields.
+            delimiter = _DELIMITER.search(text, start, end)
+            if delimiter:
+                end = delimiter.start()
+        pos = max(match.end(), end)
+        if start < end and text[start:end].strip() not in ("", _REDACTED) and not _PLACEHOLDER.match(text[start:end].strip()):
+            yield Found(start, end, "secret", "ticket_field")
+
+
+_ROW_SECRET = re.compile(r"(?i)(?:\b(?:secret|password|token|credential|ключ|секрет|пароль|токен)\b|\b(?:api[ _-]?key|key\s*[:=]))")
+_OPAQUE_CELL = re.compile(r"(?<!\S)(?:(?:[\w.-]{1,50})=)?(?P<v>[A-Za-z0-9][A-Za-z0-9_+./=-]{7,})(?=\s|$)")
+_CONTINUED = re.compile(r"[A-Za-z0-9_+/=-]{4,}(?=\s|$)")
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _line_ranges(text, start=0):
+    for ending in _LINE_BREAK.finditer(text, start):
+        yield start, ending.end()
+        start = ending.end()
+    if start < len(text):
+        yield start, len(text)
+
+
+def credential_cells(text):
+    """Find credential values in text-column exports, including continuations in the same physical column."""
+    for start, end in _line_ranges(text):
+        if not _ROW_SECRET.search(text, start, end):
+            continue
+        line = text[start:end]
+        for cell in _OPAQUE_CELL.finditer(line):
+            value = cell["v"]
+            assigned = cell.start("v") != cell.start() and _FIELD.fullmatch(line[cell.start():cell.start("v")])
+            if not assigned and not (len(value) >= 16 and re.search(r"[a-z]", value, re.I) and re.search(r"\d", value)):
+                continue
+            spans = [(start + cell.start("v"), start + cell.end("v"))]
+            column = cell.start()
+            for next_start, next_end in _line_ranges(text, end):
+                following = text[next_start:next_end]
+                if len(following) <= column or (column and not following[:column].isspace()) or _ROW_SECRET.search(following):
+                    break
+                tail = _CONTINUED.match(following, column)
+                if not tail:
+                    break
+                # A continuation can consist entirely of digits or letters. For
+                # such ambiguous words require a complete cell (possibly the sole column).
+                rest = following[tail.end():].rstrip("\r\n")
+                if tail[0].isalnum() and (tail[0].isalpha() or tail[0].isdigit()):
+                    if rest.strip() and not re.match(r"(?: {2,}|\t)", rest):
+                        break
+                spans.append((next_start + tail.start(), next_start + tail.end()))
+            yield spans
+
+
+def mask_explicit_fields(text, *, ignored_repeats=()):
+    from .known_values import mask_known_values
+
+    pieces, values, pos = [], set(), 0
+    total = 0
+    normalized = shadow(text)
+    spans = [(f.start, f.end) for f in explicit_fields(normalized)]
+    for group in credential_cells(normalized):
+        spans.extend(group)
+        if len(group) > 1:
+            values.add("".join(text[a:b] for a, b in group))
+    for start, end in sorted(set(spans)):
+        value = text[start:end].strip()
+        if len(value) >= 4 and value != _REDACTED and value not in ignored_repeats:
+            values.add(value)
+        if start < pos:
+            pos = max(pos, end)
+        else:
+            pieces.extend((text[pos:start], _REDACTED))
+            pos, total = end, total + 1
+    if not total:
+        return text, 0
+    pieces.append(text[pos:])
+    masked, repeated = mask_known_values("".join(pieces), values)
+    return masked, total + repeated

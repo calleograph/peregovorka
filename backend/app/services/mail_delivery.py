@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import logging
 import time
@@ -443,16 +444,12 @@ class DeliveryService:
                 done = (await db.execute(select(func.count()).select_from(MailMessage).where(MailMessage.meeting_id == meeting_id, MailMessage.trigger == "auto"))).scalar_one()
                 if done:
                     return
-                # один раз на встречу и на всех экземплярах backend: повторное выполнение фонового задания рассылку не дублирует
-                redis = self.redis
-                if redis is not None and not await redis.set(f"mail:auto:{meeting_id}", "1", nx=True, ex=3600):
-                    return
                 need = [k for k in spec["materials"] if k in ("protocol", "summary") and await MATERIALS[k].load(self, db, meeting) is None]
                 want_map = "map" in spec["materials"] and await MATERIALS["map"].load(self, db, meeting) is None
             if need and await self.protocols.has_materials(meeting_id):
                 for k in need:
                     try:
-                        await self.protocols.run_protocol(await self.protocols.create_protocol_row(meeting_id, k, "auto-mail", None))
+                        await self.protocols.run_tracked(await self.protocols.create_protocol_row(meeting_id, k, "auto-mail", None))
                     except Exception:  # noqa: BLE001
                         log.warning("Не удалось сформировать материал для рассылки", extra={"kind": k})
             if want_map:
@@ -476,21 +473,34 @@ class DeliveryService:
                     self._emit("mail_skipped", "warn", meeting, "Рассылка не выполнена: " + ("ни один из выбранных материалов не готов" if not have else "часть материалов не готова, а в настройках комнаты выбрано «не отправлять»"),
                                {"wanted": spec["materials"], "missing": missing})
                     return
-                subject, body, tname = await self.compose_for(db, meeting, spec.get("template_id"))
-                pol = await self.policy(db)
-                groups = group_by_recipients(spec, have, by_kind) if spec.get("per_material") else [(have, recipients)]
-                queued_total, skipped_total = 0, 0
-                for kinds_g, recs_g in groups:
-                    res = await self.enqueue(db, meeting, kinds_g, recs_g, trigger="auto", by="автоматически", archive=spec["archive"], subject=subject, body=body,
-                                             formats=spec.get("formats") or [pol.attach_format], template=tname)
-                    queued_total += res["queued"]
-                    skipped_total += len(res["skipped"])
-                    for s in res["skipped"]:
-                        self._emit("mail_recipient_skipped", "warn", meeting, f"{s['name'] or s['email'] or 'получатель'}: {s['reason']}", {})
-                await db.commit()
+                # один раз на встречу и на всех экземплярах backend. Замок ставится только здесь, у самой постановки писем: раньше он
+                # ставился до формирования материалов (минуты), и перезапуск в этом окне оставлял встречу без рассылки на час и навсегда
+                key = f"mail:auto:{meeting_id}"
+                if self.redis is not None and not await self.redis.set(key, "1", nx=True, ex=600):
+                    return
+                try:
+                    subject, body, tname = await self.compose_for(db, meeting, spec.get("template_id"))
+                    pol = await self.policy(db)
+                    groups = group_by_recipients(spec, have, by_kind) if spec.get("per_material") else [(have, recipients)]
+                    queued_total, skipped_total, skipped_rows = 0, 0, []
+                    for kinds_g, recs_g in groups:
+                        res = await self.enqueue(db, meeting, kinds_g, recs_g, trigger="auto", by="автоматически", archive=spec["archive"], subject=subject, body=body,
+                                                 formats=spec.get("formats") or [pol.attach_format], template=tname)
+                        queued_total += res["queued"]
+                        skipped_total += len(res["skipped"])
+                        skipped_rows += res["skipped"]
+                    await db.commit()
+                except BaseException:
+                    if self.redis is not None:
+                        with contextlib.suppress(Exception):
+                            await self.redis.delete(key)     # письма не поставлены: повтор обработки встречи должен их поставить
+                    raise
+                for s in skipped_rows:
+                    self._emit("mail_recipient_skipped", "warn", meeting, f"{s['name'] or s['email'] or 'получатель'}: {s['reason']}", {})
                 self._emit("mail_queued", "info", meeting, f"В очередь поставлено писем: {queued_total}", {"kinds": have, "skipped": skipped_total})
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("Ошибка автоматической рассылки материалов")
+            raise                                  # обработка встречи запланирует повтор (_finalize_result), а не сочтёт рассылку выполненной
 
     async def _wait_for_map(self, meeting_id: uuid.UUID, limit_s: int = 2700) -> None:
         """Карта нужна письму — ждём её (если её формирование включено/запущено); не ждём бесконечно."""

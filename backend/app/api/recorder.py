@@ -40,6 +40,7 @@ async def recorder_state(request: Request, rt: str = Query(..., max_length=200),
     stage = await request.app.state.stage.get(mid)
     if private:                                         # закрытая доска: ни схема, ни её активность в общую запись не идут
         stage = {**stage, "items": [i for i in stage.get("items", []) if i.get("type") != "board"]}
+    # после окончания рекордеру нужна только отметка ended (он завершает запись); схема доски по ссылке зрителя (rt живёт 12 ч) больше не отдаётся
     payload = rec_scene.scene_payload(stage=stage, board_age=None if private else await rec_scene.board_age_s(redis, mid),
-                                      board={"seq": base, "xml": None if private else (row.xml if row else None), "patches": [] if private else patches}, ended=ended)
+                                      board={"seq": base, "xml": None if private or ended else (row.xml if row else None), "patches": [] if private else patches}, ended=ended)
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})

@@ -3,7 +3,7 @@
 Порядок: материалы встречи → обезличивание (если включено для комнаты или обязательно у администратора) → языковая модель по API.
 Обезличивание выполняет встроенная подсистема (app/privacy) на этом сервере; замены согласованы в пределах встречи и нигде не сохраняются.
 Выключено — текст уходит в модель без замены имён (это отражается в метаданных `anonymized=false`); пароли, токены и ключи маскируются
-всегда (LlmClient.complete). Включено — fail closed: сбой обработки или проверки — в модель ничего не уходит, документ получает понятную причину.
+всегда (LlmClient.complete). Включено — сбой обработки не останавливает документ: запасной разбор по правилам, предупреждение; исходный текст в модель не уходит.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from .extraction import structured_pipeline
 from .fact_engine import FactsCache, load_facts
 from .job_budget import MAX_S, Budget, JobTimeout
 from .llm_gateway import LlmGateway
-from ..privacy.engine import Anonymizer, PrivacyError
+from ..privacy.engine import Anonymizer, PrivacyError, RulesAnonymizer
 from ..privacy.names import NlpUnavailable
 from ..privacy.policy import PROFILE_TITLES, build_policy, document_privacy, room_privacy
 from ..db import release
@@ -252,6 +252,7 @@ class ProtocolService:
         self.waveforms = None                      # WaveformService (подключается в main.py)
         self.gate = None                           # perf.HeavyGate: очередь тяжёлых фоновых задач, уступающая звонку (подключается в main.py)
         self.flush_delay = 5.0  # даём ASR-воркеру закрыть файлы записи после команды stop
+        self.transcript_settle_s = 90.0  # не дольше стольких секунд ждём, пока ASR допишет очередь реплик (последние фразы встречи)
 
     def heavy(self, kind: str, **kw):
         """Контекст «тяжёлая фоновая задача»: ограничивает число одновременных и откладывает запуск, пока идёт встреча и сервер перегружен."""
@@ -537,13 +538,37 @@ class ProtocolService:
         ids = (await db.execute(select(Meeting.id).where(
             Meeting.ended_at.is_not(None), Meeting.ended_at < now - timedelta(seconds=FINALIZE_GRACE_S), Meeting.finalized_at.is_(None),
             Meeting.finalize_attempts < FINALIZE_MAX_ATTEMPTS, or_(Meeting.finalize_after.is_(None), Meeting.finalize_after <= now)).limit(FINALIZE_BATCH))).scalars().all()
+        n = 0
         for mid in ids:
+            if self._local_task(f"finalize-{mid}") is not None:
+                continue           # уже идёт здесь: без Redis замок обработки пропускает всех, и встреча обрабатывалась бы параллельно каждые 10 с
             self.spawn(self.finalize(mid), f"finalize-{mid}")
-        return len(ids)
+            n += 1
+        return n
+
+    async def _settle_transcript(self) -> None:
+        """После stop ASR ещё распознаёт накопленные сегменты: заключительные фразы приходили уже после выгрузки protocol.txt и автопротокола.
+        Ждём, пока по пульсу ASR очередь, распознавание и отложенная публикация опустеют, но не дольше transcript_settle_s. Нет пульса — не ждём."""
+        if self.redis is None or self.transcript_settle_s <= 0:
+            return
+        deadline, waited = time.monotonic() + self.transcript_settle_s, False
+        while time.monotonic() < deadline:
+            try:
+                raw = await self.redis.get("asr:heartbeat")
+                hb = json.loads(raw) if raw else None
+            except Exception:  # noqa: BLE001 — без сведений об ASR обработку встречи не задерживаем
+                return
+            if not hb or not sum(int(hb.get(k) or 0) for k in ("queue_depth", "inference_busy", "publish_backlog")):
+                break
+            waited = True
+            await asyncio.sleep(2)
+        if waited:
+            await asyncio.sleep(2)                   # последние реплики проходят приём из Redis в базу
 
     async def _finalize(self, meeting_id: uuid.UUID) -> str | None:
         """Выполняется после завершения встречи; каждый шаг изолирован — сбой одного не отменяет остальные. Ответ — None или причина неудачи (тогда будет повтор)."""
         try:
+            await self._settle_transcript()
             async with self._sm() as db:
                 meeting = await db.get(Meeting, meeting_id)
                 if meeting is None or meeting.ended_at is None:
@@ -590,9 +615,9 @@ class ProtocolService:
             else:
                 made = await self._auto_kinds(meeting_id)               # повтор после сбоя не создаёт второй протокол
                 if proto_cfg.auto_generate and "protocol" not in made:  # type: ignore[attr-defined]
-                    await self.run_protocol(await self.create_protocol_row(meeting_id, "protocol", "auto", None))
+                    await self.run_tracked(await self.create_protocol_row(meeting_id, "protocol", "auto", None))
                 if proto_cfg.auto_summary and "summary" not in made:  # type: ignore[attr-defined]
-                    await self.run_protocol(await self.create_protocol_row(meeting_id, "summary", "auto", None))
+                    await self.run_tracked(await self.create_protocol_row(meeting_id, "summary", "auto", None))
                 if self.maps is not None and "map" not in made:
                     try:
                         await self.maps.maybe_auto(meeting_id)      # карта разговора — только если включена в комнате или системно (по умолчанию выключено)
@@ -910,6 +935,11 @@ class ProtocolService:
     def start_protocol(self, protocol_id: uuid.UUID) -> None:
         self.spawn(self.run_protocol(protocol_id), f"protocol-{protocol_id}")
 
+    async def run_tracked(self, protocol_id: uuid.UUID) -> None:
+        """Сформировать документ и дождаться его как зарегистрированное задание: прямой вызов run_protocol не виден
+        job_alive, и recover_orphans (раз в минуту) объявлял идущий автопротокол «прерванным перезапуском»."""
+        await self.spawn(self.run_protocol(protocol_id), f"protocol-{protocol_id}")
+
     async def run_protocol(self, protocol_id: uuid.UUID) -> None:
         """Жизненный цикл: в очереди (pending) → в работе (running) → ready | failed | timeout | cancelled. Время всего задания ограничено (MAX_S):
         по истечении идущий запрос к модели отменяется, новые не отправляются, документ не выдаётся за готовый."""
@@ -1079,17 +1109,16 @@ class ProtocolService:
     @staticmethod
     async def mask_session(cfg, profile: str, people: list[str], work):
         """Единый этап обезличивания перед анализом: протокол, резюме, карта и стенограмма проходят его одинаково. `work(anon)` выполняется в потоке с одной сессией замен на встречу:
-        участник везде обозначен одинаково. Таблица замен живёт только здесь и нигде не сохраняется. Сбой — PrivacyError: в модель ничего не уходит."""
+        участник везде обозначен одинаково. Таблица замен живёт только здесь и нигде не сохраняется.
+        Обезличивание не останавливает документ: сбой полного разбора (нет моделей имён, внутренняя ошибка) — запасной разбор по правилам с предупреждением; исходный текст в модель не уходит."""
+        policy = build_policy(cfg, profile)
+        names = [p for p in people if p]
         try:
-            return await asyncio.to_thread(lambda: work(Anonymizer(build_policy(cfg, profile), [p for p in people if p])))
-        except NlpUnavailable as exc:
-            raise PrivacyError("nlp_unavailable", "Обезличивание не выполнено: " + str(exc) + ". Документ не сформирован, текст в модель не отправлялся.") from None
-        except PrivacyError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — любой сбой обезличивания: отказ с понятной причиной; в журнал — тип ошибки без текста встречи
-            log.error("Сбой обезличивания", extra={"error": type(exc).__name__})
-            raise PrivacyError("anonymizer_failed", f"Обезличивание не выполнено (внутренняя ошибка {type(exc).__name__}). Документ не сформирован, "
-                                                    "текст в модель не отправлялся.") from None
+            return await asyncio.to_thread(lambda: work(Anonymizer(policy, names)))
+        except Exception as exc:  # noqa: BLE001 — в журнал только тип ошибки, без текста встречи
+            reason = "модели распознавания имён не установлены" if isinstance(exc, NlpUnavailable) else f"внутренняя ошибка {type(exc).__name__}"
+            log.error("Обезличивание: полный разбор не выполнен, применён разбор по правилам", extra={"error": type(exc).__name__})
+            return await asyncio.to_thread(lambda: work(RulesAnonymizer(policy, names, reason)))
 
     @classmethod
     async def _anonymize(cls, cfg, profile: str, text: str, att: dict, instruction: str = "") -> tuple[str, dict, dict, str]:
@@ -1131,7 +1160,8 @@ class ProtocolService:
                "anonymize_available": bool(an_cfg.enabled or an_cfg.required), "anonymizer_profile": PROFILE_TITLES.get(profile) if do_anonymize else None, "anonymizer_ready": nlp_ok,
                "llm_model": eff.model if eff.enabled else None, "warnings": [], "input_chars": None, "once": bool(once_choice), "llm_api_type": eff.type}
         if not nlp_ok:
-            out["warnings"].append("Обезличивание включено, но модели распознавания имён не установлены на сервере: документ не будет сформирован. "
+            out["warnings"].append("Обезличивание включено, но модели распознавания имён не установлены на сервере: документ будет обезличен по правилам "
+                                   "(секреты, контакты, номера, участники встречи), имена людей вне списка участников могут остаться. "
                                    "Администратору: «Обезличивание → Общие» показывает причину.")
         tokens, tnote = eff.output_limit(purpose)
         out["max_output_tokens"], out["max_output_note"] = tokens, tnote
@@ -1192,7 +1222,7 @@ class ProtocolService:
         att = await load_attendees(db, meeting)          # единый источник для всех видов документа: снимок данных участников на момент встречи
 
         instruction = instruction.strip() or await self.default_instruction(db, meeting, kind)
-        # 1. Обезличивание — по настройке комнаты (обязательное у администратора сильнее). Включено → сбой = отказ (fail closed): в модель ничего не уходит.
+        # 1. Обезличивание — по настройке комнаты (обязательное у администратора сильнее). Включено → сбой полного разбора = разбор по правилам с предупреждением: документ формируется, исходный текст в модель не уходит.
         an_cfg = await self._svc.get(db, "anonymizer")
         do_anonymize, an_profile = document_privacy(an_cfg, room, anonymize)       # выбор для этого документа; настройки комнаты и сервера не меняются
         await release(db)                                  # дальше — тяжёлая обработка и сетевые обращения: транзакция PostgreSQL не должна жить во время них

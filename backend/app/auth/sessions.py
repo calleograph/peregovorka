@@ -143,6 +143,10 @@ class SessionStore:
                 n += await self._r.delete(k)
                 await self._r.srem(f"usess:{user_id}", k)
                 await self._r.zrem(self._idx(user_id), k)
+        tok_index = f"outlook:utok:{user_id}"          # входы надстройки Outlook (services/outlook.user_tokens_key) — тоже «другие сессии»
+        for k in await self._r.smembers(tok_index):
+            n += await self._r.delete(k)
+        await self._r.delete(tok_index)
         return n
 
     async def get(self, session_id: str | None, *, touch: bool = True) -> SessionData | None:

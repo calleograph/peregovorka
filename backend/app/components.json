@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.87.1",
- "reviewed_at": "2026-12-13",
+ "release": "0.88.0",
+ "reviewed_at": "2026-12-14",
  "components": [
   {
    "key": "livekit_server",
@@ -643,7 +643,7 @@
    "group": "Backend",
    "pinned": "0.149.0",
    "tested": "0.149.0",
-   "reviewed_latest": "0.168.0",
+   "reviewed_latest": "0.168.1",
    "source": {
     "type": "pypi",
     "name": "fastapi"
@@ -666,7 +666,7 @@
     "python_package": "fastapi"
    },
    "deferred": {
-    "version": "0.168.0",
+    "version": "0.168.1",
     "reason": "Изменение ветки 0.x одновременно в backend и ASR требует проверки WebSocket, валидации и совместимости Starlette.",
     "issue": "DEP-6",
     "recheck": "2026-12-19",
@@ -679,7 +679,7 @@
    "group": "Backend",
    "pinned": "0.54.0",
    "tested": "0.54.0",
-   "reviewed_latest": "0.56.0",
+   "reviewed_latest": "0.57.0",
    "source": {
     "type": "pypi",
     "name": "uvicorn"
@@ -702,7 +702,7 @@
     "python_package": "uvicorn"
    },
    "deferred": {
-    "version": "0.56.0",
+    "version": "0.57.0",
     "reason": "Обновление сервера ASGI необходимо проверить совместно с FastAPI, включая завершение долгих запросов при перезапуске.",
     "issue": "DEP-27",
     "recheck": "2026-12-19",
@@ -866,7 +866,7 @@
    "group": "Backend",
    "pinned": "8.1.0",
    "tested": "8.1.0",
-   "reviewed_latest": "8.2.0",
+   "reviewed_latest": "8.2.1",
    "source": {
     "type": "pypi",
     "name": "redis"
@@ -889,7 +889,7 @@
     "python_package": "redis"
    },
    "deferred": {
-    "version": "8.2.0",
+    "version": "8.2.1",
     "reason": "Драйвер используется в сессиях, блокировках входа и Redis Streams. Новая версия требует интеграционной проверки.",
     "issue": "DEP-26",
     "recheck": "2026-12-19",
@@ -1218,7 +1218,7 @@
    "group": "Backend",
    "pinned": "6.21.4",
    "tested": "6.21.4",
-   "reviewed_latest": "7.3.1",
+   "reviewed_latest": "7.4.0",
    "source": {
     "type": "pypi",
     "name": "pypdf"
@@ -1236,7 +1236,7 @@
     "python_package": "pypdf"
    },
    "deferred": {
-    "version": "7.3.1",
+    "version": "7.4.0",
     "reason": "Основная версия 7 выходит за действующий диапазон. Требуется проверка импорта документов и обезличивания текста.",
     "issue": "DEP-22",
     "recheck": "2026-12-19",
@@ -1499,7 +1499,7 @@
    "group": "Frontend",
    "pinned": "8.3.5",
    "tested": "8.3.5",
-   "reviewed_latest": "8.4.2",
+   "reviewed_latest": "8.4.3",
    "source": {
     "type": "npm",
     "name": "vite"
@@ -1513,7 +1513,7 @@
    ],
    "changelog": "https://www.npmjs.com/package/vite?activeTab=versions",
    "deferred": {
-    "version": "8.4.2",
+    "version": "8.4.3",
     "reason": "Обновление сборщика до ветки 8.4 требует проверки загрузки рабочих модулей Web Audio и подключения надстройки Outlook.",
     "issue": "DEP-21",
     "recheck": "2026-12-19",
@@ -1724,7 +1724,7 @@
    "group": "Frontend",
    "pinned": "v32.5.5",
    "tested": "v32.5.5",
-   "reviewed_latest": "v32.8.3",
+   "reviewed_latest": "v32.8.8",
    "source": {
     "type": "github-release",
     "repo": "jgraph/drawio"
@@ -1747,7 +1747,7 @@
     "regex": "v(\\d+\\.\\d+\\.\\d+)"
    },
    "deferred": {
-    "version": "v32.8.3",
+    "version": "v32.8.8",
     "reason": "Перед обновлением встроенного редактора требуется проверить совместное редактирование и открытие ранее сохранённых схем.",
     "issue": "DEP-8",
     "recheck": "2026-12-19",
@@ -1977,7 +1977,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-13",
+  "checked_at": "2026-12-14",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [

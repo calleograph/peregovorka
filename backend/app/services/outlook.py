@@ -56,12 +56,20 @@ async def issue_token(redis, su: SessionUser, ttl_hours: int, *, born: float | N
     if born:                                                              # продление: не дольше предела от первоначального входа
         ttl = min(ttl, int(born + MAX_TOKEN_LIFETIME_S - utcnow().timestamp()))
     await redis.set(_tok_key(token), json.dumps(payload), ex=max(ttl, 1))
+    # индекс токенов пользователя: «выйти везде», смена пароля и отключение отзывают и вход надстройки (SessionStore.destroy_user)
+    await redis.sadd(user_tokens_key(su.user_id), _tok_key(token))
+    await redis.expire(user_tokens_key(su.user_id), MAX_TOKEN_LIFETIME_S)
     return token, max(ttl, 1)
 
 
-async def refresh_token(redis, token: str, ttl_hours: int) -> tuple[str, int] | None:
-    """Продление входа надстройки: новый токен с тем же пользователем, прежний отзывается сразу. None — токен недействителен или исчерпан предел от первоначального входа."""
-    su = await principal(redis, token)
+def user_tokens_key(user_id) -> str:
+    return f"outlook:utok:{user_id}"
+
+
+async def refresh_token(redis, token: str, ttl_hours: int, su: SessionUser | None = None) -> tuple[str, int] | None:
+    """Продление входа надстройки: новый токен с тем же пользователем, прежний отзывается сразу. None — токен недействителен или исчерпан предел от первоначального входа.
+    `su` — пользователь, уже сверенный с базой: права администратора не переносятся из старого токена, если их сняли."""
+    su = su or await principal(redis, token)
     if su is None:
         return None
     born = float(json.loads(await redis.get(_tok_key(token)) or "{}").get("born") or utcnow().timestamp())

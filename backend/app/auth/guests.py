@@ -100,6 +100,10 @@ async def require_actor(request: Request) -> Actor:
     actor = await current_actor(request)
     if actor is None:
         raise HTTPException(status_code=401, detail="Требуется вход")
+    if actor.user is not None and (actor.user.must_change or actor.user.must_totp):
+        # то же правило, что в require_user: сессия до смены пароля или настройки 2FA не открывает чат, руки и материалы встреч
+        raise HTTPException(status_code=403, detail={"code": "password_change_required", "message": "Сначала смените пароль."} if actor.user.must_change
+                            else {"code": "totp_enrollment_required", "message": "Сначала настройте двухфакторную аутентификацию."})
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         if not _origin_ok(request):
             raise HTTPException(status_code=403, detail="Недопустимый Origin")

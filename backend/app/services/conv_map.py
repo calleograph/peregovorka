@@ -30,7 +30,7 @@ from ..db import release
 from ..models import ConversationMap, GuestParticipant, Meeting, Protocol, TranscriptSegment, utcnow
 from .extraction import Item, Line, _stems, merge_items, norm, parse_transcript, to_structured
 from .fact_engine import Extraction, FactsCache, diagnostics, extract, load_facts
-from ..privacy.engine import PrivacyError
+from ..privacy.engine import PrivacyError, Result
 from .llm_choice import limit_report, parse_once, resolve_llm
 from .segments import author_name
 from .topic_categories import CAT_IDS, CAT_LABEL, CATEGORIES  # noqa: F401
@@ -102,12 +102,22 @@ def build_lines(rows: list[TranscriptSegment], started: datetime, tz, mask: bool
 
 def mask_lines(anon, header: list[str], lines: list[MapLine]) -> tuple[list[str], list[MapLine], Any]:
     """Реплики карты → обезличенные одним проходом, как стенограмма протокола: одна сессия замен, автор и текст строки меняются, порядок, время и ссылка на реплику остаются.
-    Строк стало меньше или больше — сопоставить нельзя, это отказ: в модель ничего не уходит."""
+    Строк стало меньше или больше (замена задела разметку) — каждая строка обезличивается отдельно в той же сессии: обозначения те же, карта строится."""
     res = anon.process("\n".join([*header, *(m.line.render() for m in lines)]))
     head, parsed = parse_transcript(res.text)
-    if len(parsed) != len(lines):
-        raise PrivacyError("anonymizer_failed", "Обезличивание карты не выполнено: не удалось сопоставить реплики. Карта не построена, текст в модель не отправлялся.")
-    return head, [replace(m, line=replace(m.line, speaker=p.speaker, text=p.text), user_key=p.speaker) for m, p in zip(lines, parsed)], res
+    if len(parsed) == len(lines):
+        return head, [replace(m, line=replace(m.line, speaker=p.speaker, text=p.text), user_key=p.speaker) for m, p in zip(lines, parsed)], res
+    one = lambda v: anon.process(v) if v else None           # noqa: E731
+    parts = [one(h) for h in header]
+    out = []
+    for m in lines:
+        who, txt = one(m.line.speaker), one(m.line.text)
+        parts += [who, txt]
+        speaker = who.text if who else m.line.speaker
+        out.append(replace(m, line=replace(m.line, speaker=speaker, text=txt.text if txt else ""), user_key=speaker))
+    done = [r for r in parts if r is not None]
+    res = Result("", [x for r in done for x in r.replacements], list(dict.fromkeys(w for r in done for w in r.warnings)))
+    return [r.text if r else h for r, h in zip(parts, header)], out, res
 
 
 def speaker_seconds(lines: list[MapLine]) -> dict[str, int]:
