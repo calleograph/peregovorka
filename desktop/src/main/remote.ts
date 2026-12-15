@@ -118,7 +118,8 @@ export class RemoteControl {
       const sink: InputSink = this.ctx.flags.e2e && !this.ctx.flags.e2eRealInput
         ? { write: (l) => { if (l.length) this.ctx.log.info("rc.e2e_input", { lines: l.join("|") }); }, close: () => undefined }
         : helperSink(this.ctx, os, () => { if (this.active?.sink === sink) this.stop("helper_failed"); });
-      this.active = { org: q.org, wc: q.wc, name: q.name, display: q.display, os, sink, held: new Held(os), rate: new RateLimit(400) };
+      const { org, wc, name, display } = q;
+      this.active = { org, wc, name, display, os, sink, held: new Held(os), rate: new RateLimit(400) };
       globalShortcut.register(RC_HOTKEY, () => this.stop("hotkey"));
       this.changed();
     }
