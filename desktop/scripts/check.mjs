@@ -62,6 +62,8 @@ function mainLogErrors() {
 const WELCOME = "document.querySelector('h1')?.textContent === 'Добро пожаловать в Peregovorka'";
 
 async function start(extra) {
+  // прошлый запуск (предыдущая проверка) мог ещё не освободить порт CDP: в macOS программа закрывается дольше — новая не займёт порт и проверка увидит старое окно
+  for (let i = 0; i < 40 && (await fetch("http://127.0.0.1:9333/json/version").then(() => true, () => false)); i++) await sleep(500);
   const app = launch(APP, { profile, extra });
   app.on("exit", (code) => { if (code) console.log(`приложение завершилось с кодом ${code}`); });
   const s = await page();
