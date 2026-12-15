@@ -376,6 +376,8 @@ async function update() {
   try {
     const s = await page();
     await s.js("window.pg.call('shell:settings', { theme: 'dark', closeAction: 'quit' })");
+    // окно появляется раньше, чем оболочка нарисована: щелчок по ещё не существующей кнопке молча ничего не делает
+    await s.until("[...document.querySelectorAll('button')].some((b) => b.textContent.includes('Настройки'))", 30);
     await s.click("Настройки");
     await s.until("!!document.querySelector('#tab-updates')", 5);
     await s.js("document.querySelector('#tab-updates').click()");
