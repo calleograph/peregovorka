@@ -402,8 +402,10 @@ async function update() {
     await s.click("Скачать обновление");
     check("загрузка: размер, SHA-256 и подпись Authenticode установщика проверены", await s.until("document.querySelector('main').innerText.includes('загружена и проверена')", 180), (await s.text()).slice(0, 400));
     await s.shot(join(OUT, "21-update-ready.png"));
-    await s.click("Установить обновление");
-    const exited = await new Promise((r) => { const t = setTimeout(() => r(false), 30000); app.once("exit", () => { clearTimeout(t); r(true); }); });
+    const exit = new Promise((r) => { const t = setTimeout(() => r(false), 30000); app.once("exit", () => { clearTimeout(t); r(true); }); });
+    // приложение закрывается для установщика сразу после щелчка: ответ CDP на сам щелчок может не успеть прийти — это не ошибка
+    await s.click("Установить обновление").catch(() => {});
+    const exited = await exit;
     check("приложение закрылось для установки (установщик запущен)", exited);
     s.close();
   } finally {
