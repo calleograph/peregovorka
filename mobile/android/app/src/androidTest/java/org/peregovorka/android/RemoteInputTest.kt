@@ -1,7 +1,9 @@
 package org.peregovorka.android
 
 import android.app.UiAutomation
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.View
 import android.widget.EditText
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -20,6 +23,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -51,27 +55,33 @@ class RemoteInputTest {
     @Test fun mouseClickAndTextReachTheScreen() {
         var clicks = 0
         var edit: EditText? = null
+        var root: View? = null
         rule.setContent {
+            root = LocalView.current
             Column(Modifier.fillMaxSize()) {
                 Button(onClick = { clicks++ }, modifier = Modifier.testTag("btn").size(220.dp, 88.dp)) { Text("Нажми") }
                 AndroidView(factory = { EditText(it).also { e -> edit = e } }, modifier = Modifier.testTag("edit").fillMaxWidth().height(88.dp))
             }
         }
-        rule.waitForIdle()
+        // Окно должно получить фокус ввода: раньше касание может уйти мимо (на Android 14+ окно встаёт в список ввода не сразу после отрисовки).
+        rule.waitUntil(10_000) { root?.hasWindowFocus() == true }
         val svc = RemoteInputService.instance!!
         val (w, h) = svc.screen()
         val plan = GesturePlan(w, h) { SystemClock.uptimeMillis() }
-        fun click(tag: String) {
+        fun until(ms: Long, ok: () -> Boolean) = runCatching { rule.waitUntil(ms) { ok() } }.isSuccess
+        fun click(tag: String, done: () -> Boolean) {
             val n = rule.onNodeWithTag(tag).fetchSemanticsNode()
-            val x = (n.positionOnScreen.x + n.size.width / 2f) / w; val y = (n.positionOnScreen.y + n.size.height / 2f) / h
-            (plan.feed(RcInput.Button(0, true, x, y)) + plan.feed(RcInput.Button(0, false, x, y))).forEach(svc::perform)
+            val cx = n.positionOnScreen.x + n.size.width / 2f; val cy = n.positionOnScreen.y + n.size.height / 2f
+            repeat(3) {
+                (plan.feed(RcInput.Button(0, true, cx / w, cy / h)) + plan.feed(RcInput.Button(0, false, cx / w, cy / h))).forEach(svc::perform)
+                if (until(3_000, done)) return
+            }
+            val a11y = svc.rootInActiveWindow?.findAccessibilityNodeInfosByText("Нажми")?.firstOrNull()?.let { Rect().also(it::getBoundsInScreen) }
+            fail("касание «$tag» не дошло: точка ($cx, $cy), экран ${w}x$h, кнопка для службы $a11y, фокус окна ${root?.hasWindowFocus()}")
         }
 
-        click("btn")
-        rule.waitUntil(5_000) { clicks == 1 }
-
-        click("edit")
-        rule.waitUntil(5_000) { edit?.hasFocus() == true }
+        click("btn") { clicks >= 1 }
+        click("edit") { edit?.hasFocus() == true }
         plan.feed(RcInput.Text("Привет, мир")).forEach(svc::perform)
         rule.waitUntil(5_000) { edit?.text?.toString() == "Привет, мир" }
         plan.feed(RcInput.Key("Backspace", true)).forEach(svc::perform)

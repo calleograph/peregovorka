@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -37,7 +38,11 @@ class RemoteInputService : AccessibilityService() {
         when (a) {
             is GestureAct.Stroke -> {
                 val path = Path().apply { val (x, y) = a.points.first(); moveTo(x, y); a.points.drop(1).forEach { (px, py) -> lineTo(px, py) } }
-                runCatching { dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, a.ms.coerceAtLeast(1))).build(), null, null) }
+                val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, a.ms.coerceAtLeast(1))).build()
+                val ok = runCatching { dispatchGesture(g, object : GestureResultCallback() {
+                    override fun onCancelled(d: GestureDescription?) { Log.w(TAG, "gesture cancelled at ${a.points.first()}") }
+                }, null) }.getOrDefault(false)
+                if (!ok) Log.w(TAG, "gesture rejected at ${a.points.first()}")
             }
             is GestureAct.Global -> performGlobalAction(a.action)
             is GestureAct.Type -> edit { cur, s, e -> Triple(cur.substring(0, s) + a.s + cur.substring(e), s + a.s.length, true) }
@@ -66,6 +71,7 @@ class RemoteInputService : AccessibilityService() {
     }
 
     companion object {
+        private const val TAG = "PgRc"
         @Volatile var instance: RemoteInputService? = null
             private set
 
