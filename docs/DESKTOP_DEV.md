@@ -43,6 +43,18 @@ npm run check -- caps     --app dev      # встроенный Chromium уме�
   Установщики не собираются, серверные тесты не запускаются (`ci.yml` пропускает изменения только клиента).
 * `main`, теги `desktop-v*`, ручной запуск: после preview — EXE/MSI, подпись, установка/обновление/удаление, обновление из приложения, агент подписи, выпуск.
 
+## macOS
+
+* Сборка — только на macOS (`.github/workflows/macos.yml`, раннер `macos-15`, Apple Silicon): typecheck, тесты, `npm run preview` (`--mac dir`; те же проверки `check.mjs`, ветки `MAC`), затем `electron-builder --mac dmg --arm64 --x64`. Проверка образов: подпись ad-hoc (`codesign`), архитектура (`lipo`), строки разрешений и схема `peregovorka:` в `Info.plist`, версия; минимальная macOS — артефакт `min-macos.txt`.
+* Подпись — ad-hoc (`identity: "-"`), без hardened runtime и без нотаризации: сертификата Apple Developer нет. Gatekeeper требует подтвердить первый запуск каждой версии (инструкция — вики «Как установить приложение для macOS»).
+* Тег `desktop-v*`: задача `release` дожидается выпуска, созданного `desktop.yml`, добавляет `.dmg` и `SHA256SUMS-mac.txt` и раздел macOS в описание (`scripts/release-section.sh`, общий с `linux.yml`).
+* Разрешения TCC: микрофон и камера — `systemPreferences.askForMediaAccess` из обработчика разрешений (`system.ts: macMediaAccess`); запись экрана — проверка в `picker.ts`, иначе диалог с переходом в настройки. Разрешения действуют после перезапуска программы.
+* Ссылки `peregovorka://` — событие `open-url` (подписка до `ready`); меню приложения обязательно, иначе не работают Cmd+C/V/Q; `activate` открывает окно из Dock; счётчик — `app.dock.setBadge`.
+* Автозапуск — агент `~/Library/LaunchAgents/org.peregovorka.desktop.plist` (`--hidden` для «свёрнутым»): `setLoginItemSettings` в macOS ключей не передаёт.
+* Политики — файл `/Library/Application Support/Peregovorka/policy.json` (формат Linux, `settings.ts: MAC_POLICY_FILE`); проверка `check offline` на раннере пишет его через `sudo`.
+* Обновление — только уведомление и ссылка на выпуск: загрузка установщика (`updater.download`) — только Windows.
+* Не сделано: управление экраном Mac (нужны Accessibility и CGEvent), звук системы при показе экрана, нотаризация, автоматическая установка обновлений. Не проверено на настоящих Mac: встречи, разрешения TCC, Gatekeeper, связка ключей, Intel.
+
 ## Ревизия сборки (2026-10-24)
 
 | Часть | Как сделано | Решение |

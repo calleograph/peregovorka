@@ -115,15 +115,17 @@ function reg(key: string): Promise<string> {
 
 /** Политики Linux — файл администратора: изменить его может только root, поэтому пользовательская настройка его не обходит. */
 export const LINUX_POLICY_FILE = "/etc/peregovorka/policy.json";
+/** Политики macOS — тот же формат; каталог в /Library меняет только администратор Mac. */
+export const MAC_POLICY_FILE = "/Library/Application Support/Peregovorka/policy.json";
 
-/** Политики Windows (HKLM сильнее HKCU). Linux — /etc/peregovorka/policy.json (имена и значения — как у параметров реестра, см. docs/LINUX.md);
+/** Политики Windows (HKLM сильнее HKCU). Linux — /etc/peregovorka/policy.json, macOS — MAC_POLICY_FILE (имена и значения — как у параметров реестра, см. docs/LINUX.md);
  *  запуск из исходников и распакованной сборки — файл из PEREGOVORKA_POLICY_FILE (испытания): в установленной из пакета программе переменная не действует — иначе её задал бы сам пользователь. */
 export async function loadPolicy(installed: boolean): Promise<Policy> {
   if (process.platform === "win32") {
     const [m, u] = await Promise.all([reg("HKLM\\SOFTWARE\\Policies\\Peregovorka"), reg("HKCU\\SOFTWARE\\Policies\\Peregovorka")]);
     return mergePolicy(policyFromValues(parseRegExport(m)), policyFromValues(parseRegExport(u)));
   }
-  const f = installed ? (process.platform === "linux" ? LINUX_POLICY_FILE : null) : process.env.PEREGOVORKA_POLICY_FILE;
+  const f = installed ? (process.platform === "linux" ? LINUX_POLICY_FILE : process.platform === "darwin" ? MAC_POLICY_FILE : null) : process.env.PEREGOVORKA_POLICY_FILE;
   if (!f) return { servers: [] };
   try {
     const raw = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;

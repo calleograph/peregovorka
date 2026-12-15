@@ -132,7 +132,7 @@ gpgv --keyring /usr/share/keyrings/peregovorka-archive-keyring.gpg InRelease   #
 
 ### Политики
 
-Файл `/etc/peregovorka/policy.json` (создаёт администратор; изменить может только root, поэтому пользователь политику не обходит). Имена — как у
+Файл `/etc/peregovorka/policy.json` (создаёт администратор; изменить может только root, поэтому пользователь политику не обходит). В macOS тот же файл лежит в `/Library/Application Support/Peregovorka/policy.json`. Имена — как у
 параметров групповой политики Windows (`docs/DESKTOP_ADMIN.md`), регистр не важен. Строки — в кавычках, флаги — 0/1.
 
 ```json

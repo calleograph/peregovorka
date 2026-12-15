@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, createRead
 import http from "node:http";
 import https from "node:https";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { launch, page, pages, sleep, ROOT } from "./cdp.mjs";
 
 const [mode, ...rest] = process.argv.slice(2);
@@ -28,6 +28,7 @@ const opt = (k, d) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i
 const APP = opt("app", "dev");
 const LINUX = process.platform === "linux";             // тексты о системе в Linux и macOS свои (src/common/osText.ts, diagnoseMicUnix)
 const MAC = process.platform === "darwin";
+const MAC_POLICY = "/Library/Application Support/Peregovorka/policy.json";
 const OUT = opt("out", join(ROOT, "out", "check"));
 const PASS = "pg-e2e";                                     // пароль временных PFX испытаний (создаются на машине проверки и удаляются с ней)
 mkdirSync(OUT, { recursive: true });
@@ -254,6 +255,8 @@ async function offline() {
   const regKey = "HKCU\\SOFTWARE\\Policies\\Peregovorka";
   let extra = [];
   if (process.platform === "win32") execFileSync("reg.exe", ["add", regKey, "/v", "Servers", "/t", "REG_SZ", "/d", servers, "/f"]);
+  // собранная программа macOS читает только файл администратора (на раннере CI sudo без пароля)
+  else if (MAC && APP !== "dev") { execFileSync("sudo", ["mkdir", "-p", dirname(MAC_POLICY)]); execFileSync("sudo", ["tee", MAC_POLICY], { input: JSON.stringify({ Servers: servers }), stdio: ["pipe", "ignore", "inherit"] }); }
   else { const f = join(profile, "policy.json"); writeFileSync(f, JSON.stringify({ Servers: servers })); process.env.PEREGOVORKA_POLICY_FILE = f; }
   const { app, s } = await start(extra);
   try {
@@ -280,6 +283,7 @@ async function offline() {
   } finally {
     app.kill();
     if (process.platform === "win32") execFileSync("reg.exe", ["delete", regKey, "/f"]);
+    if (MAC && APP !== "dev") execFileSync("sudo", ["rm", "-f", MAC_POLICY]);
   }
 }
 
