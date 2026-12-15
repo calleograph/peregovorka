@@ -1,5 +1,6 @@
 package org.peregovorka.android
 
+import android.app.UiAutomation
 import android.os.SystemClock
 import android.widget.EditText
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,8 @@ class RemoteInputTest {
     @get:Rule val rule = createComposeRule()
     private val comp = "org.peregovorka.android/org.peregovorka.android.remote.RemoteInputService"
 
-    private fun shell(cmd: String) { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd).use { java.io.FileInputStream(it.fileDescriptor).readBytes() } }
+    // UiAutomation с флагами по умолчанию глушит чужие службы специальных возможностей, пока подключена, — служба не подключилась бы никогда.
+    private fun shell(cmd: String) { InstrumentationRegistry.getInstrumentation().getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand(cmd).use { java.io.FileInputStream(it.fileDescriptor).readBytes() } }
 
     @Before fun enable() {
         shell("settings put secure enabled_accessibility_services $comp")
