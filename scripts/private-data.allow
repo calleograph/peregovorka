@@ -166,3 +166,6 @@ calleograph.ru
 support.zoom.com
 carbondesignsystem.com
 lucide.dev
+
+# --- не адреса: имя пакета приложения macOS (Peregovorka.app) в сборке, проверках и вики
+peregovorka.app
