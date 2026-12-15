@@ -137,11 +137,11 @@ sudo ./scripts/smoke-test.sh
 ### Windows и Linux
 
 <!-- desktop-release:start -->
-**Версия 1.7.0** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.7.0) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/SHA256SUMS.txt)
+**Версия 1.8.0** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.8.0) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.8.0/SHA256SUMS.txt)
 
-- **[Peregovorka-Setup-1.7.0.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/Peregovorka-Setup-1.7.0.exe)** — установка для себя, без прав администратора
-- **[Peregovorka-1.7.0-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/Peregovorka-1.7.0-x64.msi)** — для развёртывания в организации (групповые политики)
-- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.7.0_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.7.0/peregovorka_1.7.0_amd64.deb)
+- **[Peregovorka-Setup-1.8.0.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.8.0/Peregovorka-Setup-1.8.0.exe)** — установка для себя, без прав администратора
+- **[Peregovorka-1.8.0-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.8.0/Peregovorka-1.8.0-x64.msi)** — для развёртывания в организации (групповые политики)
+- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.8.0_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.8.0/peregovorka_1.8.0_amd64.deb)
 
 Несколько серверов организаций в одном окне, трей и уведомления, оформление «Стекло». Для Windows установщики пока не подписаны сертификатом издателя: при первом запуске Windows может показать SmartScreen — «Подробнее» → «Выполнить в любом случае». Для Linux пакеты ставятся и обновляются через APT, подпись репозитория проверяет сам apt ([docs/LINUX.md](docs/LINUX.md)).
 <!-- desktop-release:end -->
