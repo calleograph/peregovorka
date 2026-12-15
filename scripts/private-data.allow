@@ -169,3 +169,5 @@ lucide.dev
 
 # --- не адреса: имя пакета приложения macOS (Peregovorka.app) в сборке, проверках и вики
 peregovorka.app
+# --- не адреса организации: публичный DTD списков свойств Apple в агенте автозапуска macOS
+www.apple.com
