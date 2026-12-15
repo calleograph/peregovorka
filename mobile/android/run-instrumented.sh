@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
 LK="-Pandroid.testInstrumentationRunnerArguments.livekit_url=${LIVEKIT_URL:-ws://10.0.2.2:7880}"
 rc=0
 ./gradlew --no-daemon :app:connectedDebugAndroidTest "$LK" -Pandroid.testInstrumentationRunnerArguments.notClass=org.peregovorka.android.JoinFlowTest,org.peregovorka.android.LongCallTest,org.peregovorka.android.ScreenShareTest || rc=1
+# Результаты первого этапа сохраняются отдельно: второй этап перезаписывает androidTest-results.
+mkdir -p app/build/join-attempts; cp -r app/build/outputs/androidTest-results app/build/join-attempts/phase-1 2>/dev/null || true
 ok=0
 for attempt in 1 2 3; do
   echo "=== вход в конференцию: попытка $attempt из 3 ==="

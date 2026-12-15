@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -58,7 +59,8 @@ class RemoteInputTest {
         var root: View? = null
         rule.setContent {
             root = LocalView.current
-            Column(Modifier.fillMaxSize()) {
+            // Android 15+ рисует окно под системными панелями: без отступа кнопка оказалась бы под строкой состояния, и касание забрала бы она.
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Button(onClick = { clicks++ }, modifier = Modifier.testTag("btn").size(220.dp, 88.dp)) { Text("Нажми") }
                 AndroidView(factory = { EditText(it).also { e -> edit = e } }, modifier = Modifier.testTag("edit").fillMaxWidth().height(88.dp))
             }
