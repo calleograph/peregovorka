@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.89.0",
+ "release": "0.89.1",
  "reviewed_at": "2026-12-15",
  "components": [
   {
@@ -1499,7 +1499,7 @@
    "group": "Frontend",
    "pinned": "8.3.5",
    "tested": "8.3.5",
-   "reviewed_latest": "8.4.3",
+   "reviewed_latest": "8.4.4",
    "source": {
     "type": "npm",
     "name": "vite"
@@ -1513,7 +1513,7 @@
    ],
    "changelog": "https://www.npmjs.com/package/vite?activeTab=versions",
    "deferred": {
-    "version": "8.4.3",
+    "version": "8.4.4",
     "reason": "Обновление сборщика до ветки 8.4 требует проверки загрузки рабочих модулей Web Audio и подключения надстройки Outlook.",
     "issue": "DEP-21",
     "recheck": "2026-12-19",
