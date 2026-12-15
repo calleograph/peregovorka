@@ -119,7 +119,7 @@ fun CallScreen(calls: CallManager, onClose: () -> Unit) {
     }
 
     val controls: @Composable () -> Unit = {
-        if (s.screenOn) ScreenShareStrip(onStop = calls::stopScreenShare)
+        if (s.screenOn) ScreenShareStrip(controller = s.rc.host?.name, onTake = calls::rcStopHost, onStop = calls::stopScreenShare)
         if (micMissing || camMissing) PermissionStrip(if (micMissing) Perm.Mic else Perm.Camera) { ask(if (micMissing) Perm.Mic else Perm.Camera) }
         Controls(
             s, onMic = { ask(Perm.Mic) }, onCam = { ask(Perm.Camera) }, onHand = calls::toggleHand,
@@ -155,6 +155,7 @@ fun CallScreen(calls: CallManager, onClose: () -> Unit) {
             dismissButton = { TextButton(onClick = { settingsFor = null }) { Text("Не сейчас") } },
         )
     }
+    RemoteControlPrompts(s, calls)
     s.screenNote?.let { note ->
         AlertDialog(onDismissRequest = calls::dismissScreenNote, title = { Text("Показ экрана") }, text = { Text(note) },
             confirmButton = { TextButton(onClick = calls::dismissScreenNote) { Text("Понятно") } })
@@ -314,13 +315,62 @@ private fun PeopleSheet(s: CallUi, calls: CallManager) {
     }
 }
 
-/** Полоса над кнопками, пока идёт показ своего экрана: участники видят экран телефона; остановить — одним нажатием. */
+/** Полоса над кнопками, пока идёт показ своего экрана: участники видят экран телефона; остановить — одним нажатием. Управляет участник — его имя и «Забрать». */
 @Composable
-private fun ScreenShareStrip(onStop: () -> Unit) {
+private fun ScreenShareStrip(controller: String?, onTake: () -> Unit, onStop: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(Color(0xFF14365F)).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Filled.ScreenShare, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-        Text("Вы показываете экран", color = Color.White, modifier = Modifier.weight(1f))
-        TextButton(onClick = onStop, modifier = Modifier.heightIn(min = 48.dp)) { Text("Остановить", color = Color.White) }
+        Text(if (controller != null) "Экраном управляет $controller" else "Вы показываете экран", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (controller != null) TextButton(onClick = onTake, modifier = Modifier.heightIn(min = 48.dp)) { Text("Забрать", color = Color.White) }
+        else TextButton(onClick = onStop, modifier = Modifier.heightIn(min = 48.dp)) { Text("Остановить", color = Color.White) }
+    }
+}
+
+/**
+ * Управление экраном на экране встречи: запрос «Разрешить управление?» — небольшой карточкой справа внизу, плавно выезжает и не забирает фокус
+ * (то же в уведомлении, если приложение свёрнуто); после «Да» без включённой службы — подсказка, как её включить; короткие сообщения просящему.
+ */
+@Composable
+private fun RemoteControlPrompts(s: CallUi, calls: CallManager) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val shown = s.rcAsk != null || s.rcSetup
+    val anim = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+    anim.targetState = shown
+    if (anim.currentState || anim.targetState) androidx.compose.ui.window.Popup(alignment = Alignment.BottomEnd, offset = androidx.compose.ui.unit.IntOffset(0, -260)) {
+        androidx.compose.animation.AnimatedVisibility(anim, enter = androidx.compose.animation.slideInHorizontally { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutHorizontally { it } + androidx.compose.animation.fadeOut()) {
+            Surface(Modifier.padding(12.dp).widthIn(max = 340.dp), shape = RoundedCornerShape(14.dp), tonalElevation = 6.dp, shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(Modifier.padding(14.dp)) {
+                    if (s.rcSetup) {
+                        Text("Включите управление экраном", style = MaterialTheme.typography.titleSmall)
+                        Text("Настройки → Специальные возможности → «Peregovorka — управление экраном». Если переключатель недоступен: Настройки → Приложения → Peregovorka → ⋮ → «Разрешить ограниченные настройки».",
+                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { calls.rcChoose(false) }) { Text("Отмена") }
+                            Button(onClick = { runCatching { ctx.startActivity(org.peregovorka.android.remote.RemoteInputService.settingsIntent(ctx)) } }) { Text("Открыть настройки") }
+                        }
+                    } else {
+                        Text("Разрешить управление экраном?", style = MaterialTheme.typography.titleSmall)
+                        Text(s.rcAsk.orEmpty(), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                        Text("Сможет нажимать и листать на показываемом экране. Забрать — кнопкой «Забрать» или в уведомлении.",
+                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { calls.rcChoose(false) }) { Text("Нет") }
+                            Button(onClick = { if (calls.rcChoose(true)) runCatching { ctx.startActivity(org.peregovorka.android.remote.RemoteInputService.settingsIntent(ctx)) } }) { Text("Да, разрешить") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s.rcNote?.let { note ->
+        LaunchedEffect(note) { delay(5_000); calls.dismissRcNote() }
+        androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, offset = androidx.compose.ui.unit.IntOffset(0, 160)) {
+            Surface(onClick = { calls.dismissRcNote() }, modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 420.dp), shape = RoundedCornerShape(12.dp), color = Color(0xEE1B2230)) {
+                Text(note, color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            }
+        }
     }
 }
 

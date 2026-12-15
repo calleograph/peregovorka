@@ -15,6 +15,7 @@ class App : Application() {
         instance = this
         store = Store(this)
         calls = CallManager(this)
+        org.peregovorka.android.remote.RcNotify.channels(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_CALL, "Идущая конференция", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Показывается, пока вы участвуете в конференции: звук продолжается при свёрнутом приложении."

@@ -29,6 +29,18 @@ contextBridge.exposeInMainWorld("peregovorkaDesktop", Object.freeze({
   media: Object.freeze({ get(): Promise<unknown> { return ipcRenderer.invoke("org:media:get"); } }),
   /** Открыть системные настройки звука Windows: mic-classic (окно «Звук», вкладка «Запись»), sound, privacy-mic. Другие значения отклоняются. */
   openSoundSettings(kind: string): Promise<unknown> { return ipcRenderer.invoke("org:sound:open", { kind: String(kind ?? "") }); },
+  /** Управление показываемым экраном другим участником: ask — спросить человека (ответ: granted | denied | busy | unavailable | timeout), can — можно ли,
+   *  input — событие мыши или клавиатуры (принимается, только пока разрешено этой странице), stop — отменить запрос или забрать управление. */
+  remoteControl: Object.freeze({
+    ask(name: string): Promise<unknown> { return ipcRenderer.invoke("org:rc:ask", { name: String(name ?? "").slice(0, 160) }); },
+    input(e: unknown): void {
+      const m = e && typeof e === "object" ? (e as Record<string, unknown>) : {};
+      ipcRenderer.send("org:rc:input", { t: m.t, x: m.x, y: m.y, b: m.b, d: m.d, dx: m.dx, dy: m.dy, c: m.c, s: typeof m.s === "string" ? m.s.slice(0, 200) : undefined });
+    },
+    /** Можно ли управлять показом этой страницы (система поддерживает ввод, показывают весь экран): true | false. */
+    can(): Promise<unknown> { return ipcRenderer.invoke("org:rc:can"); },
+    stop(): void { ipcRenderer.send("org:rc:stop"); },
+  }),
   onCommand(cb: (c: Cmd) => void): void {
     handler = typeof cb === "function" ? cb : null;
     ipcRenderer.send("org:ready");

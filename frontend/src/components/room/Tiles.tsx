@@ -7,6 +7,7 @@ import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { api } from "../../api";
 import { copyText } from "../../util";
 import { IDENTITY, clampView, panBy, percent, rescaleView, wheelFactor, zoomAt, type Size, type View } from "../../screenZoom";
+import { videoPoint, wheelUnits, type RcInput } from "../../remoteControl";
 
 export interface PView {
   identity: string; name: string; local: boolean; mic: boolean; cam: boolean; screen: boolean; speaking: boolean; participant: Participant;
@@ -222,8 +223,12 @@ export function ParticipantTile({ p, compact, actions, onCard, meetingId, avatar
  * как в просмотрщиках изображений: колесо мыши — приблизить/отдалить к точке под курсором, перетаскивание — сдвиг, «щипок» на сенсорном
  * экране, клавиши + − 0 и стрелки. Отдалить меньше исходного вида нельзя, приблизить — до предела из screenZoom.ts.
  */
-export function ScreenStage({ p, big = true, items, onOpen }: {
+/** Управление чужим экраном из панели сцены: запрос, ожидание ответа, ввод мыши и клавиатуры, пока разрешено. */
+export interface ScreenControl { phase: "asking" | "active" | null; busy: boolean; request(): void; release(): void; input(e: RcInput): void }
+
+export function ScreenStage({ p, big = true, items, onOpen, control }: {
   p: PView;
+  control?: ScreenControl;
   /** Крупно (масштаб, панель управления) или в ленте/сетке (только подпись; клик — открыть крупно). Видео при смене не пересоздаётся. */
   big?: boolean;
   /** Пункты меню плитки экрана (правая кнопка и «⋯»). */
@@ -252,6 +257,34 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
   /** Идёт жест над изображением (два пальца или сдвиг приближенного): события не уходят выше — иначе сцена приняла бы их за свайп и сменила главный элемент. */
   const gesture = useRef(false);
   const prevStage = useRef<Size>({ w: 0, h: 0 });
+  const driving = big && control?.phase === "active";
+  const drivingRef = useRef(driving);
+  drivingRef.current = driving;
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  const lastMove = useRef<{ t: number; timer: ReturnType<typeof setTimeout> | null; x: number; y: number }>({ t: 0, timer: null, x: -1, y: -1 });
+  const held = useRef({ buttons: new Set<0 | 1 | 2>(), keys: new Set<string>() });
+  // управление началось — исходный вид «вписать» (точки пересчитываются по картинке без полей); закончилось — отпустить всё, что держали
+  useEffect(() => {
+    if (driving) { setView(IDENTITY); setFill(false); return; }
+    const h = held.current, c = controlRef.current;
+    if (c) { for (const k of h.keys) c.input({ t: "k", c: k, d: false }); }
+    h.keys.clear(); h.buttons.clear();
+  }, [driving]);
+  const point = (e: { clientX: number; clientY: number }) => {
+    const v = box.current?.querySelector("video");
+    return v ? videoPoint(e.clientX, e.clientY, v.getBoundingClientRect(), v.videoWidth, v.videoHeight) : null;
+  };
+  /** Движение — не чаще раза в 25 мс (последняя точка не теряется): канал не забивается, курсор у показывающего не отстаёт. */
+  const sendMove = (pt: { x: number; y: number }) => {
+    const m = lastMove.current;
+    m.x = pt.x; m.y = pt.y;
+    if (m.timer) return;
+    const wait = 25 - (performance.now() - m.t);
+    const fire = () => { m.timer = null; m.t = performance.now(); controlRef.current?.input({ t: "m", x: m.x, y: m.y }); };
+    if (wait <= 0) fire(); else m.timer = setTimeout(fire, wait);
+  };
+  const rcButton = (e: React.PointerEvent) => (e.button === 1 ? 1 : e.button === 2 ? 2 : e.button === 0 ? 0 : null);
 
   useEffect(() => {
     const el = box.current;
@@ -293,6 +326,11 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
     const onWheel = (e: WheelEvent) => {
       if (!bigRef.current) return;     // в ленте колесо прокручивает ленту
       e.preventDefault();   // колесо над экраном — приближение, а не прокрутка страницы
+      if (drivingRef.current) {        // управление: колесо прокручивает у показывающего
+        const dy = wheelUnits(e.deltaY, e.deltaMode), dx = -wheelUnits(e.deltaX, e.deltaMode);
+        if (dx || dy) controlRef.current?.input({ t: "w", dx, dy });
+        return;
+      }
       zoomBy(wheelFactor(e.deltaY, e.deltaMode, e.ctrlKey), local(e));
     };
     // iPhone: «щипок» над демонстрацией приближает её, а не всю страницу (Safari не всегда соблюдает touch-action)
@@ -309,6 +347,15 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
   }, [zoomBy, local, max]);
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (driving) {
+      const b = rcButton(e), pt = point(e);
+      if (b === null || !pt) return;
+      e.stopPropagation();
+      try { box.current?.setPointerCapture(e.pointerId); } catch { /* без захвата: отпускание вне сцены придёт при следующем нажатии */ }
+      held.current.buttons.add(b);
+      control!.input({ t: "b", b, d: true, ...pt });
+      return;
+    }
     if (!big || (e.pointerType === "mouse" && e.button !== 0 && e.button !== 1)) return;
     pointers.current.set(e.pointerId, local(e));
     if (pointers.current.size >= 2 || geo.current.view.s > 1) gesture.current = true;
@@ -321,6 +368,7 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
     if (geo.current.view.s > 1) setPanning(true);
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    if (driving) { const pt = point(e); if (pt) sendMove(pt); return; }
     const prev = pointers.current.get(e.pointerId);
     if (!prev) return;
     const cur = local(e);
@@ -336,12 +384,29 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
+    if (driving) {
+      const b = rcButton(e);
+      if (b === null || !held.current.buttons.delete(b)) return;
+      e.stopPropagation();
+      const pt = point(e) ?? { x: Math.min(1, Math.max(0, lastMove.current.x)), y: Math.min(1, Math.max(0, lastMove.current.y)) };
+      control!.input({ t: "b", b, d: false, ...pt });
+      return;
+    }
     pointers.current.delete(e.pointerId);
     pinch.current = 0;
     if (gesture.current) e.stopPropagation();
     if (pointers.current.size === 0) { setPanning(false); gesture.current = false; }
   };
+  /** Клавиши, пока фокус на сцене, уходят показывающему (по физической клавише: раскладку применяет его компьютер). */
+  const onKey = (down: boolean) => (e: React.KeyboardEvent) => {
+    if (!driving || !e.code || e.nativeEvent.isComposing) return false;
+    e.preventDefault(); e.stopPropagation();
+    if (down) held.current.keys.add(e.code); else if (!held.current.keys.delete(e.code)) return true;
+    control!.input({ t: "k", c: e.code, d: down });
+    return true;
+  };
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (onKey(true)(e)) return;
     if (!big) { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && onOpen) { e.preventDefault(); onOpen(); } return; }
     const g = geo.current, step = 60;
     const pan = (dx: number, dy: number) => setView(panBy(g.view, dx, dy, g.stage, g.vsize, g.fill));
@@ -371,13 +436,14 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
   );
   const scene = (
     <div className={`screen-stage ${big ? "big" : "small"} ${fill ? "fill" : ""} ${zoomed ? "zoomed" : ""} ${panning ? "panning" : ""} ${max ? "max" : ""}`} ref={stageEl} tabIndex={0} data-identity={p.identity}
-         onContextMenu={items ? onContextMenu(items) : undefined}
+         onContextMenu={driving ? (e) => e.preventDefault() : items ? onContextMenu(items) : undefined}
          onClick={!big && onOpen ? () => onOpen() : undefined}
-         onKeyDown={onKeyDown}
+         onKeyDown={onKeyDown} onKeyUp={onKey(false)} onBlur={() => { const c = controlRef.current; if (driving && c) { for (const k of held.current.keys) c.input({ t: "k", c: k, d: false }); held.current.keys.clear(); } }}
+         data-control={driving ? "active" : undefined}
          role={max ? "dialog" : big ? undefined : "button"} aria-modal={max || undefined}
          aria-label={big ? `${title}. Колесо мыши или два пальца — масштаб, перетаскивание — сдвиг, клавиши плюс, минус и ноль — масштаб` : `${title}. Enter — открыть крупно`}>
       <div className="screen-view" ref={box}
-           onDoubleClick={() => { if (big) fullscreen(); }}
+           onDoubleClick={() => { if (big && !driving) fullscreen(); }}
            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
         <div className="screen-zoom" style={zoomStyle}>
           <VideoTile p={p.participant} source={Track.Source.ScreenShare} className="screen-video" onSize={onSize} />
@@ -393,7 +459,8 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
       {big ? (
         <div className="screen-bar">
           <span className="sb-title">{title}{size && <span className="muted sb-size"> · {size}</span>}
-            <span className="muted hint-zoom"> · колесо мыши — приблизить, перетаскивание — сдвиг</span></span>
+            {driving ? <span className="sb-driving"> · вы управляете: мышь и клавиатура уходят показывающему</span>
+              : <span className="muted hint-zoom"> · колесо мыши — приблизить, перетаскивание — сдвиг</span>}</span>
           <span className="spacer" />
           {/* на телефоне масштаб — здесь, в панели, а не поверх изображения */}
           <span className="sb-zoom" role="group" aria-label="Масштаб">
@@ -402,7 +469,13 @@ export function ScreenStage({ p, big = true, items, onOpen }: {
             <button className="btn mini" onClick={() => zoomBy(1.25)} aria-label="Приблизить">+</button>
           </span>
           {!zoomed && <button className="btn mini sb-plus" onClick={() => zoomBy(1.25)} title="Приблизить (+)" aria-label="Приблизить">+</button>}
-          <button className="btn mini" onClick={() => setFill((f) => !f)} title="Вписать / заполнить окно">{fill ? "Вписать" : "Заполнить"}</button>
+          {control && !p.local && (control.phase === "active"
+            ? <button className="btn mini sb-control on" onClick={control.release} title="Вернуть управление показывающему">Прекратить управление</button>
+            : control.phase === "asking"
+              ? <button className="btn mini sb-control" onClick={control.release} title="Отменить запрос">Ждём ответа… · отменить</button>
+              : <button className="btn mini sb-control" onClick={control.request} disabled={control.busy}
+                        title={control.busy ? "Вы уже управляете другим экраном или ждёте ответа" : "Попросить показывающего разрешить управлять его экраном мышью и клавиатурой"}>Запросить управление</button>)}
+          <button className="btn mini" onClick={() => setFill((f) => !f)} disabled={driving} title="Вписать / заполнить окно">{fill ? "Вписать" : "Заполнить"}</button>
           <button className="btn mini" onClick={fullscreen} title={max ? "Вернуть в окно встречи (Esc)" : "Полный экран (или двойной клик)"} aria-label={max ? "Свернуть" : "На весь экран"}>
             {max ? "Свернуть" : <>⛶<span className="sb-long"> На весь экран</span></>}</button>
           {more("sb-more")}

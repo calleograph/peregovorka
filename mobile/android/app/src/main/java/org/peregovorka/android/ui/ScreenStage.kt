@@ -59,6 +59,22 @@ import kotlinx.coroutines.launch
 import org.peregovorka.android.call.CallManager
 import org.peregovorka.android.call.CallUi
 import org.peregovorka.android.call.Tile
+import org.peregovorka.android.remote.RcInput
+import org.peregovorka.android.remote.RcPhase
+import org.peregovorka.android.remote.TouchMouse
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.ImeAction
 
 /**
  * Демонстрация экрана участника: главная область конференции. Картинка вписывается с сохранением пропорций и занимает всё свободное место; её можно приближать
@@ -72,7 +88,19 @@ fun ScreenStage(calls: CallManager, s: CallUi, room: Room, fullscreen: Boolean, 
     var selectedKey by rememberSaveable { mutableStateOf("") }
     val selected = sharers.firstOrNull { it.key == selectedKey } ?: sharers.first()
     val landscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
-    val main: @Composable (Modifier) -> Unit = { m -> ZoomableScreen(calls, room, selected, fullscreen, onFullscreen, onTap, m) }
+    // управление чужим экраном: кнопка — только если показывающий ответил «можно» (приложение, весь экран); в режиме управления касания уходят ему
+    val rc = s.rc
+    val driving = rc.target == selected.key && rc.phase == RcPhase.Active
+    val control: @Composable () -> Unit = {
+        if (!selected.isLocal && rc.caps[selected.key] == true) when {
+            rc.target == selected.key && rc.phase == RcPhase.Asking ->
+                TextButton(onClick = calls::rcRelease, modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000))) { Text("Ждём ответа… · отменить", color = Color.White) }
+            rc.target == null -> IconButton(onClick = { calls.rcRequest(selected.key) }, modifier = Modifier.size(44.dp)) { Icon(Icons.Filled.TouchApp, "Запросить управление экраном", tint = Color.White) }
+        }
+    }
+    val main: @Composable (Modifier) -> Unit = { m ->
+        if (driving) ControlScreen(calls, room, selected, m) else ZoomableScreen(calls, room, selected, fullscreen, onFullscreen, onTap, m, control)
+    }
     // у каждого показа — свой масштаб: переключение на другой экран начинается с целого
     val strip: List<Tile> = s.tiles
     if (fullscreen) { main(modifier.fillMaxSize()); return }
@@ -108,7 +136,7 @@ private fun StripTile(t: Tile, room: Room, selectable: Boolean, modifier: Modifi
 }
 
 @Composable
-private fun ZoomableScreen(calls: CallManager, room: Room, t: Tile, fullscreen: Boolean, onFullscreen: (Boolean) -> Unit, onTap: () -> Unit, modifier: Modifier) {
+private fun ZoomableScreen(calls: CallManager, room: Room, t: Tile, fullscreen: Boolean, onFullscreen: (Boolean) -> Unit, onTap: () -> Unit, modifier: Modifier, actions: @Composable () -> Unit = {}) {
     val source = if (t.screenW > 0 && t.screenH > 0) Size2(t.screenW.toFloat(), t.screenH.toFloat()) else null
     // увеличили — просим у сервера слой в полном разрешении (иначе приближенный текст размыт); вернули целиком — выбор слоя снова по размеру окна
     ZoomSurface(
@@ -118,6 +146,7 @@ private fun ZoomableScreen(calls: CallManager, room: Room, t: Tile, fullscreen: 
             if (z.zoomed) { val r = ZoomMath.requestedSize(source, c, 4f); calls.setScreenResolution(t.key, r.w.toInt(), r.h.toInt()) }
             else calls.setScreenResolution(t.key, 0, 0, c.w.toInt(), c.h.toInt())
         },
+        actions = actions,
     ) { VideoTrackView(videoTrack = t.screen!!, passedRoom = room, scaleType = ScaleType.FitInside, modifier = Modifier.fillMaxSize()) }
 }
 
@@ -128,7 +157,7 @@ private fun ZoomableScreen(calls: CallManager, room: Room, t: Tile, fullscreen: 
 @Composable
 fun ZoomSurface(
     key: Any, source: Size2?, label: String, fullscreen: Boolean, onFullscreen: (Boolean) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier,
-    onZoomChanged: (ZoomState, Size2) -> Unit = { _, _ -> }, content: @Composable () -> Unit,
+    onZoomChanged: (ZoomState, Size2) -> Unit = { _, _ -> }, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var zoom by remember(key) { mutableStateOf(ZoomState()) }
@@ -175,6 +204,7 @@ fun ZoomSurface(
         Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
              modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))
         Row(Modifier.align(Alignment.TopEnd).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            actions()
             if (zoom.zoomed) {
                 Text("×%.1f".format(zoom.scale).replace('.', ','), color = Color.White, style = MaterialTheme.typography.labelMedium,
                      modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 4.dp))
@@ -183,6 +213,74 @@ fun ZoomSurface(
             IconButton(onClick = { onFullscreen(!fullscreen) }, modifier = Modifier.size(44.dp)) {
                 Icon(if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, if (fullscreen) "Выйти из полноэкранного режима" else "На весь экран", tint = Color.White)
             }
+        }
+    }
+}
+
+/**
+ * Управление чужим экраном с телефона: картинка целиком (без приближения), касания — мышь показывающего ([TouchMouse]): касание — щелчок, удержание — правая
+ * кнопка, ведение пальцем — нажатая левая, двумя пальцами — прокрутка. Внизу — ввод текста, Backspace, Enter, Esc и «Прекратить».
+ */
+@Composable
+private fun ControlScreen(calls: CallManager, room: Room, t: Tile, modifier: Modifier) {
+    var container by remember { mutableStateOf(Size2(0f, 0f)) }
+    val source = if (t.screenW > 0 && t.screenH > 0) Size2(t.screenW.toFloat(), t.screenH.toFloat()) else null
+    val accent = MaterialTheme.colorScheme.primary
+    Column(modifier) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black).border(2.dp, accent, RoundedCornerShape(12.dp))
+                .onSizeChanged { container = Size2(it.width.toFloat(), it.height.toFloat()) }
+                .pointerInput(t.key, source) {
+                    awaitEachGesture {
+                        val fit = ZoomMath.fitted(container, source)
+                        val left = (container.w - fit.w) / 2f; val top = (container.h - fit.h) / 2f
+                        val fx = { x: Float -> (x - left) / fit.w }
+                        val fy = { y: Float -> (y - top) / fit.h }
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        val x0 = fx(first.position.x); val y0 = fy(first.position.y)
+                        if (fit.w <= 0f || x0 !in 0f..1f || y0 !in 0f..1f) return@awaitEachGesture      // касание по чёрным полям — не в кадр
+                        val tm = TouchMouse(calls::rcInput, if (fit.h > 0f) fit.w / fit.h else 1f)
+                        tm.down(x0, y0, first.uptimeMillis)
+                        first.consume()
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val down = ev.changes.filter { it.pressed }
+                            val time = ev.changes.maxOf { it.uptimeMillis }
+                            if (down.isEmpty()) { tm.up(time); break }
+                            tm.move(fx(down.map { it.position.x }.average().toFloat()), fy(down.map { it.position.y }.average().toFloat()), down.size, time)
+                            ev.changes.forEach { it.consume() }
+                        }
+                    }
+                },
+        ) {
+            VideoTrackView(videoTrack = t.screen!!, passedRoom = room, scaleType = ScaleType.FitInside, modifier = Modifier.fillMaxSize())
+            Text("Вы управляете · ${t.name}", color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                 modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))
+        }
+        ControlBar(calls)
+    }
+}
+
+@Composable
+private fun ControlBar(calls: CallManager) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val sendText = { if (text.isNotEmpty()) { calls.rcInput(RcInput.Text(text)); text = "" } }
+    fun key(code: String) { calls.rcInput(RcInput.Key(code, true)); calls.rcInput(RcInput.Key(code, false)) }
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Касание — щелчок, удержание — правая кнопка, двумя пальцами — прокрутка", color = Color(0xFFBBC3D0), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = calls::rcRelease, modifier = Modifier.heightIn(min = 44.dp)) { Text("Прекратить") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = text, onValueChange = { v -> text = v.filter { it >= ' ' }.take(200) }, singleLine = true, placeholder = { Text("Текст для ввода") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { sendText() }),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            )
+            IconButton(onClick = sendText, enabled = text.isNotEmpty(), modifier = Modifier.size(44.dp)) { Icon(Icons.AutoMirrored.Filled.Send, "Ввести текст", tint = Color.White) }
+            IconButton(onClick = { key("Backspace") }, modifier = Modifier.size(44.dp)) { Icon(Icons.AutoMirrored.Filled.Backspace, "Стереть (Backspace)", tint = Color.White) }
+            IconButton(onClick = { key("Enter") }, modifier = Modifier.size(44.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", tint = Color.White) }
+            TextButton(onClick = { key("Escape") }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Esc", color = Color.White) }
         }
     }
 }

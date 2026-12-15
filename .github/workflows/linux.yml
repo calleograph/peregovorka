@@ -40,6 +40,8 @@ jobs:
           case "$GITHUB_REF" in refs/tags/desktop-v*) [ "${GITHUB_REF_NAME#desktop-v}" = "$v" ] || { echo "::error::тег $GITHUB_REF_NAME не совпадает с версией $v"; exit 1; } ;; esac
       - name: Типы, модульные тесты, безопасность исходников
         run: node build.mjs && npx tsc --noEmit && npm test && node scripts/security-check.mjs
+      - name: "Управление экраном: настоящий ввод в X11 (XTest через python3 под Xvfb)"
+        run: xvfb-run -a node --test dist/test/inputHelper.test.js
       - name: Программа (electron-builder --linux dir)
         env:
           PEREGOVORKA_BUILD_KIND: ${{ startsWith(github.ref, 'refs/tags/desktop-v') && 'release' || 'test' }}

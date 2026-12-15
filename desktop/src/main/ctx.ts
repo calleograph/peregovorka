@@ -14,7 +14,7 @@ export interface Ctx {
   policy: Policy;
   trust: TrustStore;
   eff(): Settings;                    // настройки с учётом политик
-  flags: { allowHttpLoopback: boolean; e2e: boolean; hidden: boolean; devTools: boolean };
+  flags: { allowHttpLoopback: boolean; e2e: boolean; e2eRealInput?: boolean; hidden: boolean; devTools: boolean };
   quitting: boolean;
   emit(): void;                       // состояние изменилось — оболочке, трею, значку
 }

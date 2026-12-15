@@ -61,7 +61,7 @@ def test_token_identity_is_bound_to_internal_user_id_not_input(client, settings)
     assert claims.video.room == body["livekit_room"] == f"m-{uuid.UUID(body['meeting_id']).hex}"
     assert claims.video.room_join is True
     assert not claims.video.room_admin and not claims.video.room_create and not claims.video.room_record
-    assert claims.video.can_publish_data is False and not claims.video.hidden
+    assert claims.video.can_publish_data is True and not claims.video.hidden    # адресные сообщения управления экраном
     assert set(claims.video.can_publish_sources) == {"microphone", "camera"}  # экран запрещён комнатой
     import jwt, time
     raw = jwt.decode(body['token'], settings.livekit_api_secret, algorithms=['HS256'])

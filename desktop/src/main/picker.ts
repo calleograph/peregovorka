@@ -17,6 +17,8 @@ type Pending = { org: Org; req: DisplayMediaRequestHandlerHandlerRequest; cb: (s
 export class ScreenPicker {
   win: BrowserWindow | null = null;
   private pending: Pending | null = null;
+  /** Какой экран (display_id) организация показывает сейчас целиком; показ окна — записи нет (управлять окном нельзя: координаты не сопоставить). */
+  private screens = new Map<string, string>();
   constructor(private ctx: Ctx, private parent: () => BrowserWindow) {}
 
   async open(org: Org, req: DisplayMediaRequestHandlerHandlerRequest, cb: (s: Streams | null) => void): Promise<void> {
@@ -56,6 +58,8 @@ export class ScreenPicker {
     await w.loadURL("app://shell/picker.html");
   }
 
+  screenOf(org: Org): string | null { return this.screens.get(org.rec.id) ?? null; }
+
   /** Данные для окна выбора (только идентификатор, название, вид и миниатюры). */
   data() {
     const p = this.pending;
@@ -75,23 +79,40 @@ export class ScreenPicker {
       const s: Streams = { video: src };
       if (audio && p.req.audioRequested && process.platform === "win32" && src.id.startsWith("screen:")) s.audio = "loopback";
       p.cb(s);
+      if (src.id.startsWith("screen:")) this.screens.set(p.org.rec.id, src.display_id); else this.screens.delete(p.org.rec.id);
       this.ctx.log.info("share.started", { org: p.org.rec.id, kind: src.id.split(":")[0], audio: !!s.audio });
     }
     if (this.win && !this.win.isDestroyed()) this.win.close();
   }
 }
 
+/** Показываемый организацией экран целиком; null — показывают окно или экран не найден. */
+export function sharedScreen(picker: ScreenPicker, org: Org): Electron.Display | null {
+  const id = picker.screenOf(org);
+  if (id === null) return null;
+  const all = screen.getAllDisplays();
+  return all.find((d) => String(d.id) === id) ?? (all.length === 1 ? all[0] : null);
+}
+
+/** rc — имя того, кто сейчас управляет показываемым экраном. */
+export type IndicatorInfo = { org: string; sharing: boolean; inCall: boolean; mic: boolean; rc: string | null };
+
 export class Indicator {
   win: BrowserWindow | null = null;
-  info: { org: string; sharing: boolean; inCall: boolean; mic: boolean } | null = null;
+  info: IndicatorInfo | null = null;
   constructor(private ctx: Ctx) {}
 
-  update(next: { org: string; sharing: boolean; inCall: boolean; mic: boolean } | null): void {
+  update(next: IndicatorInfo | null): void {
     this.info = next;
     if (!next) { if (this.win && !this.win.isDestroyed()) this.win.close(); this.win = null; return; }
-    if (this.win && !this.win.isDestroyed()) { this.win.webContents.send("shell:indicator", next); return; }
     const wa = screen.getPrimaryDisplay().workArea;
-    const width = 420, height = 52;
+    const width = next.rc ? 600 : 420, height = 52;              // «Управляет: имя · Забрать управление» не помещается в обычную ширину
+    if (this.win && !this.win.isDestroyed()) {
+      const b = this.win.getBounds();
+      if (b.width !== width) this.win.setBounds({ x: Math.round(b.x + (b.width - width) / 2), y: b.y, width, height });
+      this.win.webContents.send("shell:indicator", next);
+      return;
+    }
     const w = new BrowserWindow({ width, height, x: Math.round(wa.x + (wa.width - width) / 2), y: wa.y + 12, frame: false, resizable: false, movable: true, minimizable: false,
       maximizable: false, alwaysOnTop: true, skipTaskbar: true, focusable: true, show: false, title: "Peregovorka — индикатор", backgroundColor: themeBg(true),
       webPreferences: shellPrefs(this.ctx.flags.devTools) });

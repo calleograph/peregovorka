@@ -2,7 +2,7 @@
 //  • app://shell/* — доверенная локальная оболочка из пакета приложения (боковая панель, мастер, настройки, диагностика, выбор экрана) — preload-shell;
 //  • страницы серверов организаций — недоверенное содержимое в отдельных разделах, песочница, ограниченный мост preload-org;
 //  • каждая IPC-команда проверяет отправителя: окно, главный фрейм и адрес (для организации — её origin).
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +16,8 @@ import { IncomingCalls } from "./incoming";
 import { Log } from "./log";
 import { Notifier } from "./notify";
 import { Orgs, type Org, type PageState } from "./orgs";
-import { Indicator, ScreenPicker } from "./picker";
+import { Indicator, ScreenPicker, sharedScreen } from "./picker";
+import { RemoteControl } from "./remote";
 import { probe } from "./probe";
 import { effective, loadPolicy, lockedFields, SettingsStore } from "./settings";
 import { contextMenu, handleDownload, openDownloaded } from "./system";
@@ -65,7 +66,7 @@ async function boot(): Promise<void> {
     version: __APP_VERSION__, buildKind: __BUILD_KIND__, install: app.isPackaged ? "exe" : "dev", userData, log, settings, policy,
     trust: new TrustStore(userData, dev && flag("--e2e")),
     eff: () => effective(settings.get(), policy),
-    flags: { allowHttpLoopback: dev && flag("--allow-http-loopback"), e2e: dev && flag("--e2e"), hidden: flag("--hidden"), devTools: dev || policy.allowDevTools === true },
+    flags: { allowHttpLoopback: dev && flag("--allow-http-loopback"), e2e: dev && flag("--e2e"), e2eRealInput: dev && flag("--e2e-real-input"), hidden: flag("--hidden"), devTools: dev || policy.allowDevTools === true },
     quitting: false,
     emit: () => scheduleEmit(),
   };
@@ -108,7 +109,7 @@ async function boot(): Promise<void> {
       log.write(d.level === "error" ? "error" : d.level === "warning" ? "warn" : "info", own ? "shell.console" : "page.console",
         { level: d.level, message: d.message.slice(0, 300), source: (d.sourceId || "").replace(/^app:\/\/shell\//, "").slice(0, 120), line: d.lineNumber });
     });
-    wc.on("did-navigate", () => bridgeReady.delete(wc.id));             // полная перезагрузка страницы: мост объявит готовность заново
+    wc.on("did-navigate", () => { bridgeReady.delete(wc.id); remote.stop("page", wc); });             // полная перезагрузка страницы: мост объявит готовность заново
     if (wc.session === session.defaultSession) {
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
       wc.on("will-navigate", (e, url) => { if (!url.startsWith("app://shell/")) e.preventDefault(); });
@@ -120,6 +121,7 @@ async function boot(): Promise<void> {
   const main = new MainWindow(ctx, () => orgs);
   const picker = new ScreenPicker(ctx, () => main.win);
   const indicator = new Indicator(ctx);
+  const remote = new RemoteControl(ctx, (o) => sharedScreen(picker, o) ?? (ctx.flags.e2e ? screen.getPrimaryDisplay() : null), () => scheduleEmit());
   const notifier = new Notifier(ctx, (o, route) => { focusOrg(o); if (route) navigate(o, route); });
   const incoming = new IncomingCalls(ctx, (o, callId, accept) => {
     const wc = o.view?.webContents;
@@ -193,7 +195,8 @@ async function boot(): Promise<void> {
     main.layout();
     const call = orgs.list.find((o) => o.state.inCall || o.state.sharing);
     const hidden = !main.win.isVisible() || main.win.isMinimized();
-    indicator.update(call && (call.state.sharing || hidden) ? { org: call.rec.name, sharing: call.state.sharing, inCall: call.state.inCall, mic: call.state.mic } : null);
+    remote.check();
+    indicator.update(call && (call.state.sharing || hidden) ? { org: call.rec.name, sharing: call.state.sharing, inCall: call.state.inCall, mic: call.state.mic, rc: remote.active?.name ?? null } : null);
   }
   for (const ev of ["show", "hide", "minimize", "restore", "focus"] as const) main.win.on(ev as "show", () => scheduleEmit());
 
@@ -211,7 +214,7 @@ async function boot(): Promise<void> {
   }
 
   // ---------------------------------------------------------------- IPC: проверка отправителя
-  const shellWindows = { main, picker, indicator, incoming };
+  const shellWindows = { main, picker, indicator, incoming, remote };
   function shellSender(e: IpcMainEvent | IpcMainInvokeEvent, role: keyof typeof shellWindows): boolean {
     const w = shellWindows[role].win;
     const f = e.senderFrame;
@@ -324,12 +327,15 @@ async function boot(): Promise<void> {
   handle("shell:indicator:data", "indicator", () => indicator.info);
   handle("shell:incoming:data", "incoming", () => incoming.data());
   handle("shell:incoming:choose", "incoming", (_e, a) => incoming.choose(a.id, a.accept));
+  handle("shell:remote:data", "remote", () => remote.data());
+  handle("shell:remote:choose", "remote", (_e, a) => remote.choose(a.allow));
   handle("shell:indicator:act", "indicator", (_e, a) => {
     const call = orgs.list.find((o) => o.state.inCall || o.state.sharing);
     if (!call) return;
     if (a.act === "open") focusOrg(call);
     else if (a.act === "stop-share") orgs.command(call, { type: "stop-share" });
     else if (a.act === "leave") orgs.command(call, { type: "leave-meeting" });
+    else if (a.act === "rc-stop") remote.stop("revoked");
   });
 
   // мост страницы организации: уведомления, вызовы, состояние, готовность к командам
@@ -364,6 +370,14 @@ async function boot(): Promise<void> {
     o.pages.set(e.sender.id, next);
     scheduleEmit();
   });
+  // управление показываемым экраном: запрос (ответ человека в окне оболочки), события ввода (только от страницы, которой разрешено), отмена
+  ipcMain.handle("org:rc:ask", async (e, a) => {
+    const o = orgSender(e as unknown as IpcMainEvent);
+    return o ? remote.ask(o, e.sender, str((a as Record<string, unknown> | null)?.name, 160)) : "unavailable";
+  });
+  ipcMain.handle("org:rc:can", (e) => { const o = orgSender(e as unknown as IpcMainEvent); return !!o && remote.can(o); });
+  ipcMain.on("org:rc:input", (e, ev) => { if (e.senderFrame === e.sender.mainFrame) remote.input(e.sender, ev); });
+  ipcMain.on("org:rc:stop", (e) => { if (orgSender(e)) remote.stop("page", e.sender); });
   ipcMain.on("org:ready", (e) => { if (orgSender(e)) bridgeReady.add(e.sender.id); });
   // значения по умолчанию для выбора устройств и обработки звука на странице организации; открыть системные настройки звука из сообщения об ошибке микрофона
   ipcMain.handle("org:media:get", (e) => (orgSender(e as unknown as IpcMainEvent) ? ctx.eff().media : null));

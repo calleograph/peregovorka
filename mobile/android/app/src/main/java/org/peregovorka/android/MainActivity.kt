@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         link = intent?.dataString
+        rcSetup(intent)
         val app = application as App
         setContent {
             PeregovorkaTheme {
@@ -67,6 +68,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         link = intent.dataString
+        rcSetup(intent)
+    }
+
+    /** «Да» в уведомлении запроса управления, когда служба управления ещё не включена: разрешение принято — открываем настройки специальных возможностей. */
+    private fun rcSetup(i: Intent?) {
+        if (i?.action != org.peregovorka.android.remote.RcNotify.ACTION_SETUP) return
+        i.action = null
+        if (calls.rcChoose(true)) runCatching { startActivity(org.peregovorka.android.remote.RemoteInputService.settingsIntent(this)) }
     }
 
     private fun shareAspect(s: CallUi): Pair<Int, Int> = s.tiles.firstOrNull { !it.isLocal && it.screen != null }.let { PipModel.aspect(it?.screenW ?: 0, it?.screenH ?: 0) }

@@ -11,6 +11,7 @@
 //       запоминание выбора, понятная диагностика отказа микрофона, отсутствие ошибок в консоли. Настоящее оборудование (USB, Bluetooth, встроенный микрофон) здесь не проверяется
 //   node scripts/check.mjs caps     --app ...   встроенный Chromium умеет всё, что нужно встрече и трансляции: WebRTC (VP8/VP9/H.264/Opus), сквозное шифрование, показ экрана,
 //       MSE с H.264/AAC (просмотр эфира), AudioWorklet (шумоподавление), плавающее окно, версия Chromium не ниже порога. Сторож при обновлении Electron: сборка с «не тем» браузером не пройдёт
+//   node scripts/check.mjs remote --app dev     управление показываемым экраном: запрос, окно согласия, ввод только после «Да», «Забрать управление», отказ, конец показа
 //   node scripts/check.mjs incoming --app dev   вызов в фоновый клиент, кнопки ответа, приватность и срок действия (подставная страница организации)
 //   node scripts/check.mjs update   --app <exe> --pfx feed.pfx --feed dir --next X.Y.Z   (CI Windows) проверить → скачать → установить
 import { execFileSync } from "node:child_process";
@@ -490,9 +491,94 @@ async function incoming() {
   }
 }
 
+async function remote() {
+  if (APP !== "dev") throw new Error("remote требует запуск из исходников");
+  const server = http.createServer((req, res) => {
+    if (req.url === "/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end("<!doctype html><title>Тестовый сервер</title>"); }
+    else if (req.url === "/api/v1/desktop/info" || req.url === "/api/v1/auth/me") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ product: "peregovorka", api: 1, server_version: "0.89.0", trust_days: 0, user: {} }));
+    } else res.writeHead(404).end();
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const port = 9336;
+  const app = launch(APP, { port, profile, extra: ["--allow-http-loopback", "--hidden", "--e2e"] });
+  const popupUrl = "app://shell/remote.html";
+  const inputLog = () => { try { return readFileSync(join(profile, "logs", "main.log"), "utf8").split("\n").filter((l) => l.includes("rc.e2e_input")).join("\n"); } catch { return ""; } };
+  try {
+    const shell = await page(port);
+    if (!(await shell.until(WELCOME, 10))) throw new Error("Первый запуск не завершился");
+    const added = await shell.js(`window.pg.call("shell:add", {url: ${JSON.stringify(origin)}, name: "Тестовая организация"})`);
+    if (!added?.ok) throw new Error(`Тестовая организация недоступна: ${JSON.stringify(added)}`);
+    const org = await page(port, origin, 10);
+    if (!(await org.until("!!window.peregovorkaDesktop?.remoteControl", 5))) throw new Error("Мост организации без управления экраном");
+    await org.js("window.peregovorkaDesktop.onCommand(c => window.cmd = c)");
+    const ask = (name) => org.js(`window.ans = null; window.peregovorkaDesktop.remoteControl.ask(${JSON.stringify(name)}).then(r => window.ans = r); 0`);
+    const answer = async (v) => org.until(`window.ans === ${JSON.stringify(v)}`, 5);
+    const gone = async () => { for (let i = 0; i < 30; i++) { if (!(await pages(port, popupUrl)).length) return true; await sleep(100); } return false; };
+    const choose = (w, label) => w.js(`setTimeout(() => [...document.querySelectorAll('button')].find(b => b.textContent.includes(${JSON.stringify(label)})).click(), 150)`);
+
+    await ask("Анна Тестова");
+    check("без показа экрана управление недоступно, окно не появляется", await answer("unavailable") && await gone());
+    await org.js("window.peregovorkaDesktop.setState({ inCall: true, sharing: true })");
+    await sleep(300);
+    await org.js("window.can = null; window.peregovorkaDesktop.remoteControl.can().then(r => window.can = r); 0");
+    check("при показе всего экрана страница отвечает просящим «можно управлять»", await org.until("window.can === true", 5));
+    await org.js("window.peregovorkaDesktop.remoteControl.input({ t: 'b', b: 0, d: true, x: 0.5, y: 0.5 })");
+    await ask("Анна Тестова");
+    let popup = await page(port, popupUrl, 10);
+    check("окно запроса: имя просящего и как забрать управление", await popup.until("document.body.innerText.includes('Анна Тестова') && document.body.innerText.includes('Alt+Shift+K')", 5),
+      await popup.js("document.body.innerText"));
+    await popup.shot(join(OUT, "22-remote-ask.png"));
+    check("до ответа ввод не принимается", !inputLog());
+    await choose(popup, "Да, разрешить");
+    check("«Да» — странице приходит «granted», окно закрывается", await answer("granted") && await gone());
+    await ask("Борис Второй");
+    check("второй запрос во время управления — «busy»", await answer("busy"));
+    await org.js(`(() => { const rc = window.peregovorkaDesktop.remoteControl;
+      rc.input({ t: 'm', x: 0.25, y: 0.75 }); rc.input({ t: 'k', c: 'ControlLeft', d: true }); rc.input({ t: 'k', c: 'Power', d: true });
+      rc.input({ t: 'b', b: 0, d: true, x: 0.5, y: 0.5 }); rc.input({ t: 'w', dx: 0, dy: -120 }); rc.input({ t: 't', s: 'Привет' }); rc.input({ t: 't', s: 'a\\nb' }); })()`);
+    await sleep(500);
+    const log = inputLog();
+    check("после «Да» ввод уходит помощнику: курсор, клавиша, кнопка, колесо", /\bM \d+ \d+/.test(log) && log.includes("K 162 0 1") && log.includes("B 0 1") && log.includes("W -120 0"), log.slice(-400));
+    check("клавиша вне списка отброшена", !log.includes("Power"));
+    check("текст уходит помощнику целиком (base64), с переводом строки — отброшен", log.includes(`T ${Buffer.from("Привет").toString("base64")}`) && (log.match(/\bT /g) || []).length === 1, log.slice(-300));
+    const ind = await page(port, "app://shell/indicator.html", 10);
+    check("индикатор: кто управляет и «Забрать управление»", await ind.until("document.body.innerText.includes('Управляет: Анна Тестова') && document.body.innerText.includes('Забрать управление')", 5),
+      await ind.js("document.body.innerText"));
+    await ind.shot(join(OUT, "23-remote-indicator.png"));
+    await ind.click("Забрать управление");
+    check("«Забрать управление» — странице приходит rc-stopped", await org.until("window.cmd?.type === 'rc-stopped'", 5));
+    await sleep(300);
+    const after = inputLog();
+    check("при завершении отпущены нажатые Ctrl и левая кнопка", after.includes("K 162 0 0") && after.includes("B 0 0"), after.slice(-300));
+    await org.js("window.peregovorkaDesktop.remoteControl.input({ t: 'm', x: 0.1, y: 0.1 })");
+    await sleep(300);
+    check("после завершения ввод не принимается", inputLog() === after);
+
+    await ask("Анна Тестова");
+    popup = await page(port, popupUrl, 10);
+    await popup.until("!!document.querySelector('.incoming-accept')", 5);
+    await choose(popup, "Нет");
+    check("«Нет» — странице приходит «denied»", await answer("denied") && await gone());
+    await ask("Анна Тестова");
+    await page(port, popupUrl, 10);
+    await org.js("window.peregovorkaDesktop.setState({ sharing: false })");
+    check("конец показа закрывает запрос без разрешения", await answer("denied") && await gone());
+    org.close();
+    shell.close();
+  } finally {
+    if (process.platform === "win32" && app.pid && app.exitCode === null) {
+      try { execFileSync("taskkill.exe", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" }); } catch { app.kill(); }
+    } else app.kill();
+    server.close();
+  }
+}
+
 try {
-  const run = { firstrun, offline, shots, av, caps, update, incoming }[mode];
-  if (!run) throw new Error("режим: firstrun | offline | shots | av | caps | update | incoming");
+  const run = { firstrun, offline, shots, av, caps, update, incoming, remote }[mode];
+  if (!run) throw new Error("режим: firstrun | offline | shots | av | caps | update | incoming | remote");
   await run();
 } catch (e) {
   check("проверка выполнена без исключений", false, e?.stack ?? e);

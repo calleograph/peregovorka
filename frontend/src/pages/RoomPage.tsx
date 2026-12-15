@@ -54,6 +54,7 @@ import { audienceLabel, sameList, splitStage } from "../presentation";
 import { RemotePlayback } from "../audio/remotePlayback";
 import { ScreenCapture } from "../screenCapture";
 import { desktop, desktopState, onDesktopCommand } from "../desktop";
+import { RC_IDLE, RemoteControl, type RcInput, type RcState } from "../remoteControl";
 
 // диалог настроек нужен только руководителю — грузится по требованию (вместе с общим для администрирования выбором доступа)
 const RoomManageDialog = lazy(() => import("../components/RoomManageDialog"));
@@ -264,6 +265,12 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const [quality, setQuality] = useState<QualityState | null>(null);
   const [micFail, setMicFail] = useState<"busy" | "denied" | "other" | null>(null);
   const [notice, setNotice] = useState<{ kind: "info" | "ok" | "warn"; text: string } | null>(null);
+  const [rcState, setRcState] = useState<RcState>(RC_IDLE);
+  const rcSaid = useRef("");
+  const [rc] = useState(() => new RemoteControl(setRcState, (text) => { rcSaid.current = text; setNotice({ kind: "info", text }); }, () => !!roomRef.current?.localParticipant.isScreenShareEnabled));
+  useEffect(() => () => rc.dispose(), [rc]);
+  // управление разрешено — прежнее сообщение об управлении (отказ, нет ответа) убираем: оно лежит поверх чужого экрана
+  useEffect(() => { if (rcState.phase === "active") setNotice((n) => (n && n.text === rcSaid.current ? null : n)); }, [rcState.phase]);
   const [welcome, setWelcome] = useState<string | null>(null);
   const micPrefsRef = useRef(micPrefs);
   const appliedMicPrefs = useRef(new WeakMap<LocalAudioTrack, MicPrefs>());
@@ -729,6 +736,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       opts.encryption = { keyProvider: e2eeKeys, worker: e2eeWorkerRef.current };
     }
     const room = new LkRoom(opts);
+    rc.bind(room);
     instanceRef.current = newInstanceId();
     setInstance(instanceRef.current);
     setRoomsCreated((n) => n + 1);
@@ -1486,6 +1494,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const meLocal = participants.find((p) => p.local);
   useEffect(() => { desktopState({ sharing: !!meLocal?.screen, mic: !!meLocal?.mic }); }, [meLocal?.screen, meLocal?.mic]);
   useEffect(() => () => desktopState({ sharing: false, mic: false }), []);
+  // управление экраном: показ того, кем управляю, закончился; мой показ закончился — управление моим экраном тоже
+  useEffect(() => { if (rcState.target && !participants.some((p) => p.identity === rcState.target && p.screen)) rc.screenGone(rcState.target); }, [participants, rcState.target, rc]);
+  useEffect(() => { if (rcState.host && !meLocal?.screen) rc.stopHost(); }, [meLocal?.screen, rcState.host, rc]);
+  const rcSharers = participants.filter((p) => p.screen && !p.local).map((p) => p.identity).join("\n");
+  useEffect(() => { rc.sharers(rcSharers ? rcSharers.split("\n") : []); }, [rcSharers, rc]);
   // плавающее окно встречи при уходе со вкладки (где браузер это разрешает): изображение главного собеседника и кнопки «Микрофон», «Выйти»
   const pipPortal = useAutoPip({
     active: !!join && stage === "ready" && state === ConnectionState.Connected && !ended, title: join?.room.name ?? "Встреча",
@@ -1654,7 +1667,10 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     if (!p) return null;
     if (it.type === "screen") {
       const own: MenuItem[] = p.local ? [{ id: "ownstop", label: "Остановить мой показ", icon: "screenStop", onSelect: () => void toggle("screen") }] : [];
-      return <ScreenStage p={p} big={s.big} items={() => [...stageMenu(it), ...own, ...moderationItems(p, tileActions, "screen")]} onOpen={() => st.openLarge(it.key)} />;
+      const canRc = !p.local && !!rcState.caps[p.identity] && !!roomRef.current?.localParticipant.permissions?.canPublishData;
+      const control = canRc ? { phase: rcState.target === p.identity ? rcState.phase : null, busy: !!rcState.target && rcState.target !== p.identity,
+                                request: () => rc.request(p.identity), release: () => rc.release(), input: (e: RcInput) => rc.input(e) } : undefined;
+      return <ScreenStage p={p} big={s.big} items={() => [...stageMenu(it), ...own, ...moderationItems(p, tileActions, "screen")]} onOpen={() => st.openLarge(it.key)} control={control} />;
     }
     return <ParticipantTile p={p} compact={!s.big && st.choice.mode !== "grid"} actions={tileActions} meetingId={guest ? undefined : join.meeting_id} avatarUrl={avatars[p.identity]} own={p.local ? quality : null}
                             localMuted={localMuted.has(p.identity)} onLocalMute={toggleLocalMuted} stageItems={() => stageMenu(it)} onOpen={() => openOrBack(it.key)}
@@ -1858,6 +1874,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
                        {welcome && !ended && <div className="alert info welcome" role="status">{welcome} <button className="btn mini ghost" onClick={() => setWelcome(null)}>Скрыть</button></div>}
                        {notice && !ended && <div className={`alert ${notice.kind === "ok" ? "ok" : notice.kind === "warn" ? "error" : "info"}`} role="status">{notice.text} <button className="btn mini ghost" onClick={() => setNotice(null)}>Закрыть</button></div>}
                      </div>
+                     {/* показывающему — сбоку, вне .st-toasts (у неё transform: fixed считался бы от неё) */}
+                     {rcState.host && !ended && <div className="rc-host" role="status"><span className="rc-dot" aria-hidden />Экраном управляет <b>{rcState.host.name}</b><button className="btn mini" onClick={() => rc.stopHost()}>Забрать</button></div>}
                    </>} />
         {menu.node}
         <div className="controls rbar" role="toolbar" aria-label="Управление встречей">

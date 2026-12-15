@@ -13,6 +13,8 @@ type Bridge = {
   /** Только в приложении версии с настройкой оборудования (1.3 и новее): выбранные устройства и обработка звука, системные настройки звука Windows. */
   media?: { get(): Promise<unknown> };
   openSoundSettings?(kind: "mic-classic" | "sound" | "privacy-mic"): Promise<unknown>;
+  /** Только в приложении 1.8 и новее: управление показываемым экраном другим участником (согласие — в окне приложения, ввод — главный процесс). */
+  remoteControl?: { ask(name: string): Promise<unknown>; input(e: unknown): void; stop(): void; can?(): Promise<unknown> };
 };
 
 const raw = typeof window !== "undefined" ? (window as unknown as { peregovorkaDesktop?: Bridge }).peregovorkaDesktop : undefined;

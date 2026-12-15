@@ -1,0 +1,79 @@
+package org.peregovorka.android
+
+import android.os.SystemClock
+import android.widget.EditText
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.peregovorka.android.remote.GesturePlan
+import org.peregovorka.android.remote.RcInput
+import org.peregovorka.android.remote.RemoteInputService
+
+/**
+ * Управление экраном телефона на настоящем Android: служба специальных возможностей включается командой (как это сделал бы человек в настройках),
+ * события мыши просящего проходят тот же путь, что во встрече (GesturePlan → RemoteInputService), — кнопка нажимается системным жестом, текст попадает в поле.
+ */
+class RemoteInputTest {
+    @get:Rule val rule = createComposeRule()
+    private val comp = "org.peregovorka.android/org.peregovorka.android.remote.RemoteInputService"
+
+    private fun shell(cmd: String) { InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd).use { java.io.FileInputStream(it.fileDescriptor).readBytes() } }
+
+    @Before fun enable() {
+        shell("settings put secure enabled_accessibility_services $comp")
+        shell("settings put secure accessibility_enabled 1")
+        val t0 = SystemClock.uptimeMillis()
+        while (RemoteInputService.instance == null && SystemClock.uptimeMillis() - t0 < 20_000) SystemClock.sleep(200)
+        assertNotNull("служба управления не подключилась", RemoteInputService.instance)
+    }
+
+    @After fun disable() { shell("settings delete secure enabled_accessibility_services") }
+
+    @Test fun mouseClickAndTextReachTheScreen() {
+        var clicks = 0
+        var edit: EditText? = null
+        rule.setContent {
+            Column(Modifier.fillMaxSize()) {
+                Button(onClick = { clicks++ }, modifier = Modifier.testTag("btn").size(220.dp, 88.dp)) { Text("Нажми") }
+                AndroidView(factory = { EditText(it).also { e -> edit = e } }, modifier = Modifier.testTag("edit").fillMaxWidth().height(88.dp))
+            }
+        }
+        rule.waitForIdle()
+        val svc = RemoteInputService.instance!!
+        val (w, h) = svc.screen()
+        val plan = GesturePlan(w, h) { SystemClock.uptimeMillis() }
+        fun click(tag: String) {
+            val n = rule.onNodeWithTag(tag).fetchSemanticsNode()
+            val x = (n.positionOnScreen.x + n.size.width / 2f) / w; val y = (n.positionOnScreen.y + n.size.height / 2f) / h
+            (plan.feed(RcInput.Button(0, true, x, y)) + plan.feed(RcInput.Button(0, false, x, y))).forEach(svc::perform)
+        }
+
+        click("btn")
+        rule.waitUntil(5_000) { clicks == 1 }
+
+        click("edit")
+        rule.waitUntil(5_000) { edit?.hasFocus() == true }
+        plan.feed(RcInput.Text("Привет, мир")).forEach(svc::perform)
+        rule.waitUntil(5_000) { edit?.text?.toString() == "Привет, мир" }
+        plan.feed(RcInput.Key("Backspace", true)).forEach(svc::perform)
+        rule.waitUntil(5_000) { edit?.text?.toString() == "Привет, ми" }
+        assertEquals(1, clicks)
+    }
+}

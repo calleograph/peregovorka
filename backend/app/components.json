@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.88.0",
- "reviewed_at": "2026-12-14",
+ "release": "0.89.0",
+ "reviewed_at": "2026-12-15",
  "components": [
   {
    "key": "livekit_server",
@@ -74,7 +74,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "v1.20.0",
    "tested": "v1.20.0",
-   "reviewed_latest": "1.28.0",
+   "reviewed_latest": "1.29.0",
    "source": {
     "type": "docker",
     "registry": "hub",
@@ -109,7 +109,7 @@
    "bundle": "livekit",
    "digest": "sha256:e675638b7678eadb19d48c7a8865149d1b7c23a95b2e3c6fae173684d70c62fc",
    "deferred": {
-    "version": "1.28.0",
+    "version": "1.29.0",
     "reason": "Проверки регистрации на АТС и двустороннего звука с новой версией SIP ещё не проведены.",
     "issue": "DEP-7",
     "recheck": "2026-12-19",
@@ -1977,7 +1977,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-14",
+  "checked_at": "2026-12-15",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [

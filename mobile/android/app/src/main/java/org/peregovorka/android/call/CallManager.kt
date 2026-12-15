@@ -9,11 +9,14 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.track.DataPublishReliability
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.util.flow
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +26,16 @@ import org.peregovorka.android.data.*
 import org.peregovorka.android.net.ApiError
 import org.peregovorka.android.net.ServerApi
 import org.peregovorka.android.net.SessionExpired
+import org.peregovorka.android.remote.GesturePlan
+import org.peregovorka.android.remote.RcAnswer
+import org.peregovorka.android.remote.RcHostSide
+import org.peregovorka.android.remote.RcInput
+import org.peregovorka.android.remote.RcMsg
+import org.peregovorka.android.remote.RcNotify
+import org.peregovorka.android.remote.RcProtocol
+import org.peregovorka.android.remote.RcState
+import org.peregovorka.android.remote.RemoteControl
+import org.peregovorka.android.remote.RemoteInputService
 
 enum class Phase { Idle, Connecting, Connected, Reconnecting, Ended }
 
@@ -63,6 +76,11 @@ data class CallUi(
     val canScreen: Boolean = false,
     val screenOn: Boolean = false,
     val screenNote: String? = null,
+    /** Управление экраном: кем управляю и кто управляет моим ([rc]); чей запрос ждёт ответа ([rcAsk]); ждём включения службы в настройках ([rcSetup]); что сказать ([rcNote]). */
+    val rc: RcState = RcState(),
+    val rcAsk: String? = null,
+    val rcSetup: Boolean = false,
+    val rcNote: String? = null,
 )
 
 /**
@@ -81,6 +99,9 @@ fun screenFailText(e: Throwable?): String = when (e) {
 class CallManager(private val app: Application) {
     companion object {
         private const val RELEASE_DELAY_MS = 1500L
+        /** Сколько ждать ответа на запрос управления (у просящего — 75 с) и включения службы в настройках после «Да». */
+        const val RC_ASK_MS = 60_000L
+        const val RC_SETUP_MS = 120_000L
         private val RECOVER_PAUSES_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000)
         /** Сколько ждать медиасоединения после входа: Room.connect() SDK возвращается сразу после сигнала, не дожидаясь ICE (браузерная библиотека ждёт). */
         private const val MEDIA_TIMEOUT_MS = 25_000L
@@ -115,6 +136,89 @@ class CallManager(private val app: Application) {
     private var mediaUp = false
 
     val active: Boolean get() = _ui.value.phase != Phase.Idle && _ui.value.phase != Phase.Ended
+
+    // ── управление экраном (как у страницы встречи: frontend/src/remoteControl.ts) ─────────────
+    private class RcAsk(val name: String, val answer: (RcAnswer) -> Unit)
+    private var rcPending: RcAsk? = null
+    private var rcTimer: Job? = null
+    private var rcPlan: GesturePlan? = null
+    /** Отправка по порядку (нажатие кнопки раньше отпускания), при перегрузке старые движения отбрасываются. */
+    private val rcOut = Channel<Pair<String, RcMsg>>(256, BufferOverflow.DROP_OLDEST)
+    private val rcHost = object : RcHostSide {
+        override fun sharing() = _ui.value.screenOn
+        override fun ask(name: String, answer: (RcAnswer) -> Unit) {
+            rcPending = RcAsk(name, answer)
+            RcNotify.ask(app, name, RemoteInputService.instance != null, RC_ASK_MS)
+            _ui.update { it.copy(rcAsk = name, rcSetup = false) }
+            rcTimer?.cancel(); rcTimer = scope.launch { delay(RC_ASK_MS); rcAnswer(RcAnswer.Timeout) }
+        }
+        override fun stop() {
+            rcTimer?.cancel(); rcTimer = null; rcPending = null; rcPlan = null
+            RcNotify.clear(app)
+            _ui.update { it.copy(rcAsk = null, rcSetup = false) }
+        }
+        override fun input(e: RcInput) {
+            val svc = RemoteInputService.instance ?: return
+            val (w, h) = svc.screen()
+            val plan = rcPlan ?: GesturePlan(w, h, android.os.SystemClock::uptimeMillis).also { rcPlan = it }
+            plan.resize(w, h)
+            plan.feed(e).forEach(svc::perform)
+        }
+    }
+    private val rc = RemoteControl(
+        send = { to, m -> rcOut.trySend(to to m) },
+        onChange = { st ->
+            val before = _ui.value.rc.host
+            _ui.update { it.copy(rc = st) }
+            if (st.host != null && before?.identity != st.host.identity) RcNotify.active(app, st.host.name)
+            if (st.host == null && before != null) RcNotify.clear(app)
+        },
+        say = { t -> _ui.update { it.copy(rcNote = t) } },
+        hostSide = rcHost,
+        later = { ms, f -> val j = scope.launch { delay(ms); f() }; { j.cancel() } },
+    )
+    init {
+        scope.launch {
+            for ((to, m) in rcOut) {
+                val r = room ?: continue
+                runCatching { r.localParticipant.publishData(RcProtocol.encode(m), DataPublishReliability.RELIABLE, RcProtocol.TOPIC, listOf(Participant.Identity(to))) }
+                    .onFailure { android.util.Log.w("PGCALL", "rc_send_failed ${it.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun rcAnswer(r: RcAnswer) {
+        val p = rcPending ?: return
+        rcPending = null; rcTimer?.cancel(); rcTimer = null
+        RcNotify.cancelAsk(app)
+        _ui.update { it.copy(rcAsk = null, rcSetup = false) }
+        android.util.Log.i("PGCALL", "rc_answer $r")
+        p.answer(r)
+    }
+
+    /** Ответ человека («Да» / «Нет» в уведомлении или на экране встречи). true — нужно открыть настройки: служба управления ещё не включена. */
+    fun rcChoose(allow: Boolean): Boolean {
+        if (rcPending == null) return false
+        if (!allow) { rcAnswer(RcAnswer.Denied); return false }
+        if (RemoteInputService.instance != null) { rcAnswer(RcAnswer.Granted); return false }
+        // служба выключена: человек включает её в настройках, разрешение вступит в силу, как только она подключится
+        RcNotify.cancelAsk(app)
+        _ui.update { it.copy(rcSetup = true) }
+        rcTimer?.cancel(); rcTimer = scope.launch { delay(RC_SETUP_MS); rcAnswer(RcAnswer.Timeout) }
+        return true
+    }
+
+    /** Служба управления подключилась или отключилась (включили или выключили в настройках Android). */
+    fun rcServiceChanged(on: Boolean) {
+        if (on && rcPending != null && _ui.value.rcSetup) rcAnswer(RcAnswer.Granted)
+        if (!on && _ui.value.rc.host != null) { rc.stopHost(); _ui.update { it.copy(rcNote = "Служба «Peregovorka — управление экраном» выключена — управление прекращено.") } }
+    }
+
+    fun rcStopHost() = rc.stopHost()
+    fun rcRequest(identity: String) = rc.request(identity)
+    fun rcRelease() = rc.release()
+    fun rcInput(e: RcInput) = rc.input(e)
+    fun dismissRcNote() { _ui.update { it.copy(rcNote = null) } }
 
     /** Новый вход в ту же комнату (свежий токен от сервера) — для восстановления после обрыва; null — восстановление невозможно. */
     private var rejoin: (suspend () -> JoinDto)? = null
@@ -199,6 +303,7 @@ class CallManager(private val app: Application) {
      */
     private suspend fun connectRoom(join: JoinDto, mic: Boolean, camera: Boolean): Connect {
         myIdentity = join.identity
+        rc.reset()
         val r = LiveKit.create(
             app,
             options = RoomOptions(
@@ -253,6 +358,13 @@ class CallManager(private val app: Application) {
     }
 
     private fun onEvent(e: RoomEvent) {
+        // управление экраном: движения мыши приходят часто — без пересчёта плиток
+        if (e is RoomEvent.DataReceived) {
+            val id = e.participant?.identity?.value
+            if (e.topic == RcProtocol.TOPIC && id != null) rc.receive(id, e.participant?.name.orEmpty(), e.data)
+            return
+        }
+        if (e is RoomEvent.ParticipantDisconnected) e.participant.identity?.value?.let(rc::gone)
         when (e) {
             // пока медиасоединение не установилось, исход решает connectRoom (ожидание с пределом), а не события переподключения SDK
             is RoomEvent.Disconnected -> if (mediaUp) onDisconnected(e.reason, e.error)
@@ -343,6 +455,11 @@ class CallManager(private val app: Application) {
         }
         val list = listOf(tile(r.localParticipant, true)) + r.remoteParticipants.values.map { tile(it, false) }
         val me = r.localParticipant
+        // управление экраном: кого спросить «можно ли», чей показ закончился, мой показ закончился — управление снимается
+        val sharers = list.filter { !it.isLocal && it.screen != null }.map { it.key }
+        rc.sharers(sharers)
+        rc.state.target?.let { if (it !in sharers) rc.screenGone(it) }
+        if (!sourceOn(me, Track.Source.SCREEN_SHARE)) rc.stopHost()
         val micNow = sourceOn(me, Track.Source.MICROPHONE)
         if (micNow != _ui.value.micOn) android.util.Log.i("PGCALL", "ui_mic $micNow pub=${me.getTrackPublication(Track.Source.MICROPHONE)?.let { "muted=${it.muted} track=${it.track != null}" }}")
         _ui.update {
@@ -438,6 +555,7 @@ class CallManager(private val app: Application) {
 
     private fun finish(reason: String?) {
         if (_ui.value.phase == Phase.Idle) return
+        rc.reset()
         recovering?.cancel(); recovering = null
         jobs.forEach { it.cancel() }; jobs.clear()
         releaseRoom()

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Управление экраном по разрешению: только жесты и ввод текста в поле с фокусом; события специальных возможностей не нужны -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/rc_service_description"
+    android:summary="@string/rc_service_description"
+    android:accessibilityEventTypes="typeAnnouncement"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:notificationTimeout="1000"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true" />

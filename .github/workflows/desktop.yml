@@ -49,6 +49,8 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: "24" }
       - run: npm ci
+      - name: "Управление экраном: настоящий ввод на Windows (SendInput через PowerShell, указатель встаёт в заданную точку)"
+        run: node build.mjs --test && node --test dist/test/inputHelper.test.js
       - name: Входящий вызов в фоновом клиенте
         run: node build.mjs && node scripts/check.mjs incoming --app dev --out out/preview
       - name: Предварительная сборка и проверки (npm run preview)

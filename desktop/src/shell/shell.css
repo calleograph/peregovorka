@@ -230,3 +230,13 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 12px; backgroun
 .cam-preview { width: min(100%, 360px); aspect-ratio: 16 / 9; border-radius: var(--radius); background: #0b0f17; object-fit: cover; }
 .cam-preview[hidden] { display: none; }
 details.card > summary { cursor: pointer; }
+
+/* запрос на управление экраном (справа внизу) */
+.rc-ask { gap: 8px; padding: 14px 16px 16px; position: relative; overflow: hidden; height: 100vh; box-sizing: border-box; border-left: 3px solid var(--accent); }
+.rc-ask h1 { font-size: 16px; }
+.rc-ask .rc-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.35; }
+.rc-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.rc-avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; color: var(--accent-text); background: var(--accent); }
+.rc-timer { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--accent); transform-origin: left; animation: rc-timer linear forwards; opacity: .7; }
+@keyframes rc-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .rc-timer { animation: none; } }

@@ -1081,3 +1081,19 @@ fieldset.plain-set { border: 0; padding: 0; margin: 0; min-width: 0; } fieldset.
 .help-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .help-list li { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .admin-doc { margin: 0 0 8px; text-align: right; font-size: 14px; }
+
+/* Управление чужим экраном: панель — под картинкой, а не поверх неё (иначе закрывала бы панель задач показывающего), меню «⋯» в углу кадра убрано */
+.screen-stage.big[data-control="active"] { display: flex; flex-direction: column; align-items: stretch; cursor: default; box-shadow: inset 0 0 0 2px var(--accent); }
+.screen-stage.big[data-control="active"] .screen-view { position: relative; inset: auto; flex: 1 1 auto; min-height: 0; }
+.screen-stage.big[data-control="active"] .screen-bar { position: static; opacity: 1; flex: none; background: #0b0e14; }
+.screen-stage[data-control="active"] > .tile-more.st-more { display: none; }
+.screen-bar .btn.sb-control.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.sb-driving { color: #cfe3ff; }
+/* «Экраном управляет …» у показывающего: небольшая плашка в правом нижнем углу сцены встречи, плавно выезжает справа */
+.rc-host { position: absolute; right: 12px; bottom: 12px; z-index: 8; display: flex; align-items: center; gap: 8px; max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 8px 8px 12px; border-radius: 12px; background: var(--surface); color: var(--text); border: 1px solid var(--line); box-shadow: 0 8px 24px rgb(0 0 0 / .22);
+  font-size: 13px; animation: rc-in .28s cubic-bezier(.2, .8, .2, 1); }
+.rc-host b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.rc-host .rc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+@keyframes rc-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .rc-host { animation: none; } }
