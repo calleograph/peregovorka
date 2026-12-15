@@ -40,3 +40,12 @@ test("Linux: тексты диагностики микрофона прежни
   assert.equal(p.text, "Микрофон не подключён, выключен в звуковом сервере или для звуковой карты нет драйвера.");
   assert.deepEqual(p.actions, ["retry"]);
 });
+
+test("macOS: агент автозапуска — «свёрнутым» с --hidden, путь экранирован, «не запускать» удаляет", async () => {
+  const { launchAgentPlist } = await import("../src/common/linux");
+  const p = launchAgentPlist("tray", "/Applications/A&B.app/Contents/MacOS/Peregovorka", "org.peregovorka.desktop")!;
+  assert.match(p, /<string>\/Applications\/A&amp;B\.app\/Contents\/MacOS\/Peregovorka<\/string>\n {4}<string>--hidden<\/string>/);
+  assert.match(p, /<key>RunAtLoad<\/key>\n {2}<true\/>/);
+  assert.ok(!launchAgentPlist("window", "/x", "l")!.includes("--hidden"));
+  assert.equal(launchAgentPlist("off", "/x", "l"), null);
+});

@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Autostart } from "../common/policy";
-import { autostartEntry } from "../common/linux";
+import { autostartEntry, launchAgentPlist } from "../common/linux";
 import type { Org } from "./orgs";
 
 export type TrayActions = {
@@ -65,7 +65,18 @@ export function applyAutostart(mode: Autostart, machineWide = false): void {
   // проверочный запуск с отдельным профилем (--user-data-dir) не трогает автозапуск настоящей установки на этом компьютере; проверка записи — с PEREGOVORKA_AUTOSTART_TEST=1
   if (process.argv.some((a) => a.startsWith("--user-data-dir=")) && !process.env.PEREGOVORKA_AUTOSTART_TEST) return;
   if (process.platform === "linux") { xdgAutostart(mode); return; }
+  if (process.platform === "darwin") { launchAgent(machineWide ? "off" : mode); return; }
   app.setLoginItemSettings({ name: "Peregovorka", openAtLogin: mode !== "off" && !machineWide, path: process.execPath, args: mode === "tray" ? ["--hidden"] : [] });
+}
+
+function launchAgent(mode: Autostart): void {
+  const label = "org.peregovorka.desktop";
+  const file = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
+  const body = launchAgentPlist(mode, process.execPath, label);
+  try {
+    if (!body) rmSync(file, { force: true });
+    else { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, body, { mode: 0o644 }); }
+  } catch { /* каталог недоступен на запись — автозапуск не настроится, приложение работает */ }
 }
 
 function xdgAutostart(mode: Autostart): void {

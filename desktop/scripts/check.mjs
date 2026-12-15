@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, createReadStream, existsSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { launch, page, pages, sleep, ROOT } from "./cdp.mjs";
 
@@ -74,7 +74,8 @@ async function start(extra) {
 // -------------------------------------------------------------------------------------------- первый запуск
 // запись автозапуска проверяется только в одноразовом окружении CI (на компьютере разработчика проверочный запуск автозапуск не трогает)
 const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const AUTOSTART_REG = process.platform === "win32" && !!process.env.CI && APP !== "dev";
+const AUTOSTART_REG = (process.platform === "win32" || process.platform === "darwin") && !!process.env.CI && APP !== "dev";
+const LAUNCH_AGENT = join(homedir(), "Library", "LaunchAgents", "org.peregovorka.desktop.plist");
 if (AUTOSTART_REG) process.env.PEREGOVORKA_AUTOSTART_TEST = "1";
 
 async function firstrun() {
@@ -114,7 +115,10 @@ async function firstrun() {
     await sleep(400);
     const trayLabel = MAC ? "Свёрнутым в строку меню" : "Свёрнутым в трей";
     check(`автозапуск у нового профиля по умолчанию — «${trayLabel}»`, await s.js(`[...document.querySelectorAll('.seg [aria-pressed=true]')].some((b) => b.textContent.trim() === '${trayLabel}')`));
-    if (AUTOSTART_REG) {
+    if (AUTOSTART_REG && MAC) {
+      const plist = existsSync(LAUNCH_AGENT) ? readFileSync(LAUNCH_AGENT, "utf8") : "";
+      check("macOS: агент автозапуска создан (свёрнутым, ключ --hidden, путь к программе)", /Peregovorka\.app\/Contents\/MacOS\/Peregovorka/.test(plist) && plist.includes("<string>--hidden</string>"), plist.slice(0, 300));
+    } else if (AUTOSTART_REG) {
       const run = (() => { try { return execFileSync("reg.exe", ["query", RUN_KEY, "/v", "Peregovorka"], { encoding: "utf8" }); } catch { return ""; } })();
       check("Windows: запись автозапуска создана (в трей, ключ --hidden, путь к программе)", /Peregovorka\.exe/i.test(run) && run.includes("--hidden"), run.trim().slice(-200));
     }
@@ -132,7 +136,8 @@ async function firstrun() {
   } finally {
     app.kill();
     untrusted?.close();
-    if (AUTOSTART_REG) try { execFileSync("reg.exe", ["delete", RUN_KEY, "/v", "Peregovorka", "/f"], { stdio: "ignore" }); } catch { /* записи не было */ }
+    if (AUTOSTART_REG && MAC) rmSync(LAUNCH_AGENT, { force: true });
+    else if (AUTOSTART_REG) try { execFileSync("reg.exe", ["delete", RUN_KEY, "/v", "Peregovorka", "/f"], { stdio: "ignore" }); } catch { /* записи не было */ }
   }
 }
 
