@@ -8,7 +8,7 @@ import { call, h, icon, orgTile, pg, type OrgView, type State } from "./ui";
 
 let S: State | null = null;
 /** Слова о системе (Windows или Linux): до первого состояния — по платформе браузерного движка. */
-const O = () => osText(S?.platform ?? (/Linux/.test(navigator.userAgent) ? "linux" : "win32"));
+const O = () => osText(S?.platform ?? (/Macintosh/.test(navigator.userAgent) ? "darwin" : /Linux/.test(navigator.userAgent) ? "linux" : "win32"));
 let page = "org";                 // org | add | settings
 let tab = "general";
 let addPrefill: { url?: string; route?: string; error?: string | null } = {};
@@ -234,13 +234,13 @@ function fillPanel(): void {
   if (tab === "general") {
     P.replaceChildren(T("Общие"),
       h("div", { class: "card flat stack" },
-        h("div", { class: "field" }, h("span", null, O().startWithOs), seg([["off", "Не запускать"], ["tray", "Свёрнутым в трей"], ["window", "С открытым окном"]], s.autostart,
+        h("div", { class: "field" }, h("span", null, O().startWithOs), seg([["off", "Не запускать"], ["tray", `Свёрнутым ${O().trayInto}`], ["window", "С открытым окном"]], s.autostart,
           (v) => setS({ autostart: v }), isLocked("autostart")), h("small", null, O().autostartHint),
           isLocked("autostart") ? lockNote() : null),
         h("div", { class: "field" }, h("span", null, "Оформление"), seg([["system", O().themeSystem], ["light", "Светлое"], ["dark", "Тёмное"]], s.theme, (v) => setS({ theme: v })),
           h("small", null, "Окна приложения. Страница организации следует своей теме из профиля, если там не выбрано «как в системе».")),
         h("div", { class: "field" }, h("span", null, "Язык"), h("div", { class: "muted" }, "Русский")),
-        h("div", { class: "field" }, h("span", null, "Кнопка «Закрыть» окна"), seg([["tray", "Свернуть в трей"], ["quit", "Выйти из приложения"], ["ask", "Спрашивать"]], s.closeAction,
+        h("div", { class: "field" }, h("span", null, "Кнопка «Закрыть» окна"), seg([["tray", `Свернуть ${O().trayInto}`], ["quit", "Выйти из приложения"], ["ask", "Спрашивать"]], s.closeAction,
           (v) => setS({ closeAction: v }), isLocked("closeAction")), h("small", null, "Во время встречи приложение всегда спросит, продолжать ли её в фоне."), isLocked("closeAction") ? lockNote() : null)));
   } else if (tab === "av") {
     stopAv();
@@ -297,6 +297,7 @@ function fillPanel(): void {
           u.checkedAt ? h("dt", null, "Последняя проверка") : null, u.checkedAt ? h("dd", null, new Date(u.checkedAt).toLocaleString("ru-RU")) : null),
         u.status === "downloading" ? h("progress", { class: "bar", max: 100, value: u.progress ?? 0, "aria-label": "Загрузка обновления" }) : null,
         u.notes && (u.status === "available" || u.status === "downloading" || u.status === "ready") ? h("div", { class: "field" }, h("span", null, "Что нового"), notesView(u.notes)) : null,
+        u.status === "available" && S.platform === "darwin" ? alertBox("info", "Как установить новую версию", "Скачайте файл .dmg для вашего Mac на странице выпуска, откройте его и перетащите Peregovorka в «Программы» с заменой. Организации и вход сохранятся.") : null,
         u.status === "error" && u.error ? alertBox("err", u.error) : null,
         nokey ? alertBox("info", "Обновление установщиком", u.error) : null,
         u.status === "ready" && inCall ? alertBox("info", "Установка — после встречи", "Во время встречи и показа экрана приложение не перезапускается.") : null,
@@ -306,7 +307,7 @@ function fillPanel(): void {
         u.status === "restart" && inCall ? alertBox("info", "Перезапуск — после встречи", "Во время встречи и показа экрана приложение не перезапускается.") : null,
         u.status === "managed" || u.status === "restart" ? null : h("div", { class: "actions" }, manual,
           nokey ? null : h("button", { class: "btn", disabled: busy || u.status === "ready", on: { click: () => void call("shell:update:check") } }, icon("retry"), "Проверить обновления"),
-          u.status === "available" ? h("button", { class: "btn primary", on: { click: () => void call("shell:update:download") } }, icon("download"), "Скачать обновление") : null,
+          u.status === "available" && S.platform === "win32" ? h("button", { class: "btn primary", on: { click: () => void call("shell:update:download") } }, icon("download"), "Скачать обновление") : null,
           u.status === "ready" ? h("button", { class: "btn", disabled: !!u.installOnQuit, on: { click: () => void call("shell:update:install", { now: false }) } }, u.installOnQuit ? "Установится при выходе" : "Установить при выходе") : null,
           u.status === "ready" ? h("button", { class: "btn primary", disabled: inCall, on: { click: () => void call("shell:update:install", { now: true }) } }, "Установить обновление") : null)),
       ...(u.status === "ready" ? [h("p", { class: "small muted" }, "Приложение закроется, установщик обновит его поверх текущей версии и запустит снова. Организации, вход и настройки сохраняются.")] : []));
@@ -390,7 +391,7 @@ function taskbarBadge(): void {
   const n = S ? S.orgs.reduce((a, o) => a + o.unread, 0) : 0;
   if (n === lastBadge) return;
   lastBadge = n;
-  if (!n) { void call("shell:badge", { png: "", label: "" }); return; }
+  if (!n) { void call("shell:badge", { png: "", label: "", count: 0 }); return; }
   const c = document.createElement("canvas");
   c.width = c.height = 32;
   const g = c.getContext("2d")!;
@@ -400,7 +401,7 @@ function taskbarBadge(): void {
   g.font = `700 ${n > 99 ? 13 : n > 9 ? 17 : 20}px Inter, Segoe UI, sans-serif`;
   g.textAlign = "center"; g.textBaseline = "middle";
   g.fillText(n > 99 ? "99+" : String(n), 16, 17);
-  void call("shell:badge", { png: c.toDataURL("image/png"), label: `Непрочитанных: ${n}` });
+  void call("shell:badge", { png: c.toDataURL("image/png"), label: `Непрочитанных: ${n}`, count: n });
 }
 
 // ------------------------------------------------------------------------------------------ события главного процесса

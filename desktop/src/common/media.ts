@@ -121,7 +121,7 @@ export function diagnoseMic(i: MicProblemInput): MicProblem {
   const name = i.error.name ?? "";
   const win = i.platform === "win32";
   const acts = (...a: MicAction[]) => (win ? a : a.filter((x) => x === "retry"));
-  if (!win) return diagnoseMicLinux(name, i);
+  if (!win) return diagnoseMicUnix(name, i, i.platform === "darwin" ? MAC_MIC : LINUX_MIC);
 
   if (name === "NotAllowedError" || name === "SecurityError") {
     if (i.osAccess === "denied" || i.osAccess === "restricted") {
@@ -258,33 +258,50 @@ export function levelOf(samples: ArrayLike<number>): number {
   return Math.min(1, Math.max(0, (20 * Math.log10(rms) - LEVEL_FLOOR_DB) / -LEVEL_FLOOR_DB));
 }
 
-/** Linux: звук идёт через звуковой сервер рабочего стола (PipeWire или PulseAudio) — ни параметров конфиденциальности, ни монопольного режима, как в Windows, нет. */
-const LINUX_SOUND = "Откройте «Настройки → Звук» рабочего стола (или pavucontrol) и проверьте, что микрофон выбран, не выключен и уровень входа не на нуле.";
-const LINUX_SERVER = "Проверьте, что звуковой сервер запущен: в терминале systemctl --user status pipewire wireplumber (или pulseaudio).";
-function diagnoseMicLinux(name: string, i: MicProblemInput): MicProblem {
-  const r = (cause: MicProblem["cause"], confidence: MicProblem["confidence"], title: string, text: string, steps: string[], reboot = false): MicProblem =>
-    ({ cause, confidence, title, text, steps, actions: ["retry"], reboot });
+/** Linux и macOS: ни монопольного режима, ни классической панели звука, как в Windows, нет; различаются только места в системе. */
+type UnixMicText = { sound: string; restart: string; denied: string; deniedSteps: string[]; deniedActions: MicAction[]; byDefault: string; os: string; busyWhy: string; startTitle: string; noDevice: string };
+const LINUX_MIC: UnixMicText = {
+  sound: "Откройте «Настройки → Звук» рабочего стола (или pavucontrol) и проверьте, что микрофон выбран, не выключен и уровень входа не на нуле.",
+  restart: "Проверьте, что звуковой сервер запущен: в терминале systemctl --user status pipewire wireplumber (или pulseaudio).",
+  denied: "Приложению отказано в доступе к микрофону.",
+  deniedSteps: ["Повторите попытку.", "Откройте «Настройки → Звук» рабочего стола (или pavucontrol) и проверьте, что микрофон выбран, не выключен и уровень входа не на нуле.",
+    "Если приложение установлено не из пакета Peregovorka (например, в песочнице), разрешите ему доступ к микрофону в настройках конфиденциальности рабочего стола."],
+  deniedActions: ["retry"], byDefault: "«По умолчанию в системе»", os: "Система", startTitle: "Микрофон не удалось открыть",
+  noDevice: "Микрофон не подключён, выключен в звуковом сервере или для звуковой карты нет драйвера.",
+  busyWhy: "его держит другая программа напрямую через ALSA, звуковой сервер не отвечает или микрофон выключен кнопкой на корпусе",
+};
+const MAC_MIC: UnixMicText = {
+  sound: "Откройте «Системные настройки → Звук → Вход» и проверьте, что микрофон выбран и уровень входа не на нуле.",
+  restart: "Если микрофон перестал работать после сна компьютера или подключения гарнитуры, перезапустите приложение.",
+  denied: "macOS не разрешает приложению пользоваться микрофоном.",
+  deniedSteps: ["Откройте «Системные настройки → Конфиденциальность и безопасность → Микрофон» и включите Peregovorka.", "Перезапустите приложение: macOS применяет разрешение после перезапуска."],
+  deniedActions: ["open_privacy_mic", "retry"], byDefault: "«По умолчанию в macOS»", os: "macOS", startTitle: "Микрофон не удалось открыть",
+  noDevice: "Микрофон не подключён или выключен.",
+  busyWhy: "его держит другая программа, устройство перестало отвечать после сна компьютера или гарнитура отключилась",
+};
+function diagnoseMicUnix(name: string, i: MicProblemInput, T: UnixMicText): MicProblem {
+  const r = (cause: MicProblem["cause"], confidence: MicProblem["confidence"], title: string, text: string, steps: string[], reboot = false, actions: MicAction[] = ["retry"]): MicProblem =>
+    ({ cause, confidence, title, text, steps, actions, reboot });
   const msg = i.error?.message ?? "";
   if (name === "NotAllowedError" || name === "SecurityError")
-    return r("denied", "possible", "Доступ к микрофону не выдан", "Приложению отказано в доступе к микрофону.",
-      ["Повторите попытку.", LINUX_SOUND, "Если приложение установлено не из пакета Peregovorka (например, в песочнице), разрешите ему доступ к микрофону в настройках конфиденциальности рабочего стола."]);
+    return r("denied", "possible", "Доступ к микрофону не выдан", T.denied, T.deniedSteps, false, T.deniedActions);
   if (name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
     if (i.selectedMissing && i.micCount > 0)
       return r("selected_missing", "certain", "Выбранный микрофон не найден", "Устройство, которое вы выбирали, больше не подключено. Остальные микрофоны доступны.",
-        ["Выберите другой микрофон в списке или «По умолчанию в системе».", "Если это беспроводная гарнитура, проверьте, что она включена и подключена (Bluetooth)."]);
+        [`Выберите другой микрофон в списке или ${T.byDefault}.`, "Если это беспроводная гарнитура, проверьте, что она включена и подключена (Bluetooth)."]);
     if (i.micCount === 0)
-      return r("no_device", "certain", "Система не видит ни одного микрофона", "Микрофон не подключён, выключен в звуковом сервере или для звуковой карты нет драйвера.",
-        ["Подключите микрофон или гарнитуру.", LINUX_SOUND, LINUX_SERVER]);
+      return r("no_device", "certain", `${T.os} не видит ни одного микрофона`, T.noDevice,
+        ["Подключите микрофон или гарнитуру.", T.sound, T.restart]);
     return r("constraints", "possible", "Микрофон не поддерживает выбранные параметры", "Устройство найдено, но не приняло заданные параметры обработки звука.",
-      ["Выберите другой микрофон или «По умолчанию в системе»."]);
+      [`Выберите другой микрофон или ${T.byDefault}.`]);
   }
   if ((name === "NotReadableError" || name === "TrackStartError") && /was removed/i.test(msg))
     return r("removed", "certain", "Микрофон отключён", "Устройство удалено или стало недоступно (отключили гарнитуру, перезапустился звуковой сервер).",
       ["Подключите микрофон и нажмите «Повторить» или выберите другой микрофон."]);
   if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError")
-    return r(/in use/i.test(msg) ? "busy" : "start_failed", "possible", /in use/i.test(msg) ? "Микрофон занят" : "Микрофон не удалось открыть",
-      "Устройство найдено, но открыть его не получилось: его держит другая программа напрямую через ALSA, звуковой сервер не отвечает или микрофон выключен кнопкой на корпусе.",
-      ["Закройте программы, которые могут использовать микрофон: другие конференции, запись звука.", LINUX_SERVER, LINUX_SOUND], true);
+    return r(/in use/i.test(msg) ? "busy" : "start_failed", "possible", /in use/i.test(msg) ? "Микрофон занят" : T.startTitle,
+      `Устройство найдено, но открыть его не получилось: ${T.busyWhy}.`,
+      ["Закройте программы, которые могут использовать микрофон: другие конференции, запись звука.", T.restart, T.sound], true);
   return r("unknown", "possible", "Микрофон не открылся", `Причина неизвестна (${name || "ошибка"}). Повторите попытку и проверьте микрофон в настройках звука системы.`,
     ["Повторите попытку.", "Выберите другое устройство.", "Сохраните отчёт во вкладке «Диагностика» и передайте его администратору."]);
 }

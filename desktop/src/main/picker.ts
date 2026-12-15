@@ -1,6 +1,6 @@
 // Показ экрана: страница вызывает getDisplayMedia → окно выбора (экраны и окна с миниатюрами, звук компьютера) в доверенной оболочке. Без выбора — отказ.
 // Индикатор: пока идёт показ экрана или встреча при свёрнутом окне — маленькое окно поверх всех «Идёт показ экрана · Остановить» (в захват не попадает).
-import { BrowserWindow, desktopCapturer, dialog, screen, type DisplayMediaRequestHandlerHandlerRequest, type Streams } from "electron";
+import { BrowserWindow, desktopCapturer, dialog, screen, type DisplayMediaRequestHandlerHandlerRequest, type Streams, shell, systemPreferences } from "electron";
 import { waylandSession } from "../common/linux";
 import type { Ctx } from "./ctx";
 import type { Org } from "./orgs";
@@ -21,8 +21,21 @@ export class ScreenPicker {
   private screens = new Map<string, string>();
   constructor(private ctx: Ctx, private parent: () => BrowserWindow) {}
 
+  /** macOS без разрешения «Запись экрана»: один запрос захвата добавляет приложение в список системы и показывает её запрос; затем — что включить.
+   *  Разрешение macOS применяет только после перезапуска приложения. */
+  private async askScreenAccess(): Promise<void> {
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }).catch(() => []);
+    this.ctx.log.warn("share.screen_access", { status: systemPreferences.getMediaAccessStatus("screen") });
+    const r = await dialog.showMessageBox(this.parent(), { type: "warning", title: "Peregovorka", message: "Нужно разрешение на запись экрана",
+      detail: "Откройте «Системные настройки → Конфиденциальность и безопасность → Запись экрана и системного звука», включите Peregovorka и перезапустите приложение. Встреча продолжается.",
+      buttons: ["Открыть настройки", "Закрыть"], defaultId: 0, cancelId: 1 }).catch(() => ({ response: 1 }));
+    const u = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";         // фиксированный адрес системных настроек
+    if (r.response === 0) void shell.openExternal(u);
+  }
+
   async open(org: Org, req: DisplayMediaRequestHandlerHandlerRequest, cb: (s: Streams | null) => void): Promise<void> {
     if (this.pending) { cb(null); return; }                       // один выбор за раз
+    if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") !== "granted") { await this.askScreenAccess(); cb(null); return; }
     let sources: Electron.DesktopCapturerSource[];
     try {
       sources = await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: true });

@@ -10,6 +10,7 @@ import type { ServerInfo } from "../common/version";
 import type { Ctx } from "./ctx";
 import { request } from "./http";
 import { readJson, writeJson } from "./store";
+import { macMediaAccess } from "./system";
 import { mediaAccess } from "../common/files";
 
 export type OrgRecord = { id: string; name: string; origin: string; managed: boolean; icon?: string | null; mediaOk?: boolean };
@@ -402,7 +403,7 @@ export class Orgs {
       const ok = ALLOW.has(perm) && own(d.requestingUrl) && this.byContents(wc) === o;
       if (!ok) this.ctx.log.info("perm.denied", { org: o.rec.id, perm });
       if (!ok || perm !== "media") { cb(ok); return; }
-      void this.mediaAllowed(o).then(cb);
+      void this.mediaAllowed(o).then(async (yes) => { if (yes) await macMediaAccess((d as Electron.MediaAccessPermissionRequest).mediaTypes ?? []); cb(yes); });
     });
     ses.setPermissionCheckHandler((wc, perm, origin) => ALLOW.has(perm) && own(origin) && (!wc || this.byContents(wc) === o));
     ses.setDevicePermissionHandler(() => false);

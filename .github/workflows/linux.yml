@@ -179,8 +179,5 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --title "Peregovorka для Windows и Linux $v" --notes "Установщики Windows появятся после их сборки." --latest=false --prerelease --verify-tag
           fi
           gh release upload "$GITHUB_REF_NAME" out/*.deb out/SHA256SUMS-linux.txt --clobber
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > notes.md
-          if ! grep -q "^## Linux" notes.md; then
-            printf '\n## Linux (Ubuntu 22.04/24.04, Debian 12/13)\n\n- Репозиторий APT (обновления через apt update && apt upgrade): `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`\n- Или пакет: **peregovorka_%s_amd64.deb** — `sudo apt install ./peregovorka_%s_amd64.deb` (репозиторий для обновлений подключится сам).\n- Контрольные суммы — SHA256SUMS-linux.txt. Подробно — [docs/LINUX.md](https://github.com/calleograph/peregovorka/blob/main/docs/LINUX.md).\n' "$v" "$v" >> notes.md
-            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --title "Peregovorka для Windows и Linux $v"
-          fi
+          printf '\n## Linux (Ubuntu 22.04/24.04, Debian 12/13)\n\n- Репозиторий APT (обновления через apt update && apt upgrade): `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`\n- Или пакет: **peregovorka_%s_amd64.deb** — `sudo apt install ./peregovorka_%s_amd64.deb` (репозиторий для обновлений подключится сам).\n- Контрольные суммы — SHA256SUMS-linux.txt. Подробно — [docs/LINUX.md](https://github.com/calleograph/peregovorka/blob/main/docs/LINUX.md).\n' "$v" "$v" > section.md
+          bash scripts/release-section.sh "$GITHUB_REF_NAME" Linux section.md

@@ -228,9 +228,9 @@ export function avPanel(host: AvHost): AvPanel {
     } catch (e) {
       camBtn.disabled = false;
       const n = (e as DOMException)?.name;
-      status.textContent = n === "NotAllowedError" ? `Доступ к камере не выдан${os.camera === "denied" ? ": в параметрах конфиденциальности Windows он выключен" : ""}.`
+      status.textContent = n === "NotAllowedError" ? `Доступ к камере не выдан${os.camera === "denied" ? `: ${O.permDenied}` : ""}.`
         : n === "NotFoundError" ? "Камера не найдена или отключена." : n === "NotReadableError" ? "Камеру не удалось открыть: её, вероятно, использует другая программа." : `Камера не открылась (${n || "ошибка"}).`;
-      if (n === "NotAllowedError" && os.platform === "win32") problemBox.replaceChildren(h("button", { class: "btn sm", type: "button", on: { click: () => void call("shell:sound:open", { kind: "privacy-cam" }) } }, "Параметры конфиденциальности камеры"));
+      if (n === "NotAllowedError" && (os.platform === "win32" || os.platform === "darwin")) problemBox.replaceChildren(h("button", { class: "btn sm", type: "button", on: { click: () => void call("shell:sound:open", { kind: "privacy-cam" }) } }, "Параметры конфиденциальности камеры"));
       return;
     }
     camBtn.disabled = false;

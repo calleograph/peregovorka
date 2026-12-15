@@ -1,5 +1,5 @@
 // Мелкая интеграция с Windows: загрузки через системный диалог «Сохранить как», контекстное меню (копировать/вставить, орфография, ссылки, изображения).
-import { app, clipboard, Menu, shell, type DownloadItem, type WebContents } from "electron";
+import { systemPreferences, app, clipboard, Menu, shell, type DownloadItem, type WebContents } from "electron";
 import { extname, join } from "node:path";
 import { openableAfterDownload } from "../common/files";
 import { externalAllowed } from "../common/urls";
@@ -45,4 +45,12 @@ export function contextMenu(wc: WebContents, p: Electron.ContextMenuParams): voi
     if (/^(https?|blob|data):/i.test(p.srcURL)) t.push({ label: "Сохранить изображение как…", click: () => wc.downloadURL(p.srcURL) });
   }
   if (t.length) Menu.buildFromTemplate(t).popup();
+}
+
+/** macOS: системный запрос микрофона и камеры при первом обращении (до него macOS молча отказывает). Отказ человека не прячем:
+ *  страница получит NotAllowedError и покажет, где включить доступ. В Windows и Linux ничего не делает. */
+export async function macMediaAccess(types: readonly string[]): Promise<void> {
+  if (process.platform !== "darwin") return;
+  for (const [t, k] of [["audio", "microphone"], ["video", "camera"]] as const)
+    if (types.includes(t) && systemPreferences.getMediaAccessStatus(k) === "not-determined") await systemPreferences.askForMediaAccess(k).catch(() => false);
 }

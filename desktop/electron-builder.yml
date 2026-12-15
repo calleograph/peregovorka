@@ -54,3 +54,22 @@ linux:
   icon: dist/assets/icon.png
   category: Network
   artifactName: Peregovorka-${version}-linux-${arch}.${ext}
+# macOS: образы .dmg для Apple Silicon (arm64) и Intel (x64). Подписи Developer ID и нотаризации Apple нет — только ad-hoc подпись (identity "-"):
+# без неё приложение на Apple Silicon не запускается вовсе, а Gatekeeper при первом запуске просит подтвердить открытие (см. вики «Приложение для macOS»).
+# Обновления — новым .dmg со страницы выпуска (приложение сообщает о новой версии и даёт ссылку). Разрешения микрофона и камеры — описания ниже.
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  icon: dist/assets/icon.png
+  category: public.app-category.business
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  artifactName: Peregovorka-${version}-mac-${arch}.${ext}
+  extendInfo:
+    NSMicrophoneUsageDescription: "Peregovorka использует микрофон, чтобы вас слышали на встречах."
+    NSCameraUsageDescription: "Peregovorka использует камеру, чтобы вас видели на встречах."
+    CFBundleDevelopmentRegion: ru
+dmg:
+  title: Peregovorka ${version}

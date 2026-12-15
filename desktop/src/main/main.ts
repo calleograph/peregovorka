@@ -2,11 +2,12 @@
 //  • app://shell/* — доверенная локальная оболочка из пакета приложения (боковая панель, мастер, настройки, диагностика, выбор экрана) — preload-shell;
 //  • страницы серверов организаций — недоверенное содержимое в отдельных разделах, песочница, ограниченный мост preload-org;
 //  • каждая IPC-команда проверяет отправителя: окно, главный фрейм и адрес (для организации — её origin).
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { findDeepLinkArg, parseDeepLink } from "../common/links";
+import { osText } from "../common/osText";
 import { SOUND_SETTINGS, soundCommand, type SoundSettings } from "../common/media";
 import { shellFile } from "../common/shellfile";
 import { normalizeServerUrl, safeRoute, sameOrigin, externalAllowed } from "../common/urls";
@@ -20,7 +21,7 @@ import { Indicator, ScreenPicker, sharedScreen } from "./picker";
 import { RemoteControl } from "./remote";
 import { probe } from "./probe";
 import { effective, loadPolicy, lockedFields, SettingsStore } from "./settings";
-import { contextMenu, handleDownload, openDownloaded } from "./system";
+import { contextMenu, handleDownload, macMediaAccess, openDownloaded } from "./system";
 import { applyAutostart, AppTray } from "./tray";
 import { TrustStore } from "./trust";
 import { Updater } from "./updater";
@@ -40,6 +41,11 @@ if (process.platform === "win32") app.setAppUserModelId("org.peregovorka.desktop
 protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 setupNativeAudioLog(app);            // до готовности приложения: журнал звука Chromium с кодами WASAPI (разбор отказов микрофона, см. audiolog.ts)
+
+// macOS передаёт ссылки peregovorka:// событием open-url (а не аргументом второго запуска), в том числе до готовности приложения
+let pendingUrl: string | null = null;
+let onUrl: ((u: string) => void) | null = null;
+app.on("open-url", (e, u) => { e.preventDefault(); if (onUrl) onUrl(u); else pendingUrl = u; });
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -94,7 +100,10 @@ async function boot(): Promise<void> {
   // (отдельная от организаций сессия: страницы серверов этих разрешений здесь не получают).
   const shellMedia = (wc: WebContents | null, perm: string, url: string): boolean =>
     (perm === "media" || perm === "speaker-selection") && !!wc && !!main?.win && !main.win.isDestroyed() && wc.id === main.win.webContents.id && url.startsWith("app://shell/");
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, d) => cb(shellMedia(wc, perm, d.requestingUrl)));
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, d) => {
+    const ok = shellMedia(wc, perm, d.requestingUrl);
+    if (ok && perm === "media") void macMediaAccess((d as Electron.MediaAccessPermissionRequest).mediaTypes ?? []).then(() => cb(true)); else cb(ok);
+  });
   session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => shellMedia(wc, perm, origin.endsWith("/") ? origin : `${origin}/`));
   // Служебные процессы Chromium (в том числе «Audio Service»: захват микрофона и воспроизведение): если процесс упал, захват звука прерывается и страница видит «микрофон пропал».
   // Без записи об этом причину не восстановить, поэтому каждый сбой — в журнал (виден во вкладке «Диагностика»).
@@ -304,7 +313,18 @@ async function boot(): Promise<void> {
   const access = (k: "microphone" | "camera") => { try { return systemPreferences.getMediaAccessStatus(k); } catch { return "unknown"; } };
   const SETTINGS_URIS = new Set(["ms-settings:sound", "ms-settings:privacy-microphone", "ms-settings:privacy-webcam"]);          // закрытый перечень: произвольный адрес через эту функцию открыть нельзя
   function openSettingsUri(u: string): void { if (SETTINGS_URIS.has(u)) void shell.openExternal(u); }
+  // macOS: «Системные настройки» по закрытому перечню адресов
+  const MAC_SETTINGS: Record<string, string> = { "privacy-mic": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    "privacy-cam": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera", sound: "x-apple.systempreferences:com.apple.preference.sound",
+    "mic-classic": "x-apple.systempreferences:com.apple.preference.sound" };
   function openSound(kind: string): { ok: boolean; reason?: string } {
+    if (process.platform === "darwin") {
+      const u = Object.hasOwn(MAC_SETTINGS, kind) ? MAC_SETTINGS[kind] : null;
+      if (!u) return { ok: false, reason: "unknown_kind" };
+      log.info("sound.open", { kind });
+      void shell.openExternal(u);
+      return { ok: true };
+    }
     if (process.platform !== "win32") return { ok: false, reason: "windows_only" };
     if (!(SOUND_SETTINGS as readonly string[]).includes(kind)) return { ok: false, reason: "unknown_kind" };
     const c = soundCommand(kind as SoundSettings);
@@ -318,6 +338,7 @@ async function boot(): Promise<void> {
   handle("shell:sound:open", "main", (_e, a) => openSound(str(a.kind, 20)));
   handle("shell:external", "main", (_e, a) => { const u = str(a.url, 2000); if (externalAllowed(u)) void shell.openExternal(u); });
   handle("shell:badge", "main", (_e, a) => {
+    if (process.platform === "darwin") { const n = Number(a.count) || 0; app.dock?.setBadge(n > 99 ? "99+" : n > 0 ? String(n) : ""); return; }
     if (process.platform !== "win32") return;
     const d = str(a.png, 20000);
     main.win.setOverlayIcon(d.startsWith("data:image/png;base64,") ? nativeImage.createFromDataURL(d) : null, str(a.label, 80));
@@ -451,8 +472,8 @@ async function boot(): Promise<void> {
     if (action === "tray") void toTray();
     else if (action === "quit") void requestQuit();
     else {
-      void dialog.showMessageBox(main.win, { type: "question", buttons: ["Свернуть в трей", "Выйти", "Отмена"], defaultId: 0, cancelId: 2, title: "Peregovorka",
-        message: "Закрыть Peregovorka?", detail: "В трее приложение продолжит получать сообщения и уведомления.", checkboxLabel: "Запомнить выбор" }).then((r) => {
+      void dialog.showMessageBox(main.win, { type: "question", buttons: [`Свернуть ${osText(process.platform).trayInto}`, "Выйти", "Отмена"], defaultId: 0, cancelId: 2, title: "Peregovorka",
+        message: "Закрыть Peregovorka?", detail: `${osText(process.platform).trayIn} приложение продолжит получать сообщения и уведомления.`, checkboxLabel: "Запомнить выбор" }).then((r) => {
         if (r.response === 2) return;
         if (r.checkboxChecked && !policy.closeAction) settings.patch({ closeAction: r.response === 0 ? "tray" : "quit" });
         if (r.response === 0) void toTray(); else void requestQuit();
@@ -496,6 +517,20 @@ async function boot(): Promise<void> {
     const can = orgs.canAdd(d.origin);
     main.showPage("add");
     main.win.webContents.send("shell:go", { page: "add", url: d.origin, route: d.route, error: can.ok ? null : can.reason });
+  }
+  if (process.platform === "darwin") {
+    // без меню приложения в macOS не работают Cmd+C/V/X/A/Z в полях ввода и Cmd+Q; пункты — по-русски, выход — тем же путём, что из строки меню
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: "Peregovorka", submenu: [{ role: "about", label: "О Peregovorka" }, { type: "separator" }, { label: "Настройки…", accelerator: "Cmd+,", click: () => openSettings() },
+        { type: "separator" }, { role: "hide", label: "Скрыть Peregovorka" }, { role: "hideOthers", label: "Скрыть остальные" }, { role: "unhide", label: "Показать все" },
+        { type: "separator" }, { label: "Выйти из Peregovorka", accelerator: "Cmd+Q", click: () => void requestQuit() }] },
+      { label: "Правка", submenu: [{ role: "undo", label: "Отменить" }, { role: "redo", label: "Повторить" }, { type: "separator" }, { role: "cut", label: "Вырезать" },
+        { role: "copy", label: "Копировать" }, { role: "paste", label: "Вставить" }, { role: "pasteAndMatchStyle", label: "Вставить без форматирования" }, { role: "selectAll", label: "Выбрать всё" }] },
+      { label: "Окно", submenu: [{ role: "minimize", label: "Свернуть" }, { role: "zoom", label: "Изменить масштаб окна" }, { type: "separator" }, { role: "front", label: "Все окна — на передний план" }] },
+    ]));
+    app.on("activate", () => main.reveal());                       // щелчок по значку в Dock
+    onUrl = (u) => void openLink(u);
+    if (pendingUrl) { const u = pendingUrl; pendingUrl = null; main.win.webContents.once("did-finish-load", () => void openLink(u)); }
   }
   app.on("second-instance", (_e, args) => {
     const link = findDeepLinkArg(args);

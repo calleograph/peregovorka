@@ -26,7 +26,8 @@ import { launch, page, pages, sleep, ROOT } from "./cdp.mjs";
 const [mode, ...rest] = process.argv.slice(2);
 const opt = (k, d) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i + 1] : d; };
 const APP = opt("app", "dev");
-const LINUX = process.platform === "linux";             // тексты о системе в Linux свои (src/common/osText.ts, diagnoseMicLinux)
+const LINUX = process.platform === "linux";             // тексты о системе в Linux и macOS свои (src/common/osText.ts, diagnoseMicUnix)
+const MAC = process.platform === "darwin";
 const OUT = opt("out", join(ROOT, "out", "check"));
 const PASS = "pg-e2e";                                     // пароль временных PFX испытаний (создаются на машине проверки и удаляются с ней)
 mkdirSync(OUT, { recursive: true });
@@ -111,7 +112,8 @@ async function firstrun() {
     }
     await s.js("document.querySelector('#tab-general').click()");
     await sleep(400);
-    check("автозапуск у нового профиля по умолчанию — «Свёрнутым в трей»", await s.js("[...document.querySelectorAll('.seg [aria-pressed=true]')].some((b) => b.textContent.trim() === 'Свёрнутым в трей')"));
+    const trayLabel = MAC ? "Свёрнутым в строку меню" : "Свёрнутым в трей";
+    check(`автозапуск у нового профиля по умолчанию — «${trayLabel}»`, await s.js(`[...document.querySelectorAll('.seg [aria-pressed=true]')].some((b) => b.textContent.trim() === '${trayLabel}')`));
     if (AUTOSTART_REG) {
       const run = (() => { try { return execFileSync("reg.exe", ["query", RUN_KEY, "/v", "Peregovorka"], { encoding: "utf8" }); } catch { return ""; } })();
       check("Windows: запись автозапуска создана (в трей, ключ --hidden, путь к программе)", /Peregovorka\.exe/i.test(run) && run.includes("--hidden"), run.trim().slice(-200));
@@ -145,9 +147,9 @@ async function av() {
     await s.js("document.querySelector('#tab-av').click()");
     check("список устройств: микрофон, воспроизведение, камера — не пустые", await s.until("document.querySelector('#av-mic')?.options.length > 1 && document.querySelector('#av-camera')?.options.length > 1", 20),
       await s.js("[...document.querySelectorAll('#av-mic option, #av-camera option, #av-speaker option')].map((o) => o.textContent).join(' | ')"));
-    const byDefault = LINUX ? "По умолчанию в системе" : "По умолчанию в Windows";
+    const byDefault = MAC ? "По умолчанию в macOS" : LINUX ? "По умолчанию в системе" : "По умолчанию в Windows";
     check(`первым в списке — «${byDefault}»`, await s.js(`document.querySelector('#av-mic').options[0].textContent === '${byDefault}'`));
-    check("число устройств показано словами", (await s.text()).includes(`${LINUX ? "Система видит" : "Windows видит"}: микрофонов`), (await s.text()).slice(0, 300));
+    check("число устройств показано словами", (await s.text()).includes(`${MAC ? "macOS видит" : LINUX ? "Система видит" : "Windows видит"}: микрофонов`), (await s.text()).slice(0, 300));
     await s.shot(join(OUT, "30-av.png"));
     // микрофон: шкала уровня оживает (поддельное устройство Chromium издаёт сигнал)
     check("«Проверить микрофон» запускает проверку", await s.click("Проверить микрофон"));
@@ -185,7 +187,7 @@ async function av() {
     // «Could not start audio source» — любой другой отказ (драйвер, защитная программа): не выдаётся за занятость
     await s.js("navigator.mediaDevices.getUserMedia = () => Promise.reject(Object.assign(new Error('Could not start audio source'), { name: 'NotReadableError' }))");
     await s.click("Проверить микрофон");
-    const [startTitle, startHint] = LINUX ? ["Микрофон не удалось открыть", "звуковой сервер"] : ["Микрофон не запускается", "монопольный режим"];
+    const [startTitle, startHint] = MAC ? ["Микрофон не удалось открыть", "Системные настройки"] : LINUX ? ["Микрофон не удалось открыть", "звуковой сервер"] : ["Микрофон не запускается", "монопольный режим"];
     check(`отказ «Could not start audio source»: «${startTitle}», «${startHint}…», не «занят»`, await s.until(`[...document.querySelectorAll('[role=alert]')].some((a) => a.innerText.includes('${startTitle}') && a.innerText.includes('${startHint}') && !a.innerText.includes('Микрофон занят'))`, 10), (await s.text()).slice(0, 300));
     await s.shot(join(OUT, "34-av-start-failed.png"));
     // системные настройки: неизвестный вид отклоняется, вне Windows — честный отказ

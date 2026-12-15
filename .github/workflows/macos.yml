@@ -1,0 +1,106 @@
+name: macOS
+# Приложение Peregovorka для macOS (desktop/ — тот же клиент, что для Windows и Linux): проверки на настоящем macOS (Apple Silicon), собранная программа
+# с пустым профилем (первый запуск, работа без сервера, звук и видео, вёрстка), образы .dmg для Apple Silicon и Intel, SHA-256. На теге desktop-vX.Y.Z
+# образы добавляются в тот же выпуск, что и установщики Windows и пакеты Linux. Подписи Developer ID и нотаризации Apple нет: ad-hoc подпись
+# (electron-builder.yml), первый запуск подтверждает человек — см. вики «Приложение для macOS».
+on:
+  push:
+    branches: [main, "feat/**"]
+    tags: ["desktop-v[0-9]+.[0-9]+.[0-9]+"]
+    paths: ["desktop/**", "frontend/src/tokens.css", "frontend/src/components/Icons.tsx", "frontend/public/**", ".github/workflows/macos.yml"]
+  pull_request:
+    paths: ["desktop/**", "frontend/src/tokens.css", "frontend/src/components/Icons.tsx", "frontend/public/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults: { run: { working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: "24" }
+      - run: npm ci
+      - name: Версия
+        run: |
+          v="$(node -p "require('./package.json').version")"; echo "VERSION=$v" >> "$GITHUB_ENV"
+          case "$GITHUB_REF" in refs/tags/desktop-v*) [ "${GITHUB_REF_NAME#desktop-v}" = "$v" ] || { echo "::error::тег $GITHUB_REF_NAME не совпадает с версией $v"; exit 1; } ;; esac
+      - name: Типы, модульные тесты, безопасность исходников
+        run: npm run typecheck && npm test && node scripts/security-check.mjs
+      - name: Собранная программа и проверки на macOS (npm run preview)
+        env: { PEREGOVORKA_UPDATE_PUBKEY: "${{ vars.DESKTOP_UPDATE_PUBKEY }}" }
+        run: npm run preview
+      - name: Образы .dmg (Apple Silicon и Intel)
+        env:
+          PEREGOVORKA_UPDATE_PUBKEY: ${{ vars.DESKTOP_UPDATE_PUBKEY }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          set -euo pipefail
+          node build.mjs
+          npx electron-builder --mac dmg --arm64 --x64 --publish never
+          cd release
+          for a in arm64 x64; do test -f "Peregovorka-$VERSION-mac-$a.dmg"; done
+          shasum -a 256 Peregovorka-*-mac-*.dmg > SHA256SUMS-mac.txt
+          cat SHA256SUMS-mac.txt
+      - name: "Образ: подпись ad-hoc, архитектура, разрешения и ссылки peregovorka://"
+        run: |
+          set -euo pipefail
+          for a in arm64 x64; do
+            mnt="$(mktemp -d)"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "release/Peregovorka-$VERSION-mac-$a.dmg" >/dev/null
+            app="$mnt/Peregovorka.app"
+            codesign --verify --deep --strict "$app"
+            codesign -dv "$app" 2>&1 | grep -q "Signature=adhoc"
+            want=$([ "$a" = arm64 ] && echo arm64 || echo x86_64)
+            lipo -archs "$app/Contents/MacOS/Peregovorka" | grep -qw "$want"
+            p="$app/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$p" | grep -q "микрофон"
+            /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$p" | grep -q "камер"
+            /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$p" | grep -qx "peregovorka"
+            [ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$p")" = "$VERSION" ]
+            /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$p" > release/min-macos.txt
+            echo "$a: подпись ad-hoc, архитектура $want, описания разрешений и схема peregovorka:// на месте"
+            hdiutil detach "$mnt" >/dev/null
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: peregovorka-macos-screens
+          path: desktop/out/preview
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: peregovorka-macos
+          path: |
+            desktop/release/Peregovorka-*-mac-*.dmg
+            desktop/release/SHA256SUMS-mac.txt
+            desktop/release/min-macos.txt
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: peregovorka-macos, path: out }
+      - name: Образы macOS — в выпуск desktop-vX.Y.Z (вместе с установщиками Windows и пакетами Linux)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#desktop-v}"
+          (cd out && sed 's/  / /' SHA256SUMS-mac.txt | sha256sum -c -)
+          # выпуск создаёт workflow Desktop (Windows); ждём его до 90 минут, иначе создаём сами — Windows-публикация тогда допишет свои файлы
+          for i in $(seq 90); do gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break; sleep 60; done
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "Peregovorka для Windows, Linux и macOS $v" --notes "Установщики Windows появятся после их сборки." --latest=false --prerelease --verify-tag
+          fi
+          gh release upload "$GITHUB_REF_NAME" out/*.dmg out/SHA256SUMS-mac.txt --clobber
+          min="$(cat out/min-macos.txt)"
+          printf '\n## macOS (версия %s и новее)\n\n- **Peregovorka-%s-mac-arm64.dmg** — для Mac с процессором Apple (M1 и новее).\n- **Peregovorka-%s-mac-x64.dmg** — для Mac с процессором Intel.\n- Приложение не нотаризовано Apple: при первом запуске macOS попросит подтвердить открытие. Как установить и разрешить микрофон, камеру и запись экрана — [вики: Приложение для macOS](https://github.com/calleograph/peregovorka/wiki/Приложение-для-macOS).\n- Контрольные суммы — SHA256SUMS-mac.txt.\n' "$min" "$v" "$v" > section.md
+          bash scripts/release-section.sh "$GITHUB_REF_NAME" macOS section.md

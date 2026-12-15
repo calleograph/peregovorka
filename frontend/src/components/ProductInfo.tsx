@@ -5,7 +5,7 @@ import HelpDialog from "./HelpDialog";
 import { useSite } from "../site";
 import { Icon } from "./Icons";
 import { ANDROID_RELEASE_URL, ANDROID_VERSION } from "../androidDist";
-import { DESKTOP_LINUX_URL, DESKTOP_SETUP_URL, DESKTOP_VERSION } from "../desktopDist";
+import { DESKTOP_LINUX_URL, DESKTOP_MAC_URL, DESKTOP_SETUP_URL, DESKTOP_VERSION } from "../desktopDist";
 import { PROJECT_URL } from "../projectUrl";
 
 export { PROJECT_URL };
@@ -89,6 +89,9 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
               </a>
               <a className="app-foot-platform" href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title="Установка в Ubuntu и Debian">
                 <Icon name="linux" size={18} /> Linux
+              </a>
+              <a className="app-foot-platform" href={DESKTOP_MAC_URL} target="_blank" rel="noopener noreferrer" title="Приложение для macOS: установка и разрешения">
+                <Icon name="apple" size={17} /> macOS
               </a>
               <a className="app-foot-platform" href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={`Выпуск Android ${ANDROID_VERSION} с файлом APK`}>
                 <Icon name="android" size={18} /> Android

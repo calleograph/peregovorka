@@ -1,6 +1,7 @@
 // npm run preview [-- --win] [-- --no-shots]: собранная программа БЕЗ установщика (electron-builder --dir: asar, предохранители, значки — как в выпуске)
 // и обязательные проверки на ней с пустым профилем: первый запуск, работа без сервера, снимки и вёрстка локальных экранов.
 //   • в Windows: release/win-unpacked/Peregovorka.exe — запускается прямо из папки, без EXE/MSI;
+//   • в macOS: release/mac-<arch>/Peregovorka.app — та же упаковка, что в .dmg (asar, предохранители, ad-hoc подпись);
 //   • в Linux: release/linux-unpacked (те же файлы приложения и упаковка) + проверки; с --win дополнительно собирается win-unpacked
 //     и архив release/Peregovorka-<версия>-win-unpacked.zip — распаковать на компьютере Windows и запустить Peregovorka.exe
 //     (проверка путей Windows — там: npm run preview на Windows или CI-задача preview).
@@ -11,6 +12,8 @@ import { ROOT } from "./cdp.mjs";
 
 const args = process.argv.slice(2);
 const win = process.platform === "win32";
+const mac = process.platform === "darwin";
+const macArch = process.arch === "arm64" ? "arm64" : "x64";
 const run = (cmd, a, env = {}) => {
   const r = spawnSync(cmd, a, { cwd: ROOT, stdio: "inherit", shell: win, env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false", ...env } });
   if (r.status !== 0) { console.error(`\nне удалось: ${cmd} ${a.join(" ")}`); process.exit(r.status || 1); }
@@ -19,9 +22,11 @@ const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).ver
 const builder = join(ROOT, "node_modules", ".bin", win ? "electron-builder.cmd" : "electron-builder");
 
 run(process.execPath, ["build.mjs"]);
-const native = win ? ["--win", "dir", "--x64"] : ["--linux", "dir", "--x64"];
+const native = win ? ["--win", "dir", "--x64"] : mac ? ["--mac", "dir", `--${macArch}`] : ["--linux", "dir", "--x64"];
 run(builder, [...native, "--publish", "never"]);
-const app = win ? join(ROOT, "release", "win-unpacked", "Peregovorka.exe") : join(ROOT, "release", "linux-unpacked", "peregovorka");
+const app = win ? join(ROOT, "release", "win-unpacked", "Peregovorka.exe")
+  : mac ? join(ROOT, "release", macArch === "arm64" ? "mac-arm64" : "mac", "Peregovorka.app", "Contents", "MacOS", "Peregovorka")
+  : join(ROOT, "release", "linux-unpacked", "peregovorka");
 if (!existsSync(app)) { console.error(`нет собранной программы: ${app}`); process.exit(1); }
 
 if (!win && args.includes("--win")) {
