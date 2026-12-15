@@ -1,6 +1,7 @@
 // Доверенная оболочка: боковая панель организаций и разделы приложения (подключение, настройки, диагностика). Страница сервера показывается главным процессом
 // справа от панели; когда открыт раздел оболочки, страница скрыта (встреча и чаты при этом продолжают работать).
 import { parseMeetingUrl } from "../common/links";
+import { blocks, type Inline } from "../common/notesMd";
 import { osText } from "../common/osText";
 import { avPanel, type AvPanel } from "./av";
 import { call, h, icon, orgTile, pg, type OrgView, type State } from "./ui";
@@ -295,7 +296,7 @@ function fillPanel(): void {
           h("dt", null, "Состояние"), h("dd", null, status[u.status] ?? u.status),
           u.checkedAt ? h("dt", null, "Последняя проверка") : null, u.checkedAt ? h("dd", null, new Date(u.checkedAt).toLocaleString("ru-RU")) : null),
         u.status === "downloading" ? h("progress", { class: "bar", max: 100, value: u.progress ?? 0, "aria-label": "Загрузка обновления" }) : null,
-        u.notes && (u.status === "available" || u.status === "downloading" || u.status === "ready") ? h("div", { class: "field" }, h("span", null, "Что нового"), h("pre", { class: "log" }, u.notes)) : null,
+        u.notes && (u.status === "available" || u.status === "downloading" || u.status === "ready") ? h("div", { class: "field" }, h("span", null, "Что нового"), notesView(u.notes)) : null,
         u.status === "error" && u.error ? alertBox("err", u.error) : null,
         nokey ? alertBox("info", "Обновление установщиком", u.error) : null,
         u.status === "ready" && inCall ? alertBox("info", "Установка — после встречи", "Во время встречи и показа экрана приложение не перезапускается.") : null,
@@ -427,3 +428,10 @@ pg.on("shell:toast", (d) => {
 });
 void call<State>("shell:state").then((st) => { page = st.page || (st.orgs.length ? "org" : "add"); onState(st); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && page === "settings" && S?.orgs.length) go("org"); });
+
+/** Заметки к выпуску: Markdown журнала → абзацы, заголовки, списки, жирный и код (узлы DOM, без HTML из данных). */
+function notesView(md: string): HTMLElement {
+  const run = (c: Inline[]) => c.map((x) => x.t === "b" ? h("strong", null, x.s) : x.t === "code" ? h("code", null, x.s) : x.s);
+  return h("div", { class: "notes", tabindex: 0 }, blocks(md).map((b) =>
+    b.t === "h" ? h("h4", null, run(b.c)) : b.t === "ul" ? h("ul", null, b.items.map((i) => h("li", null, run(i)))) : h("p", null, run(b.c))));
+}

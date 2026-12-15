@@ -12,6 +12,8 @@ import { basename } from "node:path";
 
 const [cmd, ...args] = process.argv.slice(2);
 const die = (m) => { console.error(m); process.exit(1); };
+const plainNotes = (md) => md.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
+  .replace(/^#{1,6}\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ");
 const pubFromB64 = (b64) => createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(b64, "base64")]), format: "der", type: "spki" });
 
 if (cmd === "keygen") {
@@ -22,7 +24,9 @@ if (cmd === "keygen") {
   const [version, file, url, notes, page] = args;
   if (!/^\d+\.\d+\.\d+$/.test(version || "") || !file || !/^https:\/\//.test(url || "") || (page && !/^https:\/\/\S+$/.test(page))) die("make <версия X.Y.Z> <установщик.exe> <https-адрес загрузки> [заметки] [https-страница выпуска]");
   const buf = readFileSync(file);
-  const m = { product: "peregovorka-desktop", version, released: new Date().toISOString(), notes: notes ? readFileSync(notes, "utf8").slice(0, 4000) : "", ...(page ? { page } : {}),
+  const md = notes ? readFileSync(notes, "utf8").slice(0, 4000) : "";
+  // notes — простой текст: версии до 1.8.1 показывают его как есть; notesMd — Markdown для новых версий, они его отрисовывают.
+  const m = { product: "peregovorka-desktop", version, released: new Date().toISOString(), notes: plainNotes(md), ...(md ? { notesMd: md } : {}), ...(page ? { page } : {}),
     files: [{ kind: "nsis", name: basename(file), url, sha256: createHash("sha256").update(buf).digest("hex"), size: statSync(file).size }] };
   process.stdout.write(JSON.stringify(m, null, 1) + "\n");
 } else if (cmd === "sign") {

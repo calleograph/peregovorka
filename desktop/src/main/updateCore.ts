@@ -4,7 +4,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { cmpVersion } from "../common/version";
 
 export type UpdateFile = { kind: "nsis"; url: string; sha256: string; size: number; name: string };
-export type Manifest = { product: "peregovorka-desktop"; version: string; released: string; notes?: string; page?: string; files: UpdateFile[] };
+export type Manifest = { product: "peregovorka-desktop"; version: string; released: string; notes?: string; notesMd?: string; page?: string; files: UpdateFile[] };
 
 /** Открытый ключ в виде base64 «сырых» 32 байт Ed25519 → KeyObject. */
 export function publicKey(b64: string) {

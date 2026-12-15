@@ -268,7 +268,10 @@ jobs:
             Import-Certificate -FilePath "$env:RUNNER_TEMP/feed.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
             $feed = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/feed"
             Copy-Item $setup $feed
-            node scripts/update-manifest.mjs make $env:NEXT $setup "https://127.0.0.1:1/never-used.exe" | Set-Content -NoNewline -Encoding utf8NoBOM "$feed/update.json"
+            # заметки — верхний раздел журнала (Markdown): проверка смотрит, что «Что нового» отрисован, а не показан со звёздочками
+            $notes = "$env:RUNNER_TEMP/next-notes.md"
+            if ((Get-Content CHANGELOG.md -Raw) -match "(?ms)^## [^\n]*\n(.*?)(?=^## |\z)") { $Matches[1].Trim() | Set-Content -Encoding utf8NoBOM $notes } else { throw "в desktop/CHANGELOG.md нет разделов" }
+            node scripts/update-manifest.mjs make $env:NEXT $setup "https://127.0.0.1:1/never-used.exe" $notes | Set-Content -NoNewline -Encoding utf8NoBOM "$feed/update.json"
             node scripts/update-manifest.mjs sign "$feed/update.json"
             New-Item -Force "HKCU:\SOFTWARE\Policies\Peregovorka" | Out-Null
             Set-ItemProperty "HKCU:\SOFTWARE\Policies\Peregovorka" UpdateUrl "https://localhost:8443/update.json"

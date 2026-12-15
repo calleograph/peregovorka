@@ -96,7 +96,7 @@ export class Updater {
       const man = verifyManifest(body, sig.toString("utf8"), __UPDATE_PUBKEY__);
       this.man = man;
       if (!newer(man, this.ctx.version)) { this.set({ status: "none", latest: man.version, checkedAt: Date.now(), manualUrl: this.manualUrl() }); return this.state; }
-      this.set({ status: "available", version: man.version, latest: man.version, notes: (man.notes || "").slice(0, 4000), checkedAt: Date.now(), manualUrl: this.manualUrl() });
+      this.set({ status: "available", version: man.version, latest: man.version, notes: (man.notesMd || man.notes || "").slice(0, 4000), checkedAt: Date.now(), manualUrl: this.manualUrl() });
       this.ctx.log.info("update.available", { version: man.version });
       if (!manual && this.told !== man.version) { this.told = man.version; this.announce(man.version); }
       if (m === "auto") await this.download();

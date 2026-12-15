@@ -382,6 +382,9 @@ async function update() {
     await sleep(500);
     await s.click("Проверить обновления");
     check(`проверка обновлений: найдена ${next} (подпись манифеста верна)`, await s.until(`document.querySelector('main').innerText.includes('Доступна версия ${next}')`, 40), (await s.text()).slice(0, 400));
+    check("«Что нового»: Markdown отрисован — жирный элементом, без звёздочек и обратных кавычек",
+      await s.until("(() => { const n = document.querySelector('.notes'); return !!n && !!n.querySelector('strong') && !/\\*\\*|`/.test(n.innerText); })()", 5),
+      (await s.text()).slice(0, 600));
     await s.shot(join(OUT, "20-update-available.png"));
     await s.click("Скачать обновление");
     check("загрузка: размер, SHA-256 и подпись Authenticode установщика проверены", await s.until("document.querySelector('main').innerText.includes('загружена и проверена')", 180), (await s.text()).slice(0, 400));

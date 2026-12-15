@@ -162,6 +162,9 @@ ol.how b { font-weight: 600; } ol.how span { color: var(--muted); font-size: 13p
 .mono { font-family: var(--mono); font-size: 12.5px; }
 progress.bar { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 3px; background: var(--soft); overflow: hidden; }
 progress.bar::-webkit-progress-bar { background: var(--soft); } progress.bar::-webkit-progress-value { background: var(--accent); border-radius: 3px; }
+.notes { max-height: 260px; overflow: auto; padding: 4px 14px; background: var(--soft); border-radius: var(--radius-sm); font-size: 13px; line-height: 1.55; user-select: text; }
+.notes p, .notes ul { margin: 8px 0; } .notes ul { padding-left: 20px; } .notes h4 { margin: 12px 0 4px; font-size: 13px; }
+.notes code { font: 12px var(--mono); background: var(--surface); padding: 0 3px; border-radius: 4px; }
 pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 12px; background: var(--soft); border-radius: var(--radius-sm); font: 12px/1.5 var(--mono); white-space: pre-wrap; user-select: text; }
 .toast { position: fixed; left: calc(var(--side) + 16px); bottom: 16px; max-width: 420px; padding: 10px 14px; border-radius: var(--radius); background: var(--text); color: var(--bg);
   box-shadow: var(--shadow-pop); font-size: 13.5px; z-index: 10; }
