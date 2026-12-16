@@ -137,12 +137,12 @@ sudo ./scripts/smoke-test.sh
 ### Windows и Linux
 
 <!-- desktop-release:start -->
-**Версия 1.9.2** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.9.2) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/SHA256SUMS.txt)
+**Версия 1.9.3** · [страница выпуска](https://github.com/calleograph/peregovorka/releases/tag/desktop-v1.9.3) · [контрольные суммы](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/SHA256SUMS.txt)
 
-- **[Peregovorka-Setup-1.9.2.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/Peregovorka-Setup-1.9.2.exe)** — установка для себя, без прав администратора
-- **[Peregovorka-1.9.2-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/Peregovorka-1.9.2-x64.msi)** — для развёртывания в организации (групповые политики)
-- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.9.2_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/peregovorka_1.9.2_amd64.deb)
-- **macOS**: [Peregovorka-1.9.2-mac-arm64.dmg](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/Peregovorka-1.9.2-mac-arm64.dmg) — Mac с процессором Apple, [Peregovorka-1.9.2-mac-x64.dmg](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.2/Peregovorka-1.9.2-mac-x64.dmg) — Mac с Intel; первый запуск и разрешения — [вики](https://github.com/calleograph/peregovorka/wiki/Как-установить-приложение-для-macOS)
+- **[Peregovorka-Setup-1.9.3.exe](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/Peregovorka-Setup-1.9.3.exe)** — установка для себя, без прав администратора
+- **[Peregovorka-1.9.3-x64.msi](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/Peregovorka-1.9.3-x64.msi)** — для развёртывания в организации (групповые политики)
+- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — `curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh`, обновления через `apt upgrade`; или пакет [peregovorka_1.9.3_amd64.deb](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/peregovorka_1.9.3_amd64.deb)
+- **macOS**: [Peregovorka-1.9.3-mac-arm64.dmg](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/Peregovorka-1.9.3-mac-arm64.dmg) — Mac с процессором Apple, [Peregovorka-1.9.3-mac-x64.dmg](https://github.com/calleograph/peregovorka/releases/download/desktop-v1.9.3/Peregovorka-1.9.3-mac-x64.dmg) — Mac с Intel; первый запуск и разрешения — [вики](https://github.com/calleograph/peregovorka/wiki/Как-установить-приложение-для-macOS)
 
 Несколько серверов организаций в одном окне, трей и уведомления, оформление «Стекло». Для Windows установщики пока не подписаны сертификатом издателя: при первом запуске Windows может показать SmartScreen — «Подробнее» → «Выполнить в любом случае». Для Linux пакеты ставятся и обновляются через APT, подпись репозитория проверяет сам apt ([docs/LINUX.md](docs/LINUX.md)).
 <!-- desktop-release:end -->
