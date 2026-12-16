@@ -35,6 +35,8 @@ EVENTS = {
     "mic_retry_recovered", "mic_retry_failed",
     # вложения чата: сбой загрузки у отправителя и сбой получения у участника (frontend/src/components/ChatPanel.tsx, chat/Conversation.tsx)
     "chat_upload_failed", "chat_attachment_failed",
+    # возврат на гарнитуру после её переподключения и повторный вход после возврата на вкладку (frontend/src/pages/RoomPage.tsx)
+    "device_restore_failed", "page_returned",
 }
 # категория и уровень записи в журнале; всё, чего нет в таблице, — client/info
 META: dict[str, tuple[str, str]] = {
@@ -53,6 +55,7 @@ META: dict[str, tuple[str, str]] = {
     "mic_lost": ("device", "warn"), "mic_recovered": ("device", "info"), "mic_recovery_failed": ("device", "warn"), "mic_silent": ("device", "warn"),
     "noise_suppression_fallback": ("device", "warn"), "mic_retry_recovered": ("device", "info"), "mic_retry_failed": ("device", "warn"),
     "chat_upload_failed": ("client", "warn"), "chat_attachment_failed": ("client", "warn"),
+    "device_restore_failed": ("device", "warn"), "page_returned": ("network", "info"),
     "room_lifecycle": ("client", "debug"), "screen_lifecycle": ("client", "debug"), "board_ready": ("client", "info"), "camera_preview": ("device", "info"), "board_history_ready": ("client", "info"),
 }
 LIFECYCLE = {"room_lifecycle", "screen_lifecycle"}
