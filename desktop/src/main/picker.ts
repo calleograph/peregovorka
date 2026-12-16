@@ -2,6 +2,7 @@
 // Индикатор: пока идёт показ экрана или встреча при свёрнутом окне — маленькое окно поверх всех «Идёт показ экрана · Остановить» (в захват не попадает).
 import { BrowserWindow, desktopCapturer, dialog, screen, type DisplayMediaRequestHandlerHandlerRequest, type Streams, shell, systemPreferences } from "electron";
 import { waylandSession } from "../common/linux";
+import { matchDisplay, type ShownScreen } from "../common/remoteInput";
 import type { Ctx } from "./ctx";
 import type { Org } from "./orgs";
 import { shellPrefs, themeBg } from "./window";
@@ -17,8 +18,8 @@ type Pending = { org: Org; req: DisplayMediaRequestHandlerHandlerRequest; cb: (s
 export class ScreenPicker {
   win: BrowserWindow | null = null;
   private pending: Pending | null = null;
-  /** Какой экран (display_id) организация показывает сейчас целиком; показ окна — записи нет (управлять окном нельзя: координаты не сопоставить). */
-  private screens = new Map<string, string>();
+  /** Какой экран организация показывает сейчас целиком; показ окна — записи нет (управлять окном нельзя: координаты не сопоставить). */
+  private screens = new Map<string, ShownScreen>();
   constructor(private ctx: Ctx, private parent: () => BrowserWindow) {}
 
   /** macOS без разрешения «Запись экрана»: один запрос захвата добавляет приложение в список системы и показывает её запрос; затем — что включить.
@@ -71,7 +72,7 @@ export class ScreenPicker {
     await w.loadURL("app://shell/picker.html");
   }
 
-  screenOf(org: Org): string | null { return this.screens.get(org.rec.id) ?? null; }
+  screenOf(org: Org): ShownScreen | null { return this.screens.get(org.rec.id) ?? null; }
 
   /** Данные для окна выбора (только идентификатор, название, вид и миниатюры). */
   data() {
@@ -92,7 +93,13 @@ export class ScreenPicker {
       const s: Streams = { video: src };
       if (audio && p.req.audioRequested && process.platform === "win32" && src.id.startsWith("screen:")) s.audio = "loopback";
       p.cb(s);
-      if (src.id.startsWith("screen:")) this.screens.set(p.org.rec.id, src.display_id); else this.screens.delete(p.org.rec.id);
+      if (src.id.startsWith("screen:")) {
+        const t = src.thumbnail.getSize();
+        const shown = { displayId: src.display_id, index: p.sources.filter((x) => x.id.startsWith("screen:")).indexOf(src), aspect: t.width && t.height ? t.width / t.height : null };
+        this.screens.set(p.org.rec.id, shown);
+        const all = screen.getAllDisplays(), m = matchDisplay(shown, all);
+        this.ctx.log.info("share.screen", { by: m?.by ?? "none", screens: all.length, index: shown.index, id: shown.displayId.slice(0, 24), ids: all.map((d) => String(d.id).slice(0, 24)).join(",") });
+      } else this.screens.delete(p.org.rec.id);
       this.ctx.log.info("share.started", { org: p.org.rec.id, kind: src.id.split(":")[0], audio: !!s.audio });
     }
     if (this.win && !this.win.isDestroyed()) this.win.close();
@@ -101,10 +108,8 @@ export class ScreenPicker {
 
 /** Показываемый организацией экран целиком; null — показывают окно или экран не найден. */
 export function sharedScreen(picker: ScreenPicker, org: Org): Electron.Display | null {
-  const id = picker.screenOf(org);
-  if (id === null) return null;
-  const all = screen.getAllDisplays();
-  return all.find((d) => String(d.id) === id) ?? (all.length === 1 ? all[0] : null);
+  const s = picker.screenOf(org);
+  return s ? matchDisplay(s, screen.getAllDisplays())?.display ?? null : null;
 }
 
 /** rc — имя того, кто сейчас управляет показываемым экраном. */

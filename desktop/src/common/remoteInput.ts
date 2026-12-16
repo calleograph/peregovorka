@@ -106,3 +106,22 @@ export class RateLimit {
     return ++this.n <= this.max;
   }
 }
+
+/** Выбранный для показа экран: идентификатор от Chromium, место среди экранов в списке выбора, соотношение сторон миниатюры. */
+export type ShownScreen = { displayId: string; index: number; aspect: number | null };
+type Disp = { id: number; size: { width: number; height: number } };
+
+/** Какой монитор показывают. display_id в Windows бывает пустым или не совпадает с id Screen API (несколько мониторов, разные видеокарты),
+ *  поэтому дальше — единственный монитор с теми же пропорциями, затем — место в списке: Chromium и Screen API перечисляют мониторы
+ *  в одном системном порядке. Отказывать нельзя: человек показал один экран, им и должно быть можно управлять. */
+export function matchDisplay<D extends Disp>(s: ShownScreen, all: D[]): { display: D; by: "single" | "id" | "aspect" | "order" } | null {
+  if (all.length === 1) return { display: all[0], by: "single" };
+  const byId = s.displayId ? all.find((d) => String(d.id) === s.displayId) : undefined;
+  if (byId) return { display: byId, by: "id" };
+  if (s.aspect) {
+    const same = all.filter((d) => Math.abs(d.size.width / d.size.height - s.aspect!) < 0.03);
+    if (same.length === 1) return { display: same[0], by: "aspect" };
+  }
+  // shortcut: одинаковые мониторы без совпадения id различаются только порядком; ошибётся — показывающий забирает управление (Alt+Shift+K)
+  return all[s.index] ? { display: all[s.index], by: "order" } : null;
+}

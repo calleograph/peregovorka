@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Held, RateLimit, helperLines, parseRcEvent, vkOf } from "../src/common/remoteInput";
+import { Held, RateLimit, helperLines, matchDisplay, parseRcEvent, vkOf } from "../src/common/remoteInput";
 
 test("управление экраном: события от страницы проверяются заново", () => {
   assert.deepEqual(parseRcEvent({ t: "m", x: 0.25, y: 1, extra: "x" }), { t: "m", x: 0.25, y: 1 });
@@ -56,4 +56,16 @@ test("управление экраном: текст — base64 UTF-8, без �
   assert.deepEqual(parseRcEvent({ t: "t", s: "Привет, мир!" }), { t: "t", s: "Привет, мир!" });
   for (const bad of [{ t: "t", s: "" }, { t: "t", s: "a\nb" }, { t: "t", s: "x".repeat(201) }, { t: "t", s: 5 }]) assert.equal(parseRcEvent(bad), null, JSON.stringify(bad));
   assert.deepEqual(helperLines({ t: "t", s: "Да" }, () => ({ x: 0, y: 0 })), [`T ${Buffer.from("Да").toString("base64")}`]);
+});
+
+test("управление экраном: показанный монитор находится и при нескольких мониторах, даже без совпадения display_id", () => {
+  const laptop = { id: 2779098405, size: { width: 1536, height: 960 } };      // 16:10
+  const wide = { id: 4128464, size: { width: 1920, height: 1080 } };          // 16:9
+  const twin = { id: 77, size: { width: 1920, height: 1080 } };
+  assert.equal(matchDisplay({ displayId: "", index: 0, aspect: null }, [wide])?.by, "single");
+  assert.deepEqual(matchDisplay({ displayId: "4128464", index: 0, aspect: 1.6 }, [laptop, wide]), { display: wide, by: "id" });
+  assert.deepEqual(matchDisplay({ displayId: "", index: 0, aspect: 320 / 180 }, [laptop, wide]), { display: wide, by: "aspect" });
+  assert.deepEqual(matchDisplay({ displayId: "999", index: 1, aspect: 1.6 }, [wide, laptop]), { display: laptop, by: "aspect" });
+  assert.deepEqual(matchDisplay({ displayId: "", index: 1, aspect: 320 / 180 }, [wide, twin]), { display: twin, by: "order" });
+  assert.equal(matchDisplay({ displayId: "", index: 5, aspect: null }, [wide, twin]), null);
 });

@@ -47,7 +47,11 @@ export class RemoteControl {
   private os(): InputOs | null { return this.ctx.flags.e2e && !this.ctx.flags.e2eRealInput ? "win" : inputOs(process.platform, process.env); }
 
   /** Можно ли сейчас управлять показом этой страницы: система поддерживает ввод и показывают весь экран (не окно). */
-  can(org: Org): boolean { return !!this.os() && !!this.sharedDisplay(org); }
+  can(org: Org): boolean {
+    const why = !this.os() ? "system" : !this.sharedDisplay(org) ? "not_screen" : null;     // not_screen: показано окно (подробности — share.screen)
+    if (why) this.ctx.log.info("rc.cannot", { org: org.rec.id, why });
+    return !why;
+  }
 
   ask(org: Org, wc: WebContents, name: string): Promise<RcAnswer> {
     if (!this.os() || !org.pages.get(wc.id)?.sharing) return Promise.resolve("unavailable");

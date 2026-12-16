@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { RoomEvent, type Room } from "livekit-client";
-import { RC_IDLE, RC_TOPIC, RemoteControl, encodeRc, parseRc, videoPoint, wheelUnits, type RcMsg, type RcState } from "./remoteControl";
+import { RC_IDLE, RC_TOPIC, REPROBE_MS, RemoteControl, encodeRc, parseRc, videoPoint, wheelUnits, type RcMsg, type RcState } from "./remoteControl";
 
 const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 
@@ -167,5 +167,23 @@ describe("просящий", () => {
     rc.sharers(["a", "b"]);                                // начал новый — спрашиваем снова
     await tick();
     expect(r.sent.at(-1)).toEqual({ to: "a", m: { t: "cap?" } });
+  });
+
+  it("первый ответ «нельзя» не окончательный: показывающего переспрашивают, пока не ответит «можно»", async () => {
+    vi.useFakeTimers();
+    try {
+      const r = fakeRoom();
+      let st: RcState = RC_IDLE;
+      const rc = new RemoteControl((s) => { st = s; }, () => undefined, () => false, () => null);
+      rc.bind(r.room);
+      rc.sharers(["a"]);
+      r.from("a", { t: "cap", ok: false });                // показ у него ещё не отмечен начатым
+      await vi.advanceTimersByTimeAsync(REPROBE_MS[0]);
+      expect(r.sent.filter((x) => x.m.t === "cap?").length).toBe(2);
+      r.from("a", { t: "cap", ok: true });
+      expect(st.caps).toEqual({ a: true });
+      await vi.advanceTimersByTimeAsync(REPROBE_MS.at(-1)!);
+      expect(r.sent.filter((x) => x.m.t === "cap?").length).toBe(2);   // ответил «можно» — больше не спрашиваем
+    } finally { vi.useRealTimers(); }
   });
 });

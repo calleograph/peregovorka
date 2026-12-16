@@ -10,6 +10,7 @@ import { desktop, onDesktopCommand } from "./desktop";
 export const RC_TOPIC = "pg-rc";
 /** Сколько просящий ждёт ответа (уведомление у показывающего закрывается само через 60 с). */
 export const ASK_WAIT_MS = 75_000;
+export const REPROBE_MS = [2_000, 5_000, 12_000];
 
 export type RcInput =
   | { t: "m"; x: number; y: number }                                   // указатель в долях кадра (0…1)
@@ -71,6 +72,7 @@ const bridge = (): DesktopRc | null => desktop?.remoteControl ?? null;
 export class RemoteControl {
   state: RcState = RC_IDLE;
   private probed = new Set<string>();             // у кого из показывающих уже спросили «можно ли управлять»
+  private reprobes: ReturnType<typeof setTimeout>[] = [];
   private room: Room | null = null;
   private asking: string | null = null;            // чей запрос сейчас ждёт ответа показывающего
   private waitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -96,7 +98,12 @@ export class RemoteControl {
     let caps = this.state.caps, changed = false;
     for (const id of [...this.probed]) if (!now.has(id)) { this.probed.delete(id); if (id in caps) { caps = { ...caps }; delete caps[id]; changed = true; } }
     if (changed) this.set({ caps });
-    for (const id of now) if (!this.probed.has(id)) { this.probed.add(id); this.send(id, { t: "cap?" }); }
+    for (const id of now) if (!this.probed.has(id)) {
+      this.probed.add(id);
+      this.send(id, { t: "cap?" });
+      // первый вопрос может прийти раньше, чем показ у показывающего отмечен начатым (ответ «нет»), — переспрашиваем, пока не «да»
+      for (const ms of REPROBE_MS) this.reprobes.push(setTimeout(() => { if (this.probed.has(id) && this.state.caps[id] !== true) this.send(id, { t: "cap?" }); }, ms));
+    }
   }
 
   request(identity: string): void {
@@ -183,6 +190,8 @@ export class RemoteControl {
 
   private reset(): void {
     this.clearWait();
+    for (const t of this.reprobes) clearTimeout(t);
+    this.reprobes = [];
     if (this.state.host || this.asking) this.rc()?.stop();
     this.asking = null;
     this.probed.clear();
