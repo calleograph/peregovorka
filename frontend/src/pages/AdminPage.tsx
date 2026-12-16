@@ -100,8 +100,8 @@ const GROUPS: Group[] = [
   ] },
   { title: "Безопасность", pages: [
     { id: "auth_security", label: "Вход и сеансы", render: () => (
-      <SettingsForm key="auth_security" group="auth_security" title="Вход: сеансы, приложение Windows, двухфакторная аутентификация (TOTP)" fields={authSecurityFields}
-        intro="Одноразовые коды из приложения-аутентификатора. Если защита обязательна, пользователь при первом входе настраивает её сам (QR-код и резервные коды). Потерянное устройство — «Пользователи → сбросить» или консольная команда admin-reset для локального администратора." />) },
+      <SettingsForm key="auth_security" group="auth_security" title="Вход и сеансы: второй фактор, число входов, приложение" fields={authSecurityFields}
+        intro="Потерял телефон с кодами — сбросьте второй фактор в «Пользователях»; локальному администратору — admin-reset на сервере." />) },
     { id: "security_events", label: "События и блокировки", render: () => <SecurityEventsAdmin /> },
     { id: "security_blocks", label: "Заблокированные адреса", render: () => <SecurityEventsAdmin initialTab="blocks" key="blocks" /> },
     { id: "login_protection", label: "Защита входа от перебора", render: () => (

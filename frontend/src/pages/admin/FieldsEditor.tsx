@@ -3,6 +3,7 @@ import type { SettingsValues } from "../../api";
 import type { Field } from "./SettingsForm";
 import HeadersEditor, { type HeaderRow } from "./HeadersEditor";
 import InfoTip from "../../components/InfoTip";
+import { GroupList } from "./AccessAdmin";
 
 /** Пояснение и пример поля — во всплывающей подсказке ⓘ (форма остаётся компактной; на телефоне подсказка открывается нажатием). */
 function FieldTip({ f }: { f: Field }) {
@@ -29,13 +30,18 @@ export default function FieldsEditor({ fields, values, onChange, secrets, onSecr
   const set = onChange;
   const setSecrets = (next: Record<string, string>) => { for (const k of Object.keys(next)) if (next[k] !== secrets[k]) onSecret(k, next[k]); };
   const visible = fields.filter((f) => !f.showIf || f.showIf(values));
-  const renderField = (f: Field) => f.type === "headers" ? (
+  const renderField = (f: Field) => f.type === "groups" ? (
+    <div key={f.name} id={`f-${f.name}`} className="field-block">
+      <GroupList title={f.label} help={f.note ?? f.help ?? ""} empty={f.empty ?? "Групп нет"}
+                 value={String(values[f.name] ?? "").split(";").filter(Boolean)} onChange={(v) => set(f.name, v.join(";"))} />
+    </div>
+  ) : f.type === "headers" ? (
     <div key={f.name} id={`f-${f.name}`} className="field-block">
       <span className="field-title"><Title text={f.label} tail={<FieldTip f={f} />} /></span>
       <HeadersEditor rows={headers ?? []} onChange={(r) => onHeaders?.(r)} />
     </div>
   ) : (
-    <label key={f.name} id={`f-${f.name}`} className={f.type === "bool" ? "check" : f.type === "select" && (f.options ?? []).some(([, l]) => l.length > 32) ? "wide" : ""}>
+    <label key={f.name} id={`f-${f.name}`} className={f.type === "bool" ? "check" : f.type === "select" && (f.optionNotes || (f.options ?? []).some(([, l]) => l.length > 32)) ? "wide" : ""}>
       {f.type === "bool" ? (
         <>
           <input type="checkbox" checked={Boolean(values[f.name])} onChange={(e) => set(f.name, e.target.checked)} />
@@ -62,6 +68,8 @@ export default function FieldsEditor({ fields, values, onChange, secrets, onSecr
               {Boolean(values[`${f.name}_set`]) && <button type="button" className="btn mini" onClick={() => setSecrets({ ...secrets, [f.name]: "" })}>Очистить</button>}
             </div>
           )}
+          {f.note && <span className="help">{f.note}</span>}
+          {f.type === "select" && f.optionNotes?.[String(values[f.name] ?? "")] && <span className="help">{f.optionNotes[String(values[f.name] ?? "")]}</span>}
         </>
       )}
     </label>
@@ -81,7 +89,7 @@ export default function FieldsEditor({ fields, values, onChange, secrets, onSecr
       run = [];
     };
     for (const f of items) {
-      const k = f.type === "bool" ? "bool" : f.type === "textarea" || f.type === "headers" ? "wide" : "short";
+      const k = f.type === "bool" ? "bool" : f.type === "textarea" || f.type === "headers" || f.type === "groups" || f.optionNotes ? "wide" : "short";
       if (k !== kind) { flush(); kind = k; }
       run.push(f);
     }

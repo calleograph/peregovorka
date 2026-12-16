@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.89.5",
+ "release": "0.89.6",
  "reviewed_at": "2026-12-16",
  "components": [
   {
@@ -1395,9 +1395,9 @@
    "key": "react_router",
    "title": "React Router",
    "group": "Frontend",
-   "pinned": "7.18.7",
-   "tested": "7.18.7",
-   "reviewed_latest": "7.18.7",
+   "pinned": "7.18.8",
+   "tested": "7.18.8",
+   "reviewed_latest": "7.18.8",
    "source": {
     "type": "npm",
     "name": "react-router-dom"
