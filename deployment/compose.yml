@@ -35,7 +35,7 @@ x-app-env: &app-env
 
 services:
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?}

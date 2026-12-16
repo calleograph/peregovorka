@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.89.1",
- "reviewed_at": "2026-12-15",
+ "release": "0.89.2",
+ "reviewed_at": "2026-12-16",
  "components": [
   {
    "key": "livekit_server",
@@ -1627,7 +1627,7 @@
     "repo": "library/node",
     "suffix": "-alpine"
    },
-   "digest": "sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4",
+   "digest": "sha256:427a23a8622a9e535f4b665861ed9a07ee18b11955de2ba73e461681beaafb44",
    "note": "Вместе с Node поставляется npm 11.",
    "deferred": {
     "version": "26",
@@ -1794,7 +1794,7 @@
     "repo": "library/postgres",
     "suffix": "-alpine"
    },
-   "digest": "sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6",
+   "digest": "sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d",
    "deferred": {
     "version": "19",
     "reason": "Мажорное обновление: каталог данных несовместим между 16 и 18/19, нужна процедура дамп/восстановление на существующих серверах (в update.sh её пока нет).",
@@ -1977,7 +1977,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-15",
+  "checked_at": "2026-12-16",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [
