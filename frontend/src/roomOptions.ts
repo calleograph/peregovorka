@@ -14,6 +14,8 @@ export function buildRoomOptions(prefs: MicPrefs = loadMicPrefs()): RoomOptions 
   return {
     adaptiveStream: true,
     dynacast: true,
+    // Сами отключаемся на pagehide (RoomPage): LiveKit рвал соединение уже на beforeunload — нажавший «Остаться» в вопросе о закрытии вкладки выпадал из встречи
+    disconnectOnPageLeave: false,
     audioCaptureDefaults: captureOptions(prefs),
     videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
     publishDefaults: {

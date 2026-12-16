@@ -25,7 +25,7 @@ export const calendarApi = {
   events: (from: Date, to: Date, refresh = false, calendars: string[] = []) =>
     http.request<CalendarEvents>("GET", `${C}/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}${refresh ? "&refresh=true" : ""}${calendars.length ? `&calendars=${encodeURIComponent(calendars.join(","))}` : ""}`),
   open: (id: string) => http.request<EventCard>("POST", `${C}/event/open`, { id }),
-  update: (body: Record<string, unknown>) => http.request<{ id: string; etag: string | null; scope: string }>("POST", `${C}/event/update`, body),
+  update: (body: Record<string, unknown>) => http.request<{ id: string; etag: string | null; scope: string; skipped?: string[] }>("POST", `${C}/event/update`, body),
   cancelEvent: (body: { id: string; scope?: Scope; comment?: string }) => http.request<{ id: string; cancelled: boolean; scope: string }>("POST", `${C}/event/cancel`, body),
   create: (body: Record<string, unknown>) => http.request<CreatedEvent>("POST", `${C}/events`, body),
   reschedule: (roomId: string, body: { subject?: string; start?: string; end?: string; etag?: string | null }) => http.request<{ room_id: string; changed: boolean }>("PATCH", `${C}/events/${roomId}`, body),

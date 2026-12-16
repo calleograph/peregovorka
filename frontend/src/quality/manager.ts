@@ -138,7 +138,7 @@ export class QualityManager {
       const p = sender.getParameters();
       const e = p.encodings?.[0];
       if (!e) return "";
-      this.screenBase ??= { maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate, scale: e.scaleResolutionDownBy ?? 1 };
+      this.screenBase ??= { maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate, scale: e.scaleResolutionDownBy ?? 1, keepRes: track.mediaStreamTrack?.contentHint === "text" };
       const v = ladderParams(level, this.screenBase);
       e.maxBitrate = v.maxBitrate;
       if (v.maxFramerate) e.maxFramerate = v.maxFramerate;

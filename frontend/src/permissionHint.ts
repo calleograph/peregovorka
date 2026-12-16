@@ -20,6 +20,16 @@ export function detectBrowser(ua: string): BrowserKind {
   return "unknown";
 }
 
+/** Встроенный браузер мессенджера или соцсети (ссылку открыли прямо в чате): микрофон и камера там часто недоступны. Наше приложение — не в счёт. */
+export function inAppBrowser(ua: string): string | null {
+  if (/\bPeregovorkaApp\//.test(ua)) return null;
+  if (/Telegram/i.test(ua)) return "Telegram";
+  if (/WhatsApp/i.test(ua)) return "WhatsApp";
+  if (/FBAN|FBAV|Instagram/i.test(ua)) return "соцсети";
+  if (/VKClient|VKAndroidApp/i.test(ua)) return "ВКонтакте";
+  return null;
+}
+
 export function planFor(ua: string): HintPlan {
   const kind = detectBrowser(ua);
   switch (kind) {

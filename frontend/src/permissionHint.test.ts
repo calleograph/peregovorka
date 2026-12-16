@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deniedText, detectBrowser, planFor } from "./permissionHint";
+import { deniedText, detectBrowser, inAppBrowser, planFor } from "./permissionHint";
 
 const UA = {
   chrome: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
@@ -41,5 +41,15 @@ describe("подсказка о запросе доступа", () => {
     expect(deniedText(false, true)).toContain("камере заблокирован");
     expect(deniedText(true, true)).toContain("микрофону и камере");
     expect(deniedText(true, true)).toContain("«Проверить снова»");
+  });
+});
+
+describe("встроенный браузер мессенджера", () => {
+  it("узнаёт Telegram, WhatsApp, соцсети; обычный браузер и наше приложение — нет", () => {
+    expect(inAppBrowser("Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 Telegram-Android/11.5.3")).toBe("Telegram");
+    expect(inAppBrowser("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 WhatsApp/24.10")).toBe("WhatsApp");
+    expect(inAppBrowser("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS;FBAV/460.0]")).toBe("соцсети");
+    expect(inAppBrowser("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")).toBeNull();
+    expect(inAppBrowser("Mozilla/5.0 (Linux; Android 14; wv) Chrome/131.0 Mobile Safari/537.36 PeregovorkaApp/0.3.0 Telegram")).toBeNull();
   });
 });

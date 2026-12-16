@@ -63,6 +63,11 @@ describe("автоподстройка показа экрана у выступ
     expect(ladderParams(2, { scale: 1 }).maxBitrate).toBe(1_000_000);
   });
 
+  it("профиль для текста: при снижении разрешение не уменьшается — только битрейт и частота", () => {
+    for (const level of [1, 2, 3]) expect(ladderParams(level, { maxBitrate: 4_000_000, maxFramerate: 15, scale: 1, keepRes: true }).scaleResolutionDownBy).toBe(1);
+    expect(ladderParams(3, { maxBitrate: 4_000_000, maxFramerate: 15, scale: 1, keepRes: true })).toEqual({ maxBitrate: 880_000, maxFramerate: 6, scaleResolutionDownBy: 1 });
+  });
+
   it("сообщения спокойные: что случилось, чем не грозит, что вернётся само", () => {
     expect(ladderNote("degraded", 1, "1920×1080")).toMatch(/Звук и зрители не страдают.*Вернём качество само/);
     expect(ladderNote("recovered", 0, "")).toBe("Связь стабильна: показ экрана снова в полном качестве.");

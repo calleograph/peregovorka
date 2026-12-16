@@ -114,9 +114,9 @@ async def event_detail(request: Request, body: dict = Body(...), su: SessionUser
 async def update_event(request: Request, body: dict = Body(...), su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Изменить событие своего календаря. Для занятия серии обязателен `scope`: `occurrence` (только это занятие) или `series` (вся серия)."""
     cfg = await _cfg(request, db)
-    attendees = None
+    attendees, skipped = None, []
     if body.get("attendees") is not None:
-        attendees, _skipped = await _attendees(request, db, body.get("attendees"))
+        attendees, skipped = await _attendees(request, db, body.get("attendees"))
         attendees = [(a["email"], a.get("name"), bool(a.get("optional"))) for a in attendees]
     try:
         res = await cs.update_any(db, su, cfg, request.app.state.redis, body, attendees=attendees, transport=_transport(request))
@@ -125,7 +125,7 @@ async def update_event(request: Request, body: dict = Body(...), su: SessionUser
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="calendar.update", target_type="user", target_id=str(su.user_id), ip=client_ip(request),
                       details={"scope": res["scope"], "fields": sorted(k for k in ("subject", "start", "end", "location", "attendees") if body.get(k) is not None)})
     await db.commit()
-    return res
+    return {**res, "skipped": skipped}
 
 
 @router.post("/event/cancel")

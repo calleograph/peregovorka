@@ -74,6 +74,27 @@ def test_edit_single_event_sends_changes_with_etag_and_conflict_is_reported(clie
     assert r2.status_code == 200, "etag берётся с сервера заново (по самому событию), а не из браузера: чужая правка между чтением и записью — отдельный случай Exchange (If-Match, 412)"
 
 
+def test_edit_reports_employee_without_email_instead_of_dropping_silently(client):
+    from app.models import User
+    g = _setup(client)
+    login(client, "bob", "bob-pass")
+
+    async def no_mail():
+        async with client.app_obj.state.session_maker() as db:
+            u = (await db.execute(select(User).where(User.email == "bob@corp.test"))).scalar_one()
+            u.email = None
+            await db.commit()
+            return str(u.id)
+    bob = client.portal.call(no_mail)
+    login(client, "alice", "alice-pass")
+    eid = g.add_event("alice@corp.test", **_ev(subject="Планёрка", attendees=[_att("carol@corp.test")]))
+    r = client.post(f"{C}/event/update", json={"id": eid, "attendees": [{"email": "carol@corp.test"}, {"id": bob}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == ["Bob B"], "организатор узнаёт, кому приглашение не ушло"
+    assert [a["emailAddress"]["address"] for a in g.events[eid]["attendees"]] == ["carol@corp.test"]
+    assert client.post(f"{C}/event/update", json={"id": eid, "subject": "Новое"}).json()["skipped"] == []
+
+
 def test_attendee_cannot_edit_or_cancel_and_nothing_is_sent(client):
     g = _setup(client)
     eid = g.add_event("alice@corp.test", **_ev(subject="Чужая", organizer={"emailAddress": {"address": "boss@corp.test"}}, attendees=[_att("alice@corp.test")]))
@@ -184,6 +205,33 @@ def test_conference_series_room_survives_one_cancelled_occurrence_and_closes_wit
     assert client.post(f"{C}/event/cancel", json={"id": "OCCX", "scope": "series"}).status_code == 200
     cancelled, _ = client.portal.call(state)
     assert cancelled is not None, "отмена всей серии закрывает комнату"
+
+
+def test_editing_guests_of_one_occurrence_keeps_the_series_guest_list(client):
+    from uuid import UUID
+    from app.models import RoomInvitee
+    g = _setup(client)
+    body = {"key": "k" + "fedcba9876543210" * 2, "subject": "Серия", "start": _slot(180)[0], "end": _slot(180)[1], "tz": "Europe/Moscow", "conference": True,
+            "recurrence": {"type": "daily", "interval": 1, "count": 5}, "attendees": [{"email": "bob@corp.test"}, {"email": "carol@corp.test"}]}
+    r = client.post(f"{C}/events", json=body)
+    assert r.status_code == 201, r.text
+    eid, room_id = r.json()["id"], r.json()["room_id"]
+    g.events[eid]["type"] = "seriesMaster"
+    s = utcnow() + timedelta(hours=3)
+    g.add_event("alice@corp.test", id="OCCY", subject="Серия", type="occurrence", seriesMasterId=eid, attendees=[_att("bob@corp.test"), _att("carol@corp.test")],
+                start={"dateTime": s.strftime("%Y-%m-%dT%H:%M:%S.0000000"), "timeZone": "UTC"},
+                end={"dateTime": (s + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.0000000"), "timeZone": "UTC"})
+
+    async def guests():
+        async with client.app_obj.state.session_maker() as db:
+            return sorted((await db.execute(select(RoomInvitee.email).where(RoomInvitee.room_id == UUID(room_id)))).scalars())
+    assert client.portal.call(guests) == ["bob@corp.test", "carol@corp.test"]
+    r = client.post(f"{C}/event/update", json={"id": "OCCY", "scope": "occurrence", "attendees": [{"email": "bob@corp.test"}]})
+    assert r.status_code == 200, r.text
+    assert client.portal.call(guests) == ["bob@corp.test", "carol@corp.test"], "Carol убрана из одного занятия, а не из всей серии"
+    r = client.post(f"{C}/event/update", json={"id": "OCCY", "scope": "series", "attendees": [{"email": "bob@corp.test"}]})
+    assert r.status_code == 200, r.text
+    assert client.portal.call(guests) == ["bob@corp.test"]
 
 
 # ------------------------------------------------------------------------------------------------ несколько календарей

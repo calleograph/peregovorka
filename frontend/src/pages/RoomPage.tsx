@@ -46,6 +46,7 @@ import { copyText, fileBase as fileBaseName, TEMP_LINK_HINT } from "../util";
 import { tileName } from "../phone";
 import { setActiveMeeting } from "../activeMeeting";
 import { setPreJoin, takePreJoin, type PreJoin as PreJoinHw } from "../prejoin";
+import { preferredDevice, preferredDevices, rememberDevice, type DeviceKind } from "../deviceChoice";
 import { joinMode, wantMicOnJoin } from "../prejoinMode";
 import { describeMediaError, isDeviceBusyError, isTransientConnectError, SCREEN_STOP_TEXT, type MediaAction, type ScreenStopReason } from "../mediaErrors";
 import { PROFILE_LABELS, PROFILE_ORDER, applyProfileLive, ecoReport, loadProfile, measureScreen, saveProfile, screenShareOptions, type ScreenProfile } from "../screenShare";
@@ -489,10 +490,39 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     const h = ric ? ric(run, { timeout: 4000 }) : window.setTimeout(run, 2500);
     return () => { if (ric) (window as unknown as { cancelIdleCallback?: (n: number) => void }).cancelIdleCallback?.(h as number); else window.clearTimeout(h); };
   }, [stage, boardMounted, canViewBoard, ended]);
+  // Страница ушла (закрыли, перешли по ссылке, браузер «заморозил» вкладку в фоне) — соединение рвётся. Вернулись на ту же страницу
+  // (кэш «назад», разморозка, телефон снова показал вкладку) — входим заново сами, а не оставляем «Соединение потеряно».
+  const pageLeftRef = useRef(false);
+  const autoBackRef = useRef(false);
+  const rejoinNowRef = useRef<() => void>(() => undefined);
   useEffect(() => {
-    const onHide = () => { if (meetingRef.current) leaveOnUnload(meetingRef.current); };
+    const onHide = () => {
+      pageLeftRef.current = true;
+      if (meetingRef.current) leaveOnUnload(meetingRef.current);
+      void roomRef.current?.disconnect();
+    };
+    const onFreeze = () => { pageLeftRef.current = true; };
+    const onBack = () => {
+      if (document.visibilityState !== "visible") return;
+      pageLeftRef.current = false;
+      if (!autoBackRef.current) return;
+      autoBackRef.current = false;
+      if (!meetingRef.current || leavingRef.current || endedRef.current || (roomRef.current && roomRef.current.state !== ConnectionState.Disconnected)) return;
+      reportEvent("page_returned", { meetingId: meetingRef.current });
+      rejoinNowRef.current();
+    };
     window.addEventListener("pagehide", onHide);
-    return () => window.removeEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", onBack);
+    document.addEventListener("freeze", onFreeze);
+    document.addEventListener("resume", onBack);
+    document.addEventListener("visibilitychange", onBack);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", onBack);
+      document.removeEventListener("freeze", onFreeze);
+      document.removeEventListener("resume", onBack);
+      document.removeEventListener("visibilitychange", onBack);
+    };
   }, []);
 
   // секундомер этапов: обновляем экран, пока вход не завершён
@@ -545,6 +575,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, []);
 
   const setupMicRef = useRef<(room: LkRoom) => Promise<void>>(async () => undefined);
+  const followPreferredRef = useRef<(room: LkRoom) => Promise<void>>(async () => undefined);
   // Потеря микрофона посреди встречи (устройство отключили, его занял другой звонок): LiveKit пробует один раз и молча выключает микрофон — здесь повторные попытки и понятное сообщение
   const SILENT_MIC_TEXT = "Звук с микрофона не поступает. Проверьте кнопку выключения на гарнитуре или клавише ноутбука и уровень входа в Windows; закройте программы, которые могли занять микрофон.";
   const micGuardUi = useRef<(s: MicGuardState) => void>(() => undefined);
@@ -813,7 +844,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       })
       .on(RoomEvent.ParticipantPermissionsChanged, (_prev, p) => { if (p?.isLocal) setPubAllowed(!!p.permissions?.canPublish); })
       .on(RoomEvent.MediaDevicesError, (e) => { fail("device", "device", "device_error", e); })
-      .on(RoomEvent.MediaDevicesChanged, () => micGuardRef.current?.retryNow())
+      .on(RoomEvent.MediaDevicesChanged, () => { micGuardRef.current?.retryNow(); void followPreferredRef.current(room); })
       .on(RoomEvent.SignalConnected, () => {
         if (!isCurrentRoom(room)) return;
         signalReachedRef.current = true; tl.mark("signalConnected"); setStage("media"); phase("SIGNALING_CONNECTED");
@@ -846,7 +877,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         reportEvent("disconnected", { meetingId: meetingRef.current ?? undefined, reason: String(reason ?? "") });
         if (!connectedOnce) return; // первое подключение обрабатывает вызывающий код
         if (screenIntendedRef.current) stopScreenBookkeeping("connection_lost");
-        if (leavingRef.current || endedRef.current || reason === DisconnectReason.CLIENT_INITIATED) return;
+        if (leavingRef.current || endedRef.current) return;
+        if (reason === DisconnectReason.CLIENT_INITIATED) { if (pageLeftRef.current) autoBackRef.current = true; return; }   // вернётся на страницу — войдём снова
         if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
           // Два подключения с одним идентификатором вкладки (дубликат вкладки, старый клиент): берём новый идентификатор и входим снова отдельным подключением — один раз; второй раз за полминуты — сообщение
           renewClientId();
@@ -936,6 +968,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       setRejoin(null);
       setErr("general", "Не удалось восстановить соединение с комнатой. Проверьте сеть и нажмите «Войти снова».");
       reportEvent("rejoin_failed", { meetingId: mid, reason: "attempts_exhausted" });
+      autoBackRef.current = true;                     // попытки шли, пока вкладка была в фоне: вернутся на неё — попробуем ещё раз
       return;
     }
     setRejoin({ attempt: attempt + 1 });
@@ -976,6 +1009,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       }
     }, delay);
   }, [applyClient, connectLivekit, disposePreparedMic, dlog, enableMic, fetchJoin, isCurrentJoin, onMeetingEnded, setErr]);
+  rejoinNowRef.current = () => scheduleRejoin(0);
 
   const connect = async (pw?: string) => {
     setBusy(true);
@@ -1025,7 +1059,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     setJoin(info); // комната и канал событий открываются сразу — параллельно с подключением к LiveKit
     setActiveMeeting(info.meeting_id); // верхняя панель с этого момента открывает разделы в новых вкладках
     const pre = takePreJoin(); // устройства, выбранные на проверке оборудования (гость)
-    if (pre) devicesRef.current = { audioinput: pre.micId, audiooutput: pre.speakerId, videoinput: pre.camId };
+    // без экрана проверки (принятый звонок и т. п.) — устройства, выбранные в прошлый раз
+    devicesRef.current = pre ? { audioinput: pre.micId, audiooutput: pre.speakerId, videoinput: pre.camId } : await preferredDevices();
     setBusy(false);
     // Критический путь — Room.connect. Всё независимое идёт рядом: микрофон (getUserMedia, включая запрос разрешения) начинается
     // немедленно и не ждёт подключения; канал событий (WebSocket) открывает TranscriptPanel при появлении комнаты.
@@ -1196,7 +1231,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     const lp = roomRef.current?.localParticipant;
     const track = lp?.getTrackPublication(Track.Source.ScreenShare)?.track as LocalVideoTrack | undefined;
     if (!track) return;
-    await applyProfileLive(track, "eco", kbps);
+    await applyProfileLive(track, "eco", kbps, infoRef.current?.client.screen_max_height);
     await sleep(4000);
     const live = roomRef.current?.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track as LocalVideoTrack | undefined;
     if (!live) return;
@@ -1215,7 +1250,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     const track = lp?.getTrackPublication(Track.Source.ScreenShare)?.track as LocalVideoTrack | undefined;
     const kbps = infoRef.current?.client.screen_eco_kbps;
     if (!track) { setNotice({ kind: "info", text: `Профиль показа экрана: «${PROFILE_LABELS[pr]}». Он применится при следующем показе.` }); return; }
-    const r = await applyProfileLive(track, pr, kbps);
+    const r = await applyProfileLive(track, pr, kbps, infoRef.current?.client.screen_max_height);
     void qualityRef.current?.onScreenProfileChanged();
     setNotice({ kind: r === "none" ? "warn" : "info", text: r === "live" ? `Профиль «${PROFILE_LABELS[pr]}» применён к идущему показу без остановки.`
       : r === "partial" ? `Профиль «${PROFILE_LABELS[pr]}»: разрешение, частота и битрейт применены сразу; кодек и число слоёв изменятся при следующем показе.`
@@ -1297,10 +1332,21 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
       }
       if (!isCurrentRoom(room)) return false;
       devicesRef.current[kind] = id;
+      void rememberDevice(kind as DeviceKind, id);
       return true;
     };
     return kind === "audioinput" ? micOperations.current.run(room, change) : change();
   }, [isCurrentRoom]);
+  // Гарнитуру отключили — звук ушёл на системное устройство; подключили снова — возвращаемся на неё (только звук: камеру сами не включаем)
+  followPreferredRef.current = async (room: LkRoom) => {
+    const all = await navigator.mediaDevices?.enumerateDevices().catch(() => []) ?? [];
+    for (const kind of ["audioinput", "audiooutput"] as const) {
+      const id = preferredDevice(kind, all);
+      if (!id || !isCurrentRoom(room) || room.getActiveDevice(kind) === id) continue;
+      dlog(`устройство снова подключено (${kind}) — переключаемся на него`);
+      await chooseDevice(room, kind, id).catch((e) => reportEvent("device_restore_failed", { meetingId: meetingRef.current ?? undefined, reason: kind, detail: String(e) }));
+    }
+  };
 
   /** Руководитель: выключить микрофоны у всех или у одного участника. */
   const moderate = async (who?: PView) => {

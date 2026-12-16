@@ -486,8 +486,8 @@ async def update_any(db: AsyncSession, su: SessionUser, cfg: Any, redis, body: d
                 await ol.reschedule(db, room, cfg, subject=subject, start=start or room.scheduled_start, end=end or room.scheduled_end, recurring=False)
             except TempRoomError:
                 pass                                                            # событие в Exchange уже изменено: комната подтянется серверной сверкой
-        if attendees is not None:
-            await ol.set_invitees(db, room, attendees, "calendar")
+        if attendees is not None:                                           # одно занятие серии: остальные занятия своих гостей не теряют
+            await ol.set_invitees(db, room, attendees, "calendar", prune=series or ev.kind == "single")
         room.outlook_synced_at = None                                           # серия и занятия: исключения и отмены подхватит серверная сверка
     await db.commit()
     await forget(redis, su.user_id)

@@ -35,6 +35,14 @@ async def main():
                 await A.js("(() => { const g = document.querySelector('.totp-guide').getBoundingClientRect(), f = document.querySelector('.totp-gate input[type=password]').getBoundingClientRect();"
                            " return f.top > g.bottom && document.documentElement.scrollWidth <= innerWidth + 1; })()"))
         await A.shot("totp-gate-390")
+        await A.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+        await A.goto("/", 1.5)
+        await A.wait_for(GATE, 20)
+        await A.js("(() => { const i = document.querySelector('.totp-gate input[type=password]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'alice-pass');"
+                   " i.dispatchEvent(new Event('input', {bubbles: true})); [...document.querySelectorAll('.totp-gate button')].find(b => b.textContent.trim() === 'Настроить').click(); })()")
+        S.check("телефон: кнопка «Добавить в приложение на этом телефоне» со ссылкой otpauth://",
+                await A.wait_for("[...document.querySelectorAll('.totp-gate a')].some(a => a.textContent === 'Добавить в приложение на этом телефоне' && a.href.startsWith('otpauth://totp/'))", 15))
+        await A.shot("totp-gate-phone-link")
         errs = await A.js("window.__errs || []")
         S.check("ошибок страницы нет", not errs, str(errs))
     finally:

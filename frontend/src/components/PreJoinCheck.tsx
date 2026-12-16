@@ -4,9 +4,10 @@ import { describeMediaError } from "../mediaErrors";
 import { levelFromTimeDomain, toneWav, type PreJoin } from "../prejoin";
 import { copyText } from "../util";
 import { reportEvent } from "../clientEvents";
-import { deniedText, HINT_DELAY_MS, planFor, type HintPlan } from "../permissionHint";
+import { deniedText, HINT_DELAY_MS, inAppBrowser, planFor, type HintPlan } from "../permissionHint";
 import MicProbe from "./MicProbe";
-import { loadDesktopMedia, openWindowsSound, pickByLabel } from "../desktopMedia";
+import { loadDesktopMedia, openWindowsSound } from "../desktopMedia";
+import { preferredDevice, rememberDevice } from "../deviceChoice";
 import { desktop } from "../desktop";
 
 type Perm = PermissionState | "unknown";
@@ -214,6 +215,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
   };
   const denied = perm.mic === "denied" || (cameraAllowed && perm.cam === "denied");
   const plan = planFor(navigator.userAgent);
+  const inApp = inAppBrowser(navigator.userAgent);
   /** «Проверить снова»: прочитать состояние разрешений заново (после того как пользователь поправил их у адресной строки) и повторить запрос, если он больше не запрещён. */
   const recheck = async () => {
     const ticket = micTicket.current;
@@ -226,20 +228,27 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
     if (ticket === micTicket.current) await requestAll(permissions);
   };
 
-  // В приложении Windows выбор из «Настроек → Звук и видео» подставляется один раз, пока пользователь сам ничего не выбрал: устройства сопоставляются по названию
-  const appliedDesktop = useRef(false);
+  // Запомненный выбор пользователя (или, в приложении, «Настройки → Звук и видео») подставляется один раз — когда браузер отдал настоящие
+  // идентификаторы устройств (до разрешения они пустые) и пока пользователь сам ничего не выбрал. Идущая проверка переключается на него.
+  const picked = useRef<Partial<Record<Kind, boolean>>>({});
+  const restored = useRef(false);
   useEffect(() => {
-    if (appliedDesktop.current || !desktop?.media) return;
-    if (!devices.audioinput.length && !devices.videoinput.length) return;
-    appliedDesktop.current = true;
-    void loadDesktopMedia().then((m) => {
-      if (!m) return;
-      const mic = pickByLabel(devices.audioinput, m.mic), spk = pickByLabel(devices.audiooutput, m.speaker), cam = pickByLabel(devices.videoinput, m.camera);
-      if (mic) setMicId((cur) => cur || mic.deviceId);
-      if (spk) setSpeakerId((cur) => cur || spk.deviceId);
-      if (cam) setCamId((cur) => cur || cam.deviceId);
+    if (restored.current || ![...devices.audioinput, ...devices.audiooutput, ...devices.videoinput].some((d) => d.deviceId)) return;
+    restored.current = true;
+    void (desktop?.media ? loadDesktopMedia() : Promise.resolve(null)).then(() => {
+      const mic = preferredDevice("audioinput", devices.audioinput), spk = preferredDevice("audiooutput", devices.audiooutput), cam = preferredDevice("videoinput", devices.videoinput);
+      if (mic && !picked.current.audioinput) {
+        setMicId(mic);
+        if (micStream.current && micStream.current.getAudioTracks()[0]?.getSettings().deviceId !== mic) void startMic(mic);
+      }
+      if (spk && !picked.current.audiooutput) setSpeakerId(spk);
+      if (cam && !picked.current.videoinput) {
+        setCamId(cam);
+        if (camStream.current && camStream.current.getVideoTracks()[0]?.getSettings().deviceId !== cam) void startCam(cam);
+      }
     });
-  }, [devices]);
+  }, [devices, startMic, startCam]);
+  const pick = (kind: Kind, id: string) => { picked.current[kind] = true; void rememberDevice(kind, id, devices[kind]); };
   useEffect(() => { void listDevices(); return () => { stopMic(); camTicket.current++; camStream.current?.getTracks().forEach((t) => t.stop()); camStream.current = null; }; }, [listDevices, stopMic]);
   // подключили или отключили устройство: список обновляется; если пропала камера, которая сейчас включена, — выключаем её и говорим об этом
   useEffect(() => {
@@ -276,6 +285,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
   const camState = perm.cam === "denied" ? "запрещена" : camOn || perm.cam === "granted" ? "разрешена" : "не разрешена";
   return (
     <div className="precheck" role="group" aria-label="Проверка оборудования — по желанию">
+      {inApp && <div className="alert warn pc-wide" role="alert">Ссылка открыта во встроенном браузере {inApp}: микрофон и камера в нём часто не работают. Откройте её в Safari или Chrome (меню «⋯» → «Открыть в браузере») или в приложении Peregovorka.</div>}
       {denied && (
         <div className="alert error small pc-wide" role="alert">
           <b>{deniedText(perm.mic === "denied", cameraAllowed && perm.cam === "denied")}</b>
@@ -303,7 +313,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
 
       <div className="pc-card">
         <div className="pc-h"><b>{NAMES.audioinput}</b>{micOk && <span className="badge ok">работает</span>}</div>
-        <select aria-label={NAMES.audioinput} value={micId} onChange={(e) => { setMicId(e.target.value); void startMic(e.target.value); }} disabled={!devices.audioinput.length}>
+        <select aria-label={NAMES.audioinput} value={micId} onChange={(e) => { setMicId(e.target.value); pick("audioinput", e.target.value); void startMic(e.target.value); }} disabled={!devices.audioinput.length}>
           {!devices.audioinput.length && <option value="">Микрофон не найден</option>}
           {devices.audioinput.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `${NAMES.audioinput} ${i + 1}`}</option>)}
         </select>
@@ -323,7 +333,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
       {cameraAllowed && (
         <div className="pc-card">
           <div className="pc-h"><b>{NAMES.videoinput}</b>{camStarting ? <span className="badge warn">включаем…</span> : camOn && camReady ? <span className="badge ok">включена{camMs?.frame ? ` · ${(camMs.frame / 1000).toFixed(1)} с` : ""}</span> : camOn ? <span className="badge warn">ждём кадр…</span> : <span className="badge">выключена</span>}</div>
-          <select aria-label={NAMES.videoinput} title={devices.videoinput.find((d) => d.deviceId === camId)?.label} value={camId} onChange={(e) => { setCamId(e.target.value); if (camOn || camStarting) void startCam(e.target.value); }} disabled={!devices.videoinput.length}>
+          <select aria-label={NAMES.videoinput} title={devices.videoinput.find((d) => d.deviceId === camId)?.label} value={camId} onChange={(e) => { setCamId(e.target.value); pick("videoinput", e.target.value); if (camOn || camStarting) void startCam(e.target.value); }} disabled={!devices.videoinput.length}>
             {!devices.videoinput.length && <option value="">Камера не обнаружена</option>}
             {devices.videoinput.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `${NAMES.videoinput} ${i + 1}`}</option>)}
           </select>
@@ -342,7 +352,7 @@ export default function PreJoinCheck({ cameraAllowed, onChange, previewHost }: {
 
       <div className="pc-card">
         <div className="pc-h"><b>{NAMES.audiooutput}</b></div>
-        <select aria-label={NAMES.audiooutput} title={devices.audiooutput.find((d) => d.deviceId === speakerId)?.label} value={speakerId} onChange={(e) => setSpeakerId(e.target.value)} disabled={!canSink || !devices.audiooutput.length}>
+        <select aria-label={NAMES.audiooutput} title={devices.audiooutput.find((d) => d.deviceId === speakerId)?.label} value={speakerId} onChange={(e) => { setSpeakerId(e.target.value); pick("audiooutput", e.target.value); }} disabled={!canSink || !devices.audiooutput.length}>
           {(!canSink || !devices.audiooutput.length) && <option value="">По умолчанию</option>}
           {canSink && devices.audiooutput.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `${NAMES.audiooutput} ${i + 1}`}</option>)}
         </select>

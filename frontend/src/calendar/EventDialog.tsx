@@ -85,7 +85,13 @@ export function EventDialog({ ev, status, onClose, onChanged }: { ev: CalEvent; 
     if (sig(cl) !== sig(initialPeople)) body.attendees = attendeeBody(cl);
     if (Object.keys(body).every((k) => k === "id" || k === "tz" || k === "scope")) { setErr("Ничего не изменено."); return; }
     setBusy(true); setErr("");
-    try { await calendarApi.update(body); onChanged(); onClose(); }
+    try {
+      const r = await calendarApi.update(body);
+      onChanged();
+      // встреча изменена, но кого-то пригласить нельзя — говорим об этом, а не закрываем окно молча
+      if (r.skipped?.length) { setErr(`Встреча изменена. У этих сотрудников в профиле нет адреса почты, приглашение им не отправлено: ${r.skipped.join(", ")}.`); setBusy(false); return; }
+      onClose();
+    }
     catch (x) { setErr(errText(x)); setBusy(false); }
   };
   const doCancel = async () => {

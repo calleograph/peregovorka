@@ -7,7 +7,7 @@ export default function TotpSetup({ status, onChanged, forced = false }: { statu
   const [step, setStep] = useState<"idle" | "scan" | "codes">("idle");
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
-  const [setup, setSetup] = useState<{ secret: string; qr_svg: string } | null>(null);
+  const [setup, setSetup] = useState<{ secret: string; qr_svg: string; uri?: string } | null>(null);
   const [codes, setCodes] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState("");
@@ -45,6 +45,9 @@ export default function TotpSetup({ status, onChanged, forced = false }: { statu
       <form className="form" onSubmit={enable}>
         <p>1. Откройте приложение с одноразовыми кодами (Яндекс ID, Google Authenticator, Microsoft Authenticator, Aegis, FreeOTP), добавьте аккаунт и отсканируйте код.</p>
         <div className="totp-qr" role="img" aria-label="QR-код для приложения-аутентификатора" dangerouslySetInnerHTML={{ __html: setup.qr_svg }} />
+        {/* приложение-аутентификатор на этом же телефоне: QR со своего экрана не отсканировать — ссылка otpauth:// открывает приложение сразу */}
+        {setup.uri?.startsWith("otpauth://") && window.matchMedia?.("(pointer: coarse)").matches
+          && <p><a className="btn" href={setup.uri}>Добавить в приложение на этом телефоне</a></p>}
         <p className="small muted">Нет камеры? Введите ключ вручную (тип «по времени»): <code style={{ userSelect: "all" }}>{setup.secret}</code></p>
         <p>2. Введите шестизначный код из приложения.</p>
         <label>Код<input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={8} autoFocus required /></label>

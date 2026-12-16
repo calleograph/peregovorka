@@ -24,7 +24,7 @@ export const MIN_BITRATE = 150_000;
 export const MIN_FPS = 4;
 
 /** Параметры отправителя до снижения (то, что поставил профиль). */
-export interface Base { maxBitrate?: number; maxFramerate?: number; scale: number }
+export interface Base { maxBitrate?: number; maxFramerate?: number; scale: number; /** Профиль для текста (contentHint "text"): разрешение не трогаем — мелкий текст от уменьшения расплывается; снижаем битрейт и частоту. */ keepRes?: boolean }
 export interface Params { maxBitrate: number; maxFramerate?: number; scaleResolutionDownBy: number }
 
 /** Параметры первого (верхнего) слоя на ступени. Без заданного потолка битрейта отсчёт идёт от 2,5 Мбит/с. */
@@ -34,7 +34,7 @@ export function ladderParams(level: number, base: Base): Params {
   return {
     maxBitrate: level === 0 ? br : Math.max(MIN_BITRATE, Math.round(br * s.br)),
     ...(base.maxFramerate ? { maxFramerate: level === 0 ? base.maxFramerate : Math.max(MIN_FPS, Math.round(base.maxFramerate * s.fps)) } : {}),
-    scaleResolutionDownBy: base.scale * s.scale,
+    scaleResolutionDownBy: base.keepRes ? base.scale : base.scale * s.scale,
   };
 }
 

@@ -132,10 +132,10 @@ type TrackLike = Pick<LocalVideoTrack, "mediaStreamTrack" | "sender" | "getSende
  * Применить профиль к уже идущему показу экрана без остановки: ограничения захвата, подсказка содержимого, потолки на отправителе
  * (битрейт, частота, масштаб). Что нельзя поменять на лету (кодек, число слоёв), остаётся прежним до следующего показа — тогда "partial".
  */
-export async function applyProfileLive(track: TrackLike | undefined, profile: ScreenProfile, ecoKbps: number = ECO.kbps): Promise<"live" | "partial" | "none"> {
+export async function applyProfileLive(track: TrackLike | undefined, profile: ScreenProfile, ecoKbps: number = ECO.kbps, maxHeight = 1080): Promise<"live" | "partial" | "none"> {
   const sender = track?.sender, msTrack = track?.mediaStreamTrack;
   if (!track || !sender || !msTrack) return "none";
-  const target = screenShareOptions(profile, false, ecoKbps);
+  const target = screenShareOptions(profile, false, ecoKbps, maxHeight);
   let full = true;
   try {
     if ("contentHint" in msTrack && target.capture.contentHint) (msTrack as MediaStreamTrack & { contentHint: string }).contentHint = target.capture.contentHint;
