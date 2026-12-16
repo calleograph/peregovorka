@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.89.3",
+ "release": "0.89.4",
  "reviewed_at": "2026-12-16",
  "components": [
   {
@@ -9,7 +9,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "v1.13.10",
    "tested": "v1.13.10",
-   "reviewed_latest": "v1.14.0",
+   "reviewed_latest": "v1.14.1",
    "source": {
     "type": "github-release",
     "repo": "livekit/livekit"
@@ -61,7 +61,7 @@
    },
    "bundle": "livekit",
    "deferred": {
-    "version": "v1.14.0",
+    "version": "v1.14.1",
     "reason": "Переход на ветку 1.14 требует совместной проверки сервера, браузерного SDK, Egress и телефонии. Сохраняем проверенный комплект для звонков.",
     "issue": "DEP-9",
     "recheck": "2026-12-19",
@@ -679,7 +679,7 @@
    "group": "Backend",
    "pinned": "0.54.0",
    "tested": "0.54.0",
-   "reviewed_latest": "0.57.0",
+   "reviewed_latest": "0.58.0",
    "source": {
     "type": "pypi",
     "name": "uvicorn"
@@ -702,7 +702,7 @@
     "python_package": "uvicorn"
    },
    "deferred": {
-    "version": "0.57.0",
+    "version": "0.58.0",
     "reason": "Обновление сервера ASGI необходимо проверить совместно с FastAPI, включая завершение долгих запросов при перезапуске.",
     "issue": "DEP-27",
     "recheck": "2026-12-19",
@@ -1794,7 +1794,7 @@
     "repo": "library/postgres",
     "suffix": "-alpine"
    },
-   "digest": "sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d",
+   "digest": "sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585",
    "deferred": {
     "version": "19",
     "reason": "Мажорное обновление: каталог данных несовместим между 16 и 18/19, нужна процедура дамп/восстановление на существующих серверах (в update.sh её пока нет).",
