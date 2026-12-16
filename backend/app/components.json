@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.89.4",
+ "release": "0.89.5",
  "reviewed_at": "2026-12-16",
  "components": [
   {
@@ -677,8 +677,8 @@
    "key": "uvicorn",
    "title": "Uvicorn",
    "group": "Backend",
-   "pinned": "0.54.0",
-   "tested": "0.54.0",
+   "pinned": "0.58.0",
+   "tested": "0.58.0",
    "reviewed_latest": "0.58.0",
    "source": {
     "type": "pypi",
@@ -700,21 +700,14 @@
    "runtime": {
     "service": "backend",
     "python_package": "uvicorn"
-   },
-   "deferred": {
-    "version": "0.58.0",
-    "reason": "Обновление сервера ASGI необходимо проверить совместно с FastAPI, включая завершение долгих запросов при перезапуске.",
-    "issue": "DEP-27",
-    "recheck": "2026-12-19",
-    "plan": "С FastAPI/Starlette проверить запуск служб, WebSocket, завершение рабочих процессов и восстановление relay после прерывания."
    }
   },
   {
    "key": "sqlalchemy",
    "title": "SQLAlchemy",
    "group": "Backend",
-   "pinned": "2.1.6",
-   "tested": "2.1.6",
+   "pinned": "2.1.10",
+   "tested": "2.1.10",
    "reviewed_latest": "2.1.10",
    "source": {
     "type": "pypi",
@@ -731,13 +724,6 @@
    "runtime": {
     "service": "backend",
     "python_package": "sqlalchemy"
-   },
-   "deferred": {
-    "version": "2.1.10",
-    "reason": "Проверена чистая установка на PostgreSQL 16 с действующим драйвером. Замена ORM требует отдельного прогона миграций старых баз и конкурентного доступа к истории.",
-    "issue": "DEP-20",
-    "recheck": "2026-12-19",
-    "plan": "Проверить чистую установку и миграцию существующей базы PostgreSQL 16, затем пройти запросы календаря, протоколов и эфиров."
    }
   },
   {
@@ -792,8 +778,8 @@
    "key": "pydantic",
    "title": "Pydantic",
    "group": "Backend",
-   "pinned": "2.14.1",
-   "tested": "2.14.1",
+   "pinned": "2.14.4",
+   "tested": "2.14.4",
    "reviewed_latest": "2.14.4",
    "source": {
     "type": "pypi",
@@ -815,21 +801,14 @@
    "runtime": {
     "service": "backend",
     "python_package": "pydantic"
-   },
-   "deferred": {
-    "version": "2.14.4",
-    "reason": "Pydantic 2.14.4 влияет на проверку API-моделей и на загрузку настроек через pydantic-settings. В 0.80.0 меняются проверка адресов внешних площадок и обработка запросов календаря.",
-    "issue": "DEP-17",
-    "recheck": "2026-12-19",
-    "plan": "Обновить Pydantic и pydantic-settings вместе, проверить запросы календаря и эфира, интерфейс ASR и запуск со старыми .env."
    }
   },
   {
    "key": "pydantic_settings",
    "title": "pydantic-settings",
    "group": "Backend",
-   "pinned": "2.16.1",
-   "tested": "2.16.1",
+   "pinned": "2.16.4",
+   "tested": "2.16.4",
    "reviewed_latest": "2.16.4",
    "source": {
     "type": "pypi",
@@ -851,13 +830,6 @@
    "runtime": {
     "service": "backend",
     "python_package": "pydantic-settings"
-   },
-   "deferred": {
-    "version": "2.16.4",
-    "reason": "Смена парсера настроек требует проверки загрузки существующих конфигураций backend и ASR вместе с обновлением Pydantic.",
-    "issue": "DEP-14",
-    "recheck": "2026-12-19",
-    "plan": "Проверить с Pydantic 2.14.4 запуск служб с существующим .env, переопределениями переменных среды и значениями по умолчанию."
    }
   },
   {
@@ -1295,8 +1267,8 @@
    "key": "tzdata",
    "title": "tzdata",
    "group": "Backend",
-   "pinned": "2026.5",
-   "tested": "2026.5",
+   "pinned": "2026.6",
+   "tested": "2026.6",
    "reviewed_latest": "2026.6",
    "source": {
     "type": "pypi",
@@ -1313,13 +1285,6 @@
    "runtime": {
     "service": "backend",
     "python_package": "tzdata"
-   },
-   "deferred": {
-    "version": "2026.6",
-    "reason": "Обновление tzdata меняет правила смещения. Для календаря нужно проверить повторяющиеся встречи, включая существующие расписания и обмен с Exchange.",
-    "issue": "DEP-13",
-    "recheck": "2026-12-19",
-    "plan": "Проверить переходы смещения, повторяющуюся встречу и отображение локального времени для используемых зон серверов и клиентов."
    }
   },
   {
@@ -1430,8 +1395,8 @@
    "key": "react_router",
    "title": "React Router",
    "group": "Frontend",
-   "pinned": "7.18.6",
-   "tested": "7.18.6",
+   "pinned": "7.18.7",
+   "tested": "7.18.7",
    "reviewed_latest": "7.18.7",
    "source": {
     "type": "npm",
@@ -1448,13 +1413,6 @@
    "runtime": {
     "how": "web-version-json",
     "name": "react-router-dom"
-   },
-   "deferred": {
-    "version": "7.18.7",
-    "reason": "Патч маршрутизатора требует проверки переходов входа и возврата в гостевую встречу.",
-    "issue": "DEP-26",
-    "recheck": "2026-12-19",
-    "plan": "Проверить вход, выход, гостевую ссылку и историю в Chromium, затем обновить lock-файл."
    }
   },
   {
@@ -1497,8 +1455,8 @@
    "key": "vite",
    "title": "Vite",
    "group": "Frontend",
-   "pinned": "8.3.5",
-   "tested": "8.3.5",
+   "pinned": "8.4.4",
+   "tested": "8.4.4",
    "reviewed_latest": "8.4.4",
    "source": {
     "type": "npm",
@@ -1511,21 +1469,14 @@
      "name": "vite"
     }
    ],
-   "changelog": "https://www.npmjs.com/package/vite?activeTab=versions",
-   "deferred": {
-    "version": "8.4.4",
-    "reason": "Обновление сборщика до ветки 8.4 требует проверки загрузки рабочих модулей Web Audio и подключения надстройки Outlook.",
-    "issue": "DEP-21",
-    "recheck": "2026-12-19",
-    "plan": "Проверить production-сборку с локальной доской и AudioWorklet, проверку типов, Vitest и запуск собранного сайта в Chromium."
-   }
+   "changelog": "https://www.npmjs.com/package/vite?activeTab=versions"
   },
   {
    "key": "vitest",
    "title": "Vitest",
    "group": "Frontend",
-   "pinned": "5.1.1",
-   "tested": "5.1.1",
+   "pinned": "5.1.2",
+   "tested": "5.1.2",
    "reviewed_latest": "5.1.2",
    "source": {
     "type": "npm",
@@ -1538,14 +1489,7 @@
      "name": "vitest"
     }
    ],
-   "changelog": "https://www.npmjs.com/package/vitest?activeTab=versions",
-   "deferred": {
-    "version": "5.1.2",
-    "reason": "Патч тестового раннера проверяется вместе с обновлением браузерной сборки. Выпуск проверен с действующей версией.",
-    "issue": "DEP-26",
-    "recheck": "2026-12-19",
-    "plan": "Прогнать тесты frontend и проверить типы тестов с обновлённым раннером."
-   }
+   "changelog": "https://www.npmjs.com/package/vitest?activeTab=versions"
   },
   {
    "key": "typescript",
@@ -1571,8 +1515,8 @@
    "key": "vite_react",
    "title": "@vitejs/plugin-react",
    "group": "Frontend",
-   "pinned": "6.1.2",
-   "tested": "6.1.2",
+   "pinned": "6.3.1",
+   "tested": "6.3.1",
    "reviewed_latest": "6.3.1",
    "source": {
     "type": "npm",
@@ -1585,14 +1529,7 @@
      "name": "@vitejs/plugin-react"
     }
    ],
-   "changelog": "https://www.npmjs.com/package/@vitejs/plugin-react?activeTab=versions",
-   "deferred": {
-    "version": "6.3.1",
-    "reason": "Патч меняет загрузку React Refresh для нового режима dev-сервера Vite 8.4. Обновление проверяем парой.",
-    "issue": "DEP-19",
-    "recheck": "2026-12-19",
-    "plan": "Проверить dev-перезагрузку React и production-сборку с Vite 8.4, затем вход и открытие комнаты в браузере."
-   }
+   "changelog": "https://www.npmjs.com/package/@vitejs/plugin-react?activeTab=versions"
   },
   {
    "key": "node",

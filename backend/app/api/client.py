@@ -37,6 +37,8 @@ EVENTS = {
     "chat_upload_failed", "chat_attachment_failed",
     # возврат на гарнитуру после её переподключения и повторный вход после возврата на вкладку (frontend/src/pages/RoomPage.tsx)
     "device_restore_failed", "page_returned",
+    # подсказка «говорите при выключенном микрофоне» (frontend/src/mutedSpeech.ts): сколько раз люди говорили в выключенный микрофон
+    "muted_speech_hint",
 }
 # категория и уровень записи в журнале; всё, чего нет в таблице, — client/info
 META: dict[str, tuple[str, str]] = {
@@ -55,7 +57,7 @@ META: dict[str, tuple[str, str]] = {
     "mic_lost": ("device", "warn"), "mic_recovered": ("device", "info"), "mic_recovery_failed": ("device", "warn"), "mic_silent": ("device", "warn"),
     "noise_suppression_fallback": ("device", "warn"), "mic_retry_recovered": ("device", "info"), "mic_retry_failed": ("device", "warn"),
     "chat_upload_failed": ("client", "warn"), "chat_attachment_failed": ("client", "warn"),
-    "device_restore_failed": ("device", "warn"), "page_returned": ("network", "info"),
+    "device_restore_failed": ("device", "warn"), "page_returned": ("network", "info"), "muted_speech_hint": ("device", "info"),
     "room_lifecycle": ("client", "debug"), "screen_lifecycle": ("client", "debug"), "board_ready": ("client", "info"), "camera_preview": ("device", "info"), "board_history_ready": ("client", "info"),
 }
 LIFECYCLE = {"room_lifecycle", "screen_lifecycle"}

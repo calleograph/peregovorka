@@ -47,6 +47,7 @@ import { tileName } from "../phone";
 import { setActiveMeeting } from "../activeMeeting";
 import { setPreJoin, takePreJoin, type PreJoin as PreJoinHw } from "../prejoin";
 import { preferredDevice, preferredDevices, rememberDevice, type DeviceKind } from "../deviceChoice";
+import { watchMutedSpeech } from "../mutedSpeech";
 import { joinMode, wantMicOnJoin } from "../prejoinMode";
 import { describeMediaError, isDeviceBusyError, isTransientConnectError, SCREEN_STOP_TEXT, type MediaAction, type ScreenStopReason } from "../mediaErrors";
 import { PROFILE_LABELS, PROFILE_ORDER, applyProfileLive, ecoReport, loadProfile, measureScreen, saveProfile, screenShareOptions, type ScreenProfile } from "../screenShare";
@@ -1609,6 +1610,27 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     setTw(w); persistTw(w);
   };
   const toggleCollapsed = () => setTCollapsed((c) => { if (window.innerWidth > 1000) lsSet("room.tcollapsed", c ? "0" : "1"); return !c; });
+
+  // Говорит при выключенном микрофоне — подсказка не чаще раза в минуту. Слушаем через 2 с после выключения, чтобы не поймать конец фразы.
+  const localMicLive = !!participants.find((p) => p.local)?.mic;
+  const mutedHintAt = useRef(0);
+  useEffect(() => {
+    const room = roomRef.current;
+    const track = room && stage === "ready" && !localMicLive && !ended ? micTrack(room) : undefined;
+    if (!room || !track) return;
+    let stop: (() => void) | undefined;
+    const t = window.setTimeout(() => {
+      stop = watchMutedSpeech(captureTrack(track), () => {
+        if (Date.now() - mutedHintAt.current < 60_000) return;
+        const me = room.localParticipant.identity;  // говорят в микрофон своего другого устройства — их слышно
+        if ([...room.remoteParticipants.values()].some((p) => sameUser(p.identity, me) && p.isMicrophoneEnabled)) return;
+        mutedHintAt.current = Date.now();
+        setNotice({ kind: "info", text: "Похоже, вы говорите, но микрофон выключен — вас не слышат. Нажмите «Микрофон», чтобы включить его." });
+        reportEvent("muted_speech_hint", { meetingId: meetingRef.current ?? undefined });
+      });
+    }, 2000);
+    return () => { window.clearTimeout(t); stop?.(); };
+  }, [stage, localMicLive, ended]);
 
   // ---------------------------------------------------------------------- вид «до входа»
   const onHw = (p: PreJoinHw & { micOk: boolean }) => setPreJoin({ micId: p.micId, speakerId: p.speakerId, camId: p.camId, camOn: p.camOn, micOn: p.micOn });

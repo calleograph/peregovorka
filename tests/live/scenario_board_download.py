@@ -35,7 +35,7 @@ async def main():
             S.check(f"«{label}» выдаёт файл {ext}", ok, str(await A.js("window.__dl")))
         S.check("меню закрывается после выбора и по Escape", not await A.js("!!document.querySelector('.board-stage .menu-pop')"))
         await A.js(OPEN); await asyncio.sleep(0.4)
-        await A.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        await A.js("(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")  # как нажатие: фокус уже в меню
         S.check("Escape закрывает меню", await A.wait_for("!document.querySelector('.board-stage .menu-pop')", 5))
         S.check("ошибок страницы нет", not (await A.state())["errs"], str((await A.state())["errs"][:2]))
     finally:
