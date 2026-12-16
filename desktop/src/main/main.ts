@@ -126,6 +126,11 @@ async function boot(): Promise<void> {
   });
 
   // ---------------------------------------------------------------- окна и организации
+  // MSI или пакет — до окна: окно сразу грузит оболочку, а её первый вызов shell:state до регистрации обработчиков (ниже) падал
+  // «No handler registered», и окно оставалось пустым (Windows: запрос к реестру бывает медленнее загрузки страницы)
+  const linuxPackage = debInstall;
+  const managedInstall = linuxPackage || await isMsiInstall();
+  if (managedInstall) ctx.install = linuxPackage ? "deb" : "msi";
   let orgs!: Orgs;
   const main = new MainWindow(ctx, () => orgs);
   const picker = new ScreenPicker(ctx, () => main.win);
@@ -168,9 +173,6 @@ async function boot(): Promise<void> {
 
   // Обновления ставит не приложение: MSI — администратор; Linux — менеджер пакетов (APT, репозиторий Peregovorka). Своя замена файлов программы
   // поверх установленного пакета конфликтовала бы с dpkg, поэтому в Linux собственный механизм обновления выключен всегда.
-  const linuxPackage = debInstall;
-  const managedInstall = linuxPackage || await isMsiInstall();
-  if (managedInstall) ctx.install = linuxPackage ? "deb" : "msi";
   const updater = new Updater(ctx, () => orgs.list.map((o) => o.state), managedInstall, () => ctx.emit(), (version) => {
     const n = ctx.eff().notifications;
     if (!n.enabled || n.dndUntil === -1 || n.dndUntil > Date.now() || !Notification.isSupported()) return;

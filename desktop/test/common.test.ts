@@ -204,6 +204,16 @@ test("мост оболочки пропускает каждую команду
   for (const ch of used) assert.ok(main.includes(`handle("${ch}"`), `для ${ch} нет обработчика в main.ts`);
 });
 
+test("между созданием главного окна и обработчиками оболочки нет await (иначе первый shell:state — «No handler registered», пустое окно)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const main = readFileSync(join(__dirname, "..", "..", "src", "main", "main.ts"), "utf8");
+  const from = main.indexOf("new MainWindow("), to = main.indexOf('handle("shell:state"');
+  assert.ok(from > 0 && to > from, "окно и обработчик найдены");
+  // await внутри обработчиков событий (отступ больше двух пробелов) допустим — проверяются только шаги запуска
+  assert.deepEqual(main.slice(from, to).split("\n").filter((l) => /^  (?:const|let|if|void|await|[\w.]+\s*=).*\bawait\b/.test(l)), []);
+});
+
 test("сценарии PowerShell — UTF-8 с BOM (Windows PowerShell 5.1 без BOM читает их как ANSI и ломается на кириллице)", async () => {
   const { readFileSync, readdirSync } = await import("node:fs");
   const { join } = await import("node:path");
