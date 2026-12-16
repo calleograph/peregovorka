@@ -43,7 +43,7 @@ export default function TotpSetup({ status, onChanged, forced = false }: { statu
   if (step === "scan" && setup) {
     return (
       <form className="form" onSubmit={enable}>
-        <p>1. Откройте приложение-аутентификатор (Google Authenticator, Microsoft Authenticator, FreeOTP, Aegis) и отсканируйте код.</p>
+        <p>1. Откройте приложение с одноразовыми кодами (Яндекс ID, Google Authenticator, Microsoft Authenticator, Aegis, FreeOTP), добавьте аккаунт и отсканируйте код.</p>
         <div className="totp-qr" role="img" aria-label="QR-код для приложения-аутентификатора" dangerouslySetInnerHTML={{ __html: setup.qr_svg }} />
         <p className="small muted">Нет камеры? Введите ключ вручную (тип «по времени»): <code style={{ userSelect: "all" }}>{setup.secret}</code></p>
         <p>2. Введите шестизначный код из приложения.</p>
@@ -76,7 +76,7 @@ export default function TotpSetup({ status, onChanged, forced = false }: { statu
   }
   return (
     <form className="form" onSubmit={start}>
-      <p>{forced ? "Политика безопасности требует двухфакторную защиту: пока она не настроена, остальные разделы недоступны." : "Дополнительная защита входа: после пароля нужен одноразовый код из приложения на телефоне."}</p>
+      <p>{forced ? "Введите пароль от своей учётной записи — появится QR-код для приложения." : "Дополнительная защита входа: после пароля нужен одноразовый код из приложения на телефоне."}</p>
       <label>Ваш пароль<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" required autoFocus={forced} /></label>
       {err && <div className="alert error" role="alert">{err}</div>}
       <div className="row"><button className="btn primary" disabled={busy || !pw}>Настроить</button></div>

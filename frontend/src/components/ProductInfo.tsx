@@ -6,7 +6,7 @@ import { useSite } from "../site";
 import { Icon } from "./Icons";
 import { ANDROID_RELEASE_URL, ANDROID_VERSION } from "../androidDist";
 import { DESKTOP_LINUX_URL, DESKTOP_MAC_URL, DESKTOP_SETUP_URL, DESKTOP_VERSION } from "../desktopDist";
-import { PROJECT_URL } from "../projectUrl";
+import { PROJECT_URL, WIKI_URL } from "../projectUrl";
 
 export { PROJECT_URL };
 export const CHANGELOG_URL = `${PROJECT_URL}/blob/main/CHANGELOG.md`;
@@ -101,6 +101,7 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
               <Icon name="smartphone" size={17} /> iPhone
             </button>
             <div className="app-foot-links">
+              <a href={WIKI_URL} target="_blank" rel="noopener noreferrer" title="Подробные инструкции: вход и второй фактор, встречи, приложения">Помощь и инструкции</a>
               <a href={PROJECT_URL} target="_blank" rel="noopener noreferrer">Peregovorka (open source)</a>
               <a href={CHANGELOG_URL} target="_blank" rel="noopener noreferrer">Что нового</a>
             </div>

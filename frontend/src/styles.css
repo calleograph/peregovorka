@@ -1097,3 +1097,9 @@ fieldset.plain-set { border: 0; padding: 0; margin: 0; min-width: 0; } fieldset.
 .rc-host .rc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 @keyframes rc-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .rc-host { animation: none; } }
+/* экран обязательной настройки второго фактора: инструкция слева, настройка справа; на узком экране — друг под другом */
+.totp-gate { width: min(980px, 100%); margin: 24px auto; }
+.totp-gate-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 28px; align-items: start; margin-top: 12px; }
+.totp-guide h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.totp-guide ol { padding-left: 1.3em; margin: 0 0 10px; display: grid; gap: 6px; }
+@media (max-width: 760px) { .totp-gate-cols { grid-template-columns: 1fr; } }
