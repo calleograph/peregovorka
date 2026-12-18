@@ -1,6 +1,7 @@
 /**
- * Автоподстройка показа экрана у выступающего: канал или процессор не тянет выбранный профиль — качество показа снижается по ступеням (битрейт, частота кадров, разрешение),
- * а когда связь держится стабильно, так же по ступеням возвращается. Звук при этом не страдает, а эфир и зрители продолжают идти: страдает только чёткость картинки.
+ * Автоподстройка показа экрана у выступающего: канал или процессор не тянет выбранный профиль — качество показа снижается по ступеням (битрейт и частота кадров),
+ * а когда связь держится стабильно, так же по ступеням возвращается. Разрешение не уменьшается никогда: уменьшенный показ (1080p / 3 = 640×360) превращает мелкий текст
+ * в нечитаемые пятна, а при нехватке канала браузер с degradationPreference профиля сам решает, что жертвовать. Звук не страдает.
  *
  * Ступень 0 — как выбран профиль показа (sharp, balanced, motion, eco). Остальные считаются от него, поэтому любой профиль снижается пропорционально.
  * Вниз: два плохих замера подряд (интервал 5 с), при потере связи сразу на две ступени. Вверх: шесть хороших подряд (≈30 с) и не раньше паузы после последнего снижения.
@@ -11,21 +12,21 @@
  */
 import { judge, type Sample, type Verdict } from "./adaptive";
 
-export interface Step { br: number; fps: number; scale: number }
-/** Множители от параметров профиля: битрейт, частота кадров, во сколько раз меньше разрешение. */
+export interface Step { br: number; fps: number }
+/** Множители от параметров профиля: битрейт и частота кадров. */
 export const STEPS: Step[] = [
-  { br: 1, fps: 1, scale: 1 },
-  { br: 0.65, fps: 0.8, scale: 1.33 },
-  { br: 0.4, fps: 0.6, scale: 2 },
-  { br: 0.22, fps: 0.4, scale: 3 },
+  { br: 1, fps: 1 },
+  { br: 0.65, fps: 0.8 },
+  { br: 0.4, fps: 0.6 },
+  { br: 0.22, fps: 0.4 },
 ];
 export const MAX_LEVEL = STEPS.length - 1;
 export const MIN_BITRATE = 150_000;
 export const MIN_FPS = 4;
 
 /** Параметры отправителя до снижения (то, что поставил профиль). */
-export interface Base { maxBitrate?: number; maxFramerate?: number; scale: number; /** Профиль для текста (contentHint "text"): разрешение не трогаем — мелкий текст от уменьшения расплывается; снижаем битрейт и частоту. */ keepRes?: boolean }
-export interface Params { maxBitrate: number; maxFramerate?: number; scaleResolutionDownBy: number }
+export interface Base { maxBitrate?: number; maxFramerate?: number }
+export interface Params { maxBitrate: number; maxFramerate?: number }
 
 /** Параметры первого (верхнего) слоя на ступени. Без заданного потолка битрейта отсчёт идёт от 2,5 Мбит/с. */
 export function ladderParams(level: number, base: Base): Params {
@@ -34,7 +35,6 @@ export function ladderParams(level: number, base: Base): Params {
   return {
     maxBitrate: level === 0 ? br : Math.max(MIN_BITRATE, Math.round(br * s.br)),
     ...(base.maxFramerate ? { maxFramerate: level === 0 ? base.maxFramerate : Math.max(MIN_FPS, Math.round(base.maxFramerate * s.fps)) } : {}),
-    scaleResolutionDownBy: base.keepRes ? base.scale : base.scale * s.scale,
   };
 }
 

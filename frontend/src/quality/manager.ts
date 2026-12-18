@@ -25,6 +25,9 @@ export function lossPercent(prev: { sent: number; lost: number } | undefined, cu
 
 const INTERVAL_MS = 5000;
 
+/** Смена ступени автоподстройки показа: что теперь уходит и по какому замеру решили. */
+export interface ScreenStep { reason: "degraded" | "recovered"; level: number; shown: string; conn: ConnQuality; limited?: string; lossPct?: number; rttMs?: number }
+
 /** Следит за соединением, меняет уровень видео камеры и держит звук в приоритете. Все сбои замеров и применения глотаются: адаптация не должна рвать разговор. */
 export class QualityManager {
   private ctl = new AdaptiveController("high");
@@ -40,8 +43,9 @@ export class QualityManager {
   private screenBase: Base | undefined;
   private screenId = "";
 
-  /** `onNotice` — сообщение выступающему об изменении качества показа экрана (спокойное: что случилось и что вернётся само). */
-  constructor(private room: Room, private onChange: (s: QualityState) => void, private onNotice: (text: string) => void = () => undefined) {}
+  /** `onNotice` — сообщение выступающему об изменении качества показа экрана (спокойное: что случилось и что вернётся само); `onScreenStep` — то же для журнала диагностики, с замером. */
+  constructor(private room: Room, private onChange: (s: QualityState) => void, private onNotice: (text: string) => void = () => undefined,
+              private onScreenStep: (step: ScreenStep) => void = () => undefined) {}
 
   start(): void { if (!this.timer) this.timer = setInterval(() => void this.tick(), INTERVAL_MS); }
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = undefined; }
@@ -127,7 +131,9 @@ export class QualityManager {
     const d = this.ladder.push(sample);
     if (!d.changed) return;
     const shown = await this.applyScreen(d.level);
-    if (d.reason !== "none") this.onNotice(ladderNote(d.reason, d.level, shown));
+    if (d.reason === "none") return;
+    this.onNotice(ladderNote(d.reason, d.level, shown));
+    this.onScreenStep({ reason: d.reason, level: d.level, shown, conn, limited: sample.limited, lossPct: sample.lossPct, rttMs: sample.rttMs });
   }
 
   /** Применяет ступень к верхнему слою показа экрана. Возвращает, что теперь уходит (разрешение, частота, потолок битрейта) — для сообщения. */
@@ -138,14 +144,13 @@ export class QualityManager {
       const p = sender.getParameters();
       const e = p.encodings?.[0];
       if (!e) return "";
-      this.screenBase ??= { maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate, scale: e.scaleResolutionDownBy ?? 1, keepRes: track.mediaStreamTrack?.contentHint === "text" };
+      this.screenBase ??= { maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate };
       const v = ladderParams(level, this.screenBase);
       e.maxBitrate = v.maxBitrate;
       if (v.maxFramerate) e.maxFramerate = v.maxFramerate;
-      e.scaleResolutionDownBy = v.scaleResolutionDownBy;
-      await sender.setParameters(p);
-      const set = track.mediaStreamTrack?.getSettings?.() ?? {};
-      const size = set.width && set.height ? `${Math.round(set.width / v.scaleResolutionDownBy)}×${Math.round(set.height / v.scaleResolutionDownBy)}` : "";
+      await sender.setParameters(p);                // масштаб (scaleResolutionDownBy) не трогаем: его задаёт только профиль
+      const set = track.mediaStreamTrack?.getSettings?.() ?? {}, k = e.scaleResolutionDownBy ?? 1;
+      const size = set.width && set.height ? `${Math.round(set.width / k)}×${Math.round(set.height / k)}` : "";
       return [size, v.maxFramerate ? `${v.maxFramerate} к/с` : "", `до ${Math.round(v.maxBitrate / 1000)} кбит/с`].filter(Boolean).join(", ");
     } catch { return ""; }                      // не применилось: повторим на следующей смене ступени
   }

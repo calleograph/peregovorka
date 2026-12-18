@@ -39,6 +39,8 @@ EVENTS = {
     "device_restore_failed", "page_returned",
     # подсказка «говорите при выключенном микрофоне» (frontend/src/mutedSpeech.ts): сколько раз люди говорили в выключенный микрофон
     "muted_speech_hint",
+    # автоподстройка показа экрана у выступающего сменила ступень (frontend/src/quality/manager.ts): что уходит и по какому замеру
+    "screen_quality_step",
 }
 # категория и уровень записи в журнале; всё, чего нет в таблице, — client/info
 META: dict[str, tuple[str, str]] = {
@@ -53,7 +55,7 @@ META: dict[str, tuple[str, str]] = {
     "mic_released": ("device", "info"), "join_without_mic": ("device", "info"), "noise_suppression_changed": ("device", "info"),
     "audio_output_error": ("device", "warn"), "autoplay_blocked": ("device", "warn"), "muted_by_moderator": ("room", "info"),
     "screen_share_started": ("client", "info"), "screen_eco_measured": ("client", "info"), "screen_share_stopped": ("client", "info"), "screen_share_failed": ("client", "warn"),
-    "screen_share_ended_by_browser": ("client", "warn"), "screen_frozen": ("client", "warn"),
+    "screen_share_ended_by_browser": ("client", "warn"), "screen_frozen": ("client", "warn"), "screen_quality_step": ("client", "info"),
     "mic_lost": ("device", "warn"), "mic_recovered": ("device", "info"), "mic_recovery_failed": ("device", "warn"), "mic_silent": ("device", "warn"),
     "noise_suppression_fallback": ("device", "warn"), "mic_retry_recovered": ("device", "info"), "mic_retry_failed": ("device", "warn"),
     "chat_upload_failed": ("client", "warn"), "chat_attachment_failed": ("client", "warn"),

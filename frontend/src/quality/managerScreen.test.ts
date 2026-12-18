@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Room } from "livekit-client";
-import { QualityManager } from "./manager";
+import { QualityManager, type ScreenStep } from "./manager";
 
 /** Поддельный отправитель показа экрана: запоминает, что в него записали, и отдаёт замеры, которые задаёт сценарий. */
 function rig() {
@@ -14,11 +14,11 @@ function rig() {
   };
   let conn = "excellent";
   const room = { localParticipant: { get connectionQuality() { return conn; }, isCameraEnabled: false, getTrackPublication: (src: string) => (src === "screen_share" ? { videoTrack: track } : undefined) } } as unknown as Room;
-  const notes: string[] = [];
-  const mgr = new QualityManager(room, () => undefined, (t) => notes.push(t));
+  const notes: string[] = [], steps: ScreenStep[] = [];
+  const mgr = new QualityManager(room, () => undefined, (t) => notes.push(t), (st) => steps.push(st));
   const tick = () => (mgr as unknown as { tick: () => Promise<void> }).tick();
   return {
-    mgr, notes, writes, tick,
+    mgr, notes, steps, writes, tick,
     bad: () => { conn = "poor"; stats = { packetsSent: stats.packetsSent + 500, packetsLost: stats.packetsLost + 100, qualityLimitationReason: "bandwidth", roundTripTime: 0.3 }; },
     good: () => { conn = "excellent"; stats = { packetsSent: stats.packetsSent + 500, packetsLost: stats.packetsLost, qualityLimitationReason: "none", roundTripTime: 0.04 }; },
   };
@@ -30,15 +30,17 @@ describe("менеджер качества: показ экрана высту�
 
   const steps = async (r: ReturnType<typeof rig>, n: number, kind: "bad" | "good") => { for (let i = 0; i < n; i++) { vi.advanceTimersByTime(5000); r[kind](); await r.tick(); } };
 
-  it("канал не тянет: потолки битрейта, частоты и разрешения снижаются по ступеням, выступающему приходит спокойное сообщение", async () => {
+  it("канал не тянет: потолки битрейта и частоты снижаются по ступеням, разрешение остаётся, выступающему приходит спокойное сообщение", async () => {
     const r = rig();
     await r.tick();                                      // первый замер даёт отсчёт потерь
     await steps(r, 6, "bad");
     expect(r.writes.length).toBeGreaterThanOrEqual(3);
     expect(r.writes[0].maxBitrate).toBe(2_600_000);      // 4 Мбит/с × 0,65
     expect(r.writes.at(-1)?.maxBitrate).toBeLessThan(r.writes[0].maxBitrate!);
-    expect(r.writes.at(-1)?.scale).toBe(3);
-    expect(r.notes[0]).toMatch(/качество показа снижено \(1444×812, 12 к\/с, до 2600 кбит\/с\)/);
+    expect(r.writes.every((w) => w.scale === 1)).toBe(true);            // дорожка без подсказки «текст» тоже не уменьшается (раньше — 640×360 на третьей ступени)
+    expect(r.notes[0]).toMatch(/качество показа снижено \(1920×1080, 12 к\/с, до 2600 кбит\/с\)/);
+    expect(r.steps[0]).toMatchObject({ reason: "degraded", level: 1, conn: "poor", limited: "bandwidth", shown: "1920×1080, 12 к/с, до 2600 кбит/с" });
+    expect(r.steps[0].lossPct).toBeCloseTo(16.7, 1);
     expect(r.notes[0]).toMatch(/Вернём качество само/);
   });
 

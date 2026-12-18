@@ -907,7 +907,9 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     connectedOnce = true;
     setE2eeActive(!!e2eeKeys && room.isE2EEEnabled);
     qualityRef.current?.stop();
-    qualityRef.current = new QualityManager(room, setQuality, (text) => setNotice({ kind: "info", text }));
+    qualityRef.current = new QualityManager(room, setQuality, (text) => setNotice({ kind: "info", text }),
+      (st) => reportEvent("screen_quality_step", { meetingId: meetingRef.current ?? undefined, reason: st.reason,
+        detail: `ступень ${st.level}: ${st.shown}; связь ${st.conn}, ограничение ${st.limited ?? "нет"}${st.lossPct !== undefined ? `, потери ${st.lossPct.toFixed(1)} %` : ""}${st.rttMs !== undefined ? `, RTT ${Math.round(st.rttMs)} мс` : ""}` }));
     qualityRef.current.start();
     // качество камеры по умолчанию задаёт руководитель комнаты; применяется теми же уровнями, что меню «Качество видео» (участник потом может выбрать своё)
     const defaultLevel = (LEVELS as readonly string[]).includes(info.client.camera_quality ?? "") ? (info.client.camera_quality as (typeof LEVELS)[number]) : null;

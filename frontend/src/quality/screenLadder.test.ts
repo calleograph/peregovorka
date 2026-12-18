@@ -54,18 +54,13 @@ describe("автоподстройка показа экрана у выступ
     expect(b[0].t - 14 + 1).toBeGreaterThanOrEqual(12);        // теперь не меньше двенадцати хороших подряд
   });
 
-  it("параметры отправителя считаются от профиля: чем ниже ступень, тем меньше битрейт, частота и разрешение", () => {
-    const base = { maxBitrate: 4_000_000, maxFramerate: 15, scale: 1 };
-    expect(ladderParams(0, base)).toEqual({ maxBitrate: 4_000_000, maxFramerate: 15, scaleResolutionDownBy: 1 });
-    const p3 = ladderParams(3, base);
-    expect(p3.maxBitrate).toBe(880_000); expect(p3.maxFramerate).toBe(6); expect(p3.scaleResolutionDownBy).toBe(3);
-    expect(ladderParams(3, { maxBitrate: 400_000, maxFramerate: 5, scale: 1.5 })).toEqual({ maxBitrate: 150_000, maxFramerate: 4, scaleResolutionDownBy: 4.5 });
-    expect(ladderParams(2, { scale: 1 }).maxBitrate).toBe(1_000_000);
-  });
-
-  it("профиль для текста: при снижении разрешение не уменьшается — только битрейт и частота", () => {
-    for (const level of [1, 2, 3]) expect(ladderParams(level, { maxBitrate: 4_000_000, maxFramerate: 15, scale: 1, keepRes: true }).scaleResolutionDownBy).toBe(1);
-    expect(ladderParams(3, { maxBitrate: 4_000_000, maxFramerate: 15, scale: 1, keepRes: true })).toEqual({ maxBitrate: 880_000, maxFramerate: 6, scaleResolutionDownBy: 1 });
+  it("параметры отправителя считаются от профиля: чем ниже ступень, тем меньше битрейт и частота; разрешение не участвует", () => {
+    const base = { maxBitrate: 4_000_000, maxFramerate: 15 };
+    expect(ladderParams(0, base)).toEqual({ maxBitrate: 4_000_000, maxFramerate: 15 });
+    expect(ladderParams(3, base)).toEqual({ maxBitrate: 880_000, maxFramerate: 6 });          // 1080p остаётся 1080p (раньше — 640×360)
+    expect(ladderParams(3, { maxBitrate: 400_000, maxFramerate: 5 })).toEqual({ maxBitrate: 150_000, maxFramerate: 4 });
+    expect(ladderParams(2, {}).maxBitrate).toBe(1_000_000);
+    for (const level of [0, 1, 2, 3]) expect(ladderParams(level, base)).not.toHaveProperty("scaleResolutionDownBy");
   });
 
   it("сообщения спокойные: что случилось, чем не грозит, что вернётся само", () => {

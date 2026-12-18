@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.90.0",
+ "release": "0.90.1",
  "reviewed_at": "2026-12-18",
  "components": [
   {
@@ -254,7 +254,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "1.1.21",
    "tested": "1.1.21",
-   "reviewed_latest": "1.3.0",
+   "reviewed_latest": "1.4.0",
    "source": {
     "type": "pypi",
     "name": "livekit"
@@ -284,7 +284,7 @@
    },
    "bundle": "livekit",
    "deferred": {
-    "version": "1.3.0",
+    "version": "1.4.0",
     "reason": "SDK 1.3.0 участвует в подписке ASR на дорожки и переподключении. Его сочетание с новым LiveKit Server и текущим Egress требует проверки.",
     "issue": "DEP-10",
     "recheck": "2026-12-19",
@@ -297,7 +297,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "1.2.2",
    "tested": "1.2.2",
-   "reviewed_latest": "2.0.1",
+   "reviewed_latest": "2.1.0",
    "source": {
     "type": "pypi",
     "name": "livekit-api"
@@ -337,7 +337,7 @@
    },
    "bundle": "livekit",
    "deferred": {
-    "version": "2.0.1",
+    "version": "2.1.0",
     "reason": "LiveKit API 2.0.1 меняет основную версию клиента. Обновление затрагивает токены, комнаты и команды Egress, которые используются в эфире 0.80.0.",
     "issue": "DEP-25",
     "recheck": "2026-12-19",
@@ -1661,7 +1661,7 @@
    "group": "Frontend",
    "pinned": "v32.5.5",
    "tested": "v32.5.5",
-   "reviewed_latest": "v33.0.2",
+   "reviewed_latest": "v33.0.3",
    "source": {
     "type": "github-release",
     "repo": "jgraph/drawio"
@@ -1684,7 +1684,7 @@
     "regex": "v(\\d+\\.\\d+\\.\\d+)"
    },
    "deferred": {
-    "version": "v33.0.2",
+    "version": "v33.0.3",
     "reason": "Перед обновлением встроенного редактора требуется проверить совместное редактирование и открытие ранее сохранённых схем.",
     "issue": "DEP-8",
     "recheck": "2026-12-19",

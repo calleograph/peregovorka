@@ -6,7 +6,7 @@ import InfoTip from "../../components/InfoTip";
 const EVENT_LABEL: Record<string, string> = {
   join_ok: "Вход выполнен", join_failed: "Вход не удался", disconnected: "Отключение от LiveKit", reconnecting: "Переподключение", reconnected: "Соединение восстановлено",
   rejoin_started: "Повторный вход начат", rejoin_failed: "Повторный вход не удался",
-  connect_failed: "Подключение не удалось", ice_failed: "Голос и видео не прошли (нет медиасоединения)", ice_stats: "Путь медиа", screen_frozen: "Показ экрана участника «завис»",
+  connect_failed: "Подключение не удалось", ice_failed: "Голос и видео не прошли (нет медиасоединения)", ice_stats: "Путь медиа", screen_frozen: "Показ экрана участника «завис»", screen_quality_step: "Автоподстройка показа экрана",
   screen_share_started: "Показ экрана начат", screen_share_restarted: "Показ экрана начат повторно", screen_share_stopped: "Показ экрана остановлен", screen_share_failed: "Показ экрана не удался",
   screen_share_ended_by_browser: "Показ остановлен кнопкой браузера", screen_track_published: "Трек экрана опубликован", screen_track_unpublished: "Трек экрана снят", screen_track_ended: "Трек экрана завершён",
   device_error: "Ошибка устройства", mic_failed: "Микрофон: ошибка", camera_failed: "Камера: ошибка", publish_failed: "Публикация не удалась", autoplay_blocked: "Звук заблокирован браузером",
@@ -69,12 +69,12 @@ export default function ClientDiagAdmin({ meetingId }: { meetingId?: string } = 
       </tbody></table>
       <h3>Качество связи</h3>
       <div style={{ overflowX: "auto" }}>
-        <table className="table compact"><thead><tr><th>Время</th><th>Пользователь</th><th>Вход, мс</th><th>RTT</th><th>Потери</th><th>Путь медиа</th><th>Исх./вх., кбит/с</th><th>Экран: FPS · битрейт · ограничение</th></tr></thead><tbody>
+        <table className="table compact"><thead><tr><th>Время</th><th>Пользователь</th><th>Вход, мс</th><th>RTT</th><th>Потери</th><th>Путь медиа</th><th>Исх./вх., кбит/с</th><th>Экран: кадр · FPS · битрейт · ограничение</th></tr></thead><tbody>
           {metrics.length === 0 && <tr><td colSpan={8} className="muted">Замеров пока нет.</td></tr>}
           {metrics.slice(0, 100).map((m, i) => {
             const sc = (m.screen ?? {}) as Record<string, unknown>;
             return <tr key={i}><td>{t(m.ts)}</td><td>{m.user}</td><td>{n(m.participant_active_ms)}</td><td>{n(m.rtt_ms, " мс")}</td><td>{n(m.packet_loss_pct, " %")}</td><td>{String(m.candidate ?? "—")}</td>
-              <td>{n(m.bitrate_out_kbps)} / {n(m.bitrate_in_kbps)}</td><td>{sc.fps !== undefined && sc.fps !== null ? `${n(sc.fps)} · ${n(sc.bitrate_kbps)} · ${String(sc.limit_reason ?? "нет")}` : "—"}</td></tr>;
+              <td>{n(m.bitrate_out_kbps)} / {n(m.bitrate_in_kbps)}</td><td>{sc.fps !== undefined && sc.fps !== null ? `${sc.width && sc.height ? `${n(sc.width)}×${n(sc.height)} · ` : ""}${n(sc.fps)} · ${n(sc.bitrate_kbps)} · ${String(sc.limit_reason ?? "нет")}` : "—"}</td></tr>;
           })}
         </tbody></table>
       </div>
