@@ -21,6 +21,7 @@ from ..auth.deps import SessionUser, _origin_ok, client_ip, get_db, require_user
 from ..db import release
 from ..models import Broadcast, LiveQuestion, LiveViewer, Meeting, Room
 from ..security.passwords import hash_room_password, check_password
+from ..services.selfaddr import livekit_url
 from ..services import roles
 from ..services import events, rec_scene
 from ..services.audit import audit_now, write_audit
@@ -501,7 +502,7 @@ async def viewer_access(token: str, body: AccessIn, request: Request, db: AsyncS
     if cfg.rtc_viewers_max and v.b.meeting_id and await request.app.state.live.viewers(room.id) < cfg.rtc_viewers_max:
         settings = request.app.state.settings
         meeting = await db.get(Meeting, v.b.meeting_id)
-        out["rtc"] = {"url": settings.livekit_public_url, "token": issue_viewer_token(settings, viewer_id=viewer.id, livekit_room=meeting.livekit_room), "rt": rec_scene.make_token(settings, meeting.id)}
+        out["rtc"] = {"url": livekit_url(settings, request.headers), "token": issue_viewer_token(settings, viewer_id=viewer.id, livekit_room=meeting.livekit_room), "rt": rec_scene.make_token(settings, meeting.id)}
     if cfg.ll_hls and not body.long and not out["base"] and not room.live_cdn and await request.app.state.live.viewers(room.id) < cfg.ll_viewers_max:
         # Низкая задержка: тот же идентификатор и та же подпись, раздаёт MediaMTX. Обычный HLS остаётся запасным путём плеера. CDN и нативный плеер (long) идут обычным HLS.
         if await request.app.state.live.ll_ready(room.live_view_access):

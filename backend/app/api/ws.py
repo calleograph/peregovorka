@@ -70,7 +70,7 @@ async def ws_endpoint(ws: WebSocket):
     app = ws.app
     settings = app.state.settings
     origin = ws.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, settings):
+    if origin is not None and not origin_allowed(origin, settings, ws.headers.get("host")):
         log.warning("Origin отклонён", extra={"origin": origin[:200], "path": "/ws"})
         await ws.close(code=4403)
         return

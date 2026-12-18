@@ -122,6 +122,7 @@ async def current(request: Request, db: AsyncSession) -> dict[str, Any]:
 async def network(request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     res = await current(request, db)
     res["opened_from"] = request.headers.get("origin") or ""
+    res["addresses"] = await request.app.state.selfaddr.view()
     return res
 
 

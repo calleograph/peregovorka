@@ -256,14 +256,15 @@ ATT_CACHE_S = 600
 
 
 class DeliveryService:
-    def __init__(self, sm: async_sessionmaker[AsyncSession], settings_svc: SettingsService, mail: MailService, protocols, directory, public_url: str, journal=None):
+    def __init__(self, sm: async_sessionmaker[AsyncSession], settings_svc: SettingsService, mail: MailService, protocols, directory, public_url, journal=None):
         self._sm = sm
         self._svc = settings_svc
         self.mail = mail
         self._att_cache: dict[tuple, tuple[float, tuple]] = {}      # вложения одной рассылки: собираются один раз, а не на каждого получателя
         self.protocols = protocols
         self.directory = directory
-        self._public_url = public_url.rstrip("/")
+        # строка или функция: в приложении адрес для ссылок может смениться на ходу (services/selfaddr.py)
+        self._public_url = public_url if callable(public_url) else (lambda u=public_url: u)
         self.journal = journal
         self.redis = None                      # Redis (общая блокировка «одна авто-рассылка на встречу» между экземплярами backend); задаётся при запуске приложения
 
@@ -595,7 +596,7 @@ class DeliveryService:
                 if not mats:
                     raise MailError("content", "выбранные материалы больше недоступны")
                 total = sum(len(f[2]) for f in files)
-                link = f"{pol.link_base or self._public_url}/history/{meeting.id}"
+                link = f"{(pol.link_base or self._public_url()).rstrip('/')}/history/{meeting.id}"
                 big = total > pol.max_attachment_mb * 1024 * 1024
                 tz = await self.protocols._tz(db)  # noqa: SLF001
                 if opts.get("body"):          # письмо по шаблону (его могли поправить перед отправкой): текст готов, ниже — только перечень и ссылка

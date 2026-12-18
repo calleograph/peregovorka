@@ -280,6 +280,21 @@ do_repair() { # do_repair ID — одно исправление из белог
   return "$rc"
 }
 
+# Исправления из REPAIR_AUTO (repairlib.sh) — без нажатия. Проблема должна подтвердиться двумя проверками подряд (адрес мог пропасть на миг:
+# перезапуск сети, DHCP), а одна и та же проблема (тот же текст) исправляется один раз: неудача остаётся в списке для человека.
+auto_repair() {
+  local id d f
+  for id in "${REPAIR_AUTO[@]}"; do
+    f="$DATA_ROOT/state/auto-repair-$id"
+    d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen"; continue; }
+    if [ "$(cat "$f.seen" 2>/dev/null)" != "$d" ]; then printf '%s' "$d" > "$f.seen"; continue; fi
+    [ "$(cat "$f.done" 2>/dev/null)" = "$d" ] && continue
+    printf '%s' "$d" > "$f.done"
+    info "Автоматическое исправление «$id»: $d"
+    BY="помощник (автоматически)" do_repair "$id" || true
+  done
+}
+
 do_docker_report() {
   local data
   data="$(fresh_env; docker_recovery_json "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}")" || return 1
@@ -404,13 +419,13 @@ cmd_run() {
   local last_check=0 last_scan=0 last_vol=0 now
   start_pulse
   STATE="idle"; write_status
-  do_scan || true; last_scan="$(date +%s)"
+  do_scan || true; auto_repair; last_scan="$(date +%s)"
   ( fresh_env; vol_reconcile ) || true; last_vol="$(date +%s)"             # после перезагрузки сервера: сетевой ресурс мог появиться позже, следующие проверки подхватят его
   while :; do
     now="$(date +%s)"
     if [ -f "$CH/request.txt" ]; then handle_request; last_check="$(date +%s)"; reload_if_changed
     elif [ $((now - last_check)) -ge "$CHECK_EVERY" ]; then do_check || true; last_check="$(date +%s)"
-    elif [ $((now - last_scan)) -ge "${REPAIR_SCAN_EVERY:-300}" ]; then do_scan || true; last_scan="$(date +%s)"
+    elif [ $((now - last_scan)) -ge "${REPAIR_SCAN_EVERY:-300}" ]; then do_scan || true; auto_repair; last_scan="$(date +%s)"
     elif [ $((now - last_vol)) -ge "${VOLUME_CHECK_S:-15}" ]; then ( fresh_env; vol_reconcile quiet ) || true; last_vol="$(date +%s)"
     else write_status; fi
     sleep "$INTERVAL"

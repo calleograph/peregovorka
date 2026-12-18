@@ -9,6 +9,8 @@
   python3 -I scripts/medianet.py check --env .env [--json] — проверки: публичный адрес, слои NAT (CGNAT, двойной NAT), адрес на
       интерфейсе, порты (прослушивание и публикация Docker — номера внутри и снаружи совпадают), межсетевой экран (с root), что LiveKit
       фактически объявляет клиентам (его журнал), доступность медиапорта по публичному адресу. Код 0 — без ошибок, 1 — есть ошибки.
+  python3 -I scripts/medianet.py stale --env .env — код 0 и «прежний новый», если адреса LIVEKIT_NODE_IP больше нет на интерфейсах (сервер
+      переехал в другую сеть); помощник обновлений тогда пересчитывает адреса сам (исправление media_address, scripts/lib/repairlib.sh).
 Применение с перезапуском LiveKit — scripts/medianet.sh apply.
 """
 from __future__ import annotations
@@ -65,6 +67,16 @@ def fix_lan(env: dict[str, str], legacy: bool) -> tuple[dict[str, str], list[str
         ch["LIVEKIT_PUBLIC_IP"] = cur
         return ch, [f"прежняя схема: в LIVEKIT_NODE_IP был внешний адрес {cur} — перенесён в LIVEKIT_PUBLIC_IP; LIVEKIT_NODE_IP={src} (адрес интерфейса)"]
     return ch, [f"LIVEKIT_NODE_IP={cur or '—'} нет на интерфейсах сервера — заменён на {src} (адрес маршрута по умолчанию)"]
+
+
+def cmd_stale(a: argparse.Namespace) -> int:
+    """Код 0 и «прежний новый», если LIVEKIT_NODE_IP больше нет на интерфейсах сервера (сервер сменил адрес); иначе код 1 и ничего."""
+    cur = (mn.parse_env(open(a.env, encoding="utf-8").read()).get("LIVEKIT_NODE_IP") or "").strip()
+    ips, src = local_ipv4()
+    if not cur or not ips or not src or cur in ips:
+        return 1
+    print(f"{cur} {src}")
+    return 0
 
 
 def needs_probe(env: dict[str, str]) -> bool:
@@ -260,11 +272,13 @@ def main() -> int:
     k.add_argument("--env", default=os.path.join(ROOT, ".env"))
     k.add_argument("--json", action="store_true")
     k.add_argument("--network-only", action="store_true", help="без проверок Docker, портов и межсетевого экрана этого сервера")
+    t = sub.add_parser("stale", help="сменился ли адрес сервера в его сети (LIVEKIT_NODE_IP нет на интерфейсах)")
+    t.add_argument("--env", default=os.path.join(ROOT, ".env"))
     a = ap.parse_args()
     if not os.path.isfile(a.env):
         print(f"[FAIL] нет файла {a.env}", file=sys.stderr)
         return 2
-    return cmd_configure(a) if a.cmd == "configure" else cmd_check(a)
+    return {"configure": cmd_configure, "check": cmd_check, "stale": cmd_stale}[a.cmd](a)
 
 
 if __name__ == "__main__":

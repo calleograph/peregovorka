@@ -31,7 +31,7 @@ async def _cfg(request: Request, db: AsyncSession):
 
 
 def _base(request: Request, cfg) -> str:
-    return ol.public_url(request.app.state.settings.app_public_url, cfg)
+    return ol.public_url(request.app.state.selfaddr.base, cfg)
 
 
 def _dt(v: str, name: str) -> datetime:

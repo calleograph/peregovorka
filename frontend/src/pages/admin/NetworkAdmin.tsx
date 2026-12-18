@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type ApiError, type MediaNet, type NetRule, type NetworkInfo, type NetworkProbe } from "../../api";
+import { api, type ApiError, type MediaNet, type NetRule, type NetworkAddresses, type NetworkInfo, type NetworkProbe } from "../../api";
+import { fmt } from "../../util";
 import { useToast } from "../../components/Toast";
 import { originMismatch } from "../../networkView";
 import InfoTip from "../../components/InfoTip";
@@ -57,6 +58,29 @@ function MediaNetPanel() {
         </table>
       </div>
       <p className="muted small">Все проверки с сервера в терминале, включая порты Docker и межсетевой экран: <code>sudo scripts/medianet.sh check</code>.</p>
+    </>
+  );
+}
+
+const DNS: Record<NetworkAddresses["state"], [string, string]> = {
+  ok: ["ok", "имя есть в DNS"], gone: ["warn", "имени нет в DNS — ссылки ведут на адрес последнего входа"], unknown: ["", "не проверялся (адрес-IP или DNS не ответил)"],
+};
+
+/** Адреса сервера: новое имя (смена домена) работает сразу, а ссылки — от основного адреса, пока его имя есть в DNS. */
+function AddressPanel({ a }: { a: NetworkAddresses }) {
+  const [cls, text] = DNS[a.state];
+  return (
+    <>
+      <h3>Адреса сервера</h3>
+      <p className="muted small">Вход и звонки работают по любому имени, которое ведёт на этот сервер по HTTPS: после смены домена ничего перенастраивать не нужно. Ссылки в письмах, приглашениях и настройках приложения ведут на основной адрес, а если его имени больше нет в DNS — на адрес, по которому входили последним.</p>
+      <table className="table compact">
+        <tbody>
+          <tr><td>Основной адрес</td><td><code>{a.configured}</code> <span className={`badge ${cls}`}>{text}</span></td></tr>
+          <tr><td>Ссылки сейчас ведут на</td><td><code>{a.links}</code></td></tr>
+          {a.seen.map((s) => <tr key={s.origin}><td>Новый адрес</td><td><code>{s.origin}</code> <span className="muted small">последний вход {fmt(new Date(s.last_login * 1000).toISOString())}</span></td></tr>)}
+        </tbody>
+      </table>
+      {a.seen.length > 0 && <div className="alert warn">По адресу {a.seen[0].origin} входят, а в настройках сервера его нет. Если это новый постоянный адрес, сделайте его основным командой на сервере <code>sudo scripts/readdress.sh {a.seen[0].origin}</code>. Порядок и сертификат — в вики, «Как сменить адрес сервера».</div>}
     </>
   );
 }
@@ -122,6 +146,7 @@ export default function NetworkAdmin() {
           <ul>{info.variant.map((v, i) => <li key={i}>{v}</li>)}</ul>
           {info.warnings.map((w, i) => <div key={i} className="alert warn">{w}</div>)}
           {mismatch && <div className="alert warn">{mismatch}</div>}
+          {info.addresses && <AddressPanel a={info.addresses} />}
           <h3>Медиасоединения: адреса для звука и видео</h3>
           <MediaNetPanel />
           <h3>Входящие соединения — открыть на межсетевом экране перед сервером</h3>

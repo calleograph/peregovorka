@@ -11,7 +11,9 @@
 if [ -n "${_VM_REPAIRLIB_LOADED:-}" ]; then return 0; fi
 _VM_REPAIRLIB_LOADED=1
 
-REPAIR_IDS=(data_dirs nginx_site sysctl prereq_missing deploy_incomplete image_commit migrations reverify sip_enable sip_disable)
+REPAIR_IDS=(data_dirs nginx_site sysctl prereq_missing deploy_incomplete image_commit migrations reverify sip_enable sip_disable media_address)
+# Исправляются помощником сами, без нажатия: безопасны, а без них не работают звонки (см. updater.sh, auto_repair)
+REPAIR_AUTO=(media_address)
 BACKEND_UID=10001
 
 repair_id_valid() { local i; for i in "${REPAIR_IDS[@]}"; do [ "$i" = "$1" ] && return 0; done; return 1; }
@@ -29,8 +31,17 @@ repair_text() {
     migrations) echo "База данных не обновлена до текущей версии|${REPAIR_DETAIL:-Структура базы данных отстаёт от программы.} Часть функций может не работать.|Применить обновление структуры базы (с резервной копией)" ;;
     sip_enable) echo "SIP-телефония включена, но служба не работает|${REPAIR_DETAIL:-Телефония включена в настройках сервера, но контейнер livekit-sip не запущен.} Звонки из комнат и входящие звонки не работают.|Запустить службу телефонии (с подключением LiveKit к общей шине Redis)" ;;
     sip_disable) echo "Выключить SIP-телефонию|Контейнер livekit-sip будет остановлен, порты SIP и RTP перестанут публиковаться. Профили в базе сохранятся.|Остановить службу телефонии" ;;
+    media_address) echo "Сервер сменил адрес в своей сети|${REPAIR_DETAIL:-Адреса, которые получают участники звонков, устарели.} Звук и видео в звонках не проходят, пока адреса не обновлены.|Пересчитать адреса для звонков и перезапустить сервер звонков (идущие звонки переподключатся сами). Помощник делает это и сам через 5–10 минут после смены адреса" ;;
     reverify) echo "Нужна повторная проверка работоспособности|${REPAIR_DETAIL:-После последнего изменения полная проверка не выполнялась.} Состояние системы неизвестно.|Запустить полную проверку" ;;
   esac
+}
+
+# Адрес сервера в его сети сменился (переезд в другую сеть, DMZ, новый DHCP): LIVEKIT_NODE_IP больше нет на интерфейсах
+repair_detect_media_address() {
+  [ -r "${ENV_FILE:-}" ] || return 1
+  local r; r="$(python3 -I "$REPO_ROOT/scripts/medianet.py" stale --env "$ENV_FILE" 2>/dev/null)" || return 1
+  REPAIR_DETAIL="В настройках адрес ${r%% *}, а у сервера теперь ${r#* }."
+  return 0
 }
 
 _repair_dir_owner() { stat -c '%u' "$1" 2>/dev/null || echo x; }
@@ -215,6 +226,12 @@ repair_apply_nginx_site() {
   "$REPO_ROOT/scripts/install.sh" --profile "${INSTALL_PROFILE:-standalone}" --env "$ENV_FILE" --from nginx || return 1
 }
 
+repair_apply_media_address() {
+  "$REPO_ROOT/scripts/medianet.sh" apply --env "$ENV_FILE" || true      # код проверки после перезапуска учитывает и проброс портов — итог по факту ниже
+  if sip_enabled; then ( sanitize_project_env; load_env "$ENV_FILE"; dc up -d --no-build livekit-sip ) || warn "Служба телефонии не перезапущена: адрес для SIP обновится при её перезапуске"; fi
+  ! repair_detect_media_address
+}
+
 repair_apply_sysctl() { "$REPO_ROOT/scripts/tune-kernel.sh" --env "$ENV_FILE" --apply --yes && ! repair_detect_sysctl; }
 
 repair_apply_prereq_missing() { prereq_install_all standalone && prereq_verify standalone >/dev/null; }
@@ -271,6 +288,7 @@ repair_manual() {
     prereq_missing) echo "Нет доступа к репозиториям пакетов — установите программы из списка выше вручную и повторите." ;;
     deploy_incomplete|image_commit) echo "Причина и этап — в отчёте обновления (раздел «Обновления»); устраните её и запустите исправление или обновление снова (повтор безопасен)." ;;
     migrations) echo "Миграция не применилась; резервная копия базы — в каталоге резервных копий. Причина — в журнале выше; после её устранения повторите." ;;
+    media_address) echo "Адрес задаётся в .env (LIVEKIT_NODE_IP); пересчёт вручную — scripts/medianet.sh apply." ;;
     sip_enable|sip_disable) echo "Причина — в журнале службы livekit-sip (scripts/logs.sh livekit-sip)." ;;
     *) echo "Строки с ошибками в журнале выше называют компонент и причину." ;;
   esac

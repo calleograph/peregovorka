@@ -129,7 +129,7 @@ async def addin_login(request: Request, body: dict = Body(...), db: AsyncSession
     Те же проверки, что у обычного входа: ограничение попыток, CAPTCHA, правила допуска, аудит. Если нужен второй фактор, его настройка или смена пароля — ответ 409
     `browser_required`: панель предлагает продолжить вход в окне (`/outlook/auth.html`), где эти шаги проходят как в браузере."""
     origin = request.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, request.app.state.settings):
+    if origin is not None and not origin_allowed(origin, request.app.state.settings, request.headers.get("host")):
         raise HTTPException(status_code=403, detail="Недопустимый Origin")
     cfg = await _cfg(request, db)
     if not cfg.enabled:
@@ -199,7 +199,7 @@ async def create_meeting(request: Request, body: dict = Body(...), db: AsyncSess
                       action="outlook.create" if created else "outlook.occurrence" if instance and room.recurring else "outlook.sync",
                       details={"start": room.scheduled_start.isoformat(), "end": room.scheduled_end.isoformat(), "recurring": room.recurring})
     await db.commit()
-    return _out(room, ol.public_url(s.settings.app_public_url, cfg), cfg, created)
+    return _out(room, ol.public_url(request.app.state.selfaddr.base, cfg), cfg, created)
 
 
 @router.get("/me")
@@ -273,7 +273,7 @@ async def by_key(key: str, request: Request, db: AsyncSession = Depends(get_db))
     room = await ol.find_by_key(db, su.user_id, key) if ol.KEY_RE.match(key) else None
     if room is None:
         raise HTTPException(status_code=404, detail="Связанной конференции нет.")
-    return _out(room, ol.public_url(request.app.state.settings.app_public_url, cfg), cfg)
+    return _out(room, ol.public_url(request.app.state.selfaddr.base, cfg), cfg)
 
 
 @router.post("/meetings/{room_id}/guest-link")
@@ -307,7 +307,7 @@ async def guest_link(room_id: uuid.UUID, request: Request, body: dict = Body(...
                       ip=client_ip(request), details={"room": room.slug, "guests_disconnected": kicked})
     await db.commit()
     await db.refresh(room)
-    return _out(room, ol.public_url(request.app.state.settings.app_public_url, cfg), cfg)
+    return _out(room, ol.public_url(request.app.state.selfaddr.base, cfg), cfg)
 
 
 @router.patch("/meetings/{room_id}")
@@ -327,7 +327,7 @@ async def update_meeting(room_id: uuid.UUID, request: Request, body: dict = Body
         await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="outlook.reschedule", target_type="room", target_id=str(room.id), ip=client_ip(request),
                           details={"start": room.scheduled_start.isoformat(), "end": room.scheduled_end.isoformat()})
         await db.commit()
-    return _out(room, ol.public_url(request.app.state.settings.app_public_url, cfg), cfg)
+    return _out(room, ol.public_url(request.app.state.selfaddr.base, cfg), cfg)
 
 
 @router.delete("/meetings/{room_id}", status_code=204)
@@ -365,7 +365,7 @@ async def public_info(code: str, request: Request, db: AsyncSession = Depends(ge
 
 # ------------------------------------------------------------------------------------------------ публичный центр установки (без входа)
 def _public_base(request: Request, cfg) -> str:
-    return ol.public_url(request.app.state.settings.app_public_url, cfg)
+    return ol.public_url(request.app.state.selfaddr.base, cfg)
 
 
 @router.get("/center")
@@ -448,7 +448,7 @@ async def manifest(request: Request, db: AsyncSession = Depends(get_db)):
     """Манифест надстройки для установки администратором (в нём нет секретов; отдаётся только при включённой интеграции)."""
     cfg = await _cfg(request, db)
     s = request.app.state.settings
-    base = ol.public_url(s.app_public_url, cfg)
+    base = ol.public_url(request.app.state.selfaddr.base, cfg)
     if not cfg.enabled or not base.startswith("https://"):
         raise HTTPException(status_code=404, detail="Интеграция выключена или не задан публичный HTTPS-адрес.")
     return Response(ol.manifest_xml(base, s.app_version, sync_on_send=cfg.effective_sync_on_send, officejs=cfg.officejs_source), media_type="application/xml", headers={"Content-Disposition": 'attachment; filename="peregovorka-outlook-manifest.xml"', "Cache-Control": "no-store"})

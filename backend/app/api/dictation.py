@@ -50,7 +50,7 @@ async def _send(ws: WebSocket, **msg) -> None:
 async def dictation(ws: WebSocket):
     app = ws.app
     origin = ws.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, app.state.settings):
+    if origin is not None and not origin_allowed(origin, app.state.settings, ws.headers.get("host")):
         await ws.close(code=4403)
         return
     sid_cookie = ws.cookies.get(app.state.settings.cookie_name)

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..services.selfaddr import livekit_url
 from ..services import asr_state
 from ..services import captcha
 from ..services.audit import audit_now
@@ -142,7 +143,7 @@ async def _e2ee(request: Request, meeting_id):
 def _guest_join_out(request: Request, result, room_dto, screen, guest_token: str, display_name: str, asr_ready: bool, e2ee=None, idle_end: str = "standard") -> GuestJoinOut:
     settings = request.app.state.settings
     return GuestJoinOut(
-        meeting_id=result.meeting.id, room=room_dto, livekit_url=settings.livekit_public_url, livekit_room=result.meeting.livekit_room,
+        meeting_id=result.meeting.id, room=room_dto, livekit_url=livekit_url(settings, request.headers), livekit_room=result.meeting.livekit_room,
         token=result.token, identity=result.identity, recording=result.meeting.record_audio, transcription=result.meeting.transcription_enabled,
         asr_ready=asr_ready, client=build_client_config(result.room, screen, result, guest=True, idle_end=idle_end),
         guest_token=guest_token, guest_id=str(result.guest.id), display_name=display_name, e2ee=e2ee, started_at=result.meeting.started_at)

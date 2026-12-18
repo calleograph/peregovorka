@@ -67,7 +67,7 @@ def _origin_ok(request: Request) -> bool:
     origin = request.headers.get("origin")
     if origin is None:
         return True  # не браузерный запрос; CSRF-токен всё равно обязателен
-    if origin_allowed(origin, settings):
+    if origin_allowed(origin, settings, request.headers.get("host")):
         return True
     log.warning("Origin отклонён", extra={"origin": origin[:200], "path": request.url.path})
     return False

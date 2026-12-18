@@ -124,7 +124,7 @@ async def enroll_code(request: Request, body: dict = Body(default={}), su: Sessi
     await request.app.state.redis.set(f"signing:enroll:{_hash(code)}", json.dumps({"name": name, "by": str(su.user_id)}), ex=ENROLL_TTL)
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="signing.enroll_code", target_type="signing_agent", target_id=name, ip=client_ip(request))
     await db.commit()
-    return JSONResponse({"code": code, "expires_in": ENROLL_TTL, "server": request.app.state.settings.public_origin}, headers=_NO_STORE)
+    return JSONResponse({"code": code, "expires_in": ENROLL_TTL, "server": request.app.state.selfaddr.origin}, headers=_NO_STORE)
 
 
 @router.delete("/admin/signing/agents/{agent_id}")
@@ -267,7 +267,7 @@ async def create_build(request: Request, body: dict = Body(...), su: SessionUser
         raise HTTPException(status_code=422, detail="Недопустимая политика обновлений или автозапуска")
     params = {"version": version, "org_name": org, "server_url": server, "types": types, "update_policy": upd, "autostart": autostart,
               "allow_add": bool(body.get("allow_add")), "thumbprint": cert.thumbprint, "cert_kind": cert.kind,
-              "update_url": f"{request.app.state.settings.public_origin}/api/v1/desktop/channel/update.json" if upd == "channel" else ""}
+              "update_url": f"{request.app.state.selfaddr.origin}/api/v1/desktop/channel/update.json" if upd == "channel" else ""}
     j = await _job(request, db, su, "build", agent, params, cert)
     return _job_view(j)
 
@@ -541,7 +541,7 @@ async def _channel_state(request: Request, db: AsyncSession) -> dict:
     except (OSError, ValueError):
         pass
     return {"feed_url": s.feed_url, "pubkeys": s.pubkeys, "published": meta or None,
-            "client_url": f"{request.app.state.settings.public_origin}/api/v1/desktop/channel/update.json"}
+            "client_url": f"{request.app.state.selfaddr.origin}/api/v1/desktop/channel/update.json"}
 
 
 @router.post("/admin/signing/channel/check")

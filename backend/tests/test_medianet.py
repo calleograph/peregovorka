@@ -258,3 +258,23 @@ def test_docker_bridge_addresses_are_not_the_server_lan_address(monkeypatch):
     assert ips == ["127.0.0.1", "10.0.0.5"] and src == "10.0.0.5"
     ch, msgs = cli.fix_lan({"LIVEKIT_NODE_IP": "172.16.48.7", "LIVEKIT_PUBLIC_IP": "auto"}, legacy=False)
     assert ch == {"LIVEKIT_NODE_IP": "10.0.0.5"}, "адрес моста Docker заменяется адресом маршрута по умолчанию"
+
+
+def test_host_cli_stale_reports_only_an_address_gone_from_the_interfaces(tmp_path):
+    import shutil
+    import pytest
+    if not shutil.which("ip"):
+        pytest.skip("нет команды ip")
+    route = subprocess.run(["ip", "route", "get", "1.1.1.1"], capture_output=True, text=True).stdout.split()
+    if "src" not in route:
+        pytest.skip("нет маршрута по умолчанию")
+    src = route[route.index("src") + 1]
+    env = tmp_path / ".env"
+
+    def stale(node_ip):
+        env.write_text(f"LIVEKIT_NODE_IP={node_ip}\n")
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "medianet.py"), "stale", "--env", str(env)], capture_output=True, text=True, timeout=60)
+    moved = stale("192.0.2.10")                                    # адрес до переезда: на интерфейсах его нет
+    assert moved.returncode == 0 and moved.stdout.split() == ["192.0.2.10", src]
+    same = stale(src)
+    assert same.returncode == 1 and same.stdout == ""

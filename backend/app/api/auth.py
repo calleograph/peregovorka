@@ -35,10 +35,10 @@ def _me(su: SessionUser) -> MeOut:
 async def login(body: LoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     settings = request.app.state.settings
     origin = request.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, settings):
+    if origin is not None and not origin_allowed(origin, settings, request.headers.get("host")):
         log.warning("Origin отклонён", extra={"origin": origin[:200], "path": "/auth/login", "expected": settings.app_public_url})
         # адрес установки — не секрет (он же в письмах и ссылках); проверку Origin это не ослабляет
-        raise HTTPException(status_code=403, detail=f"Недопустимый Origin. Откройте приложение по адресу {settings.app_public_url.rstrip('/')} (вход по IP, localhost или через туннель отклоняется защитой; дополнительный адрес администратор добавляет в ALLOWED_ORIGINS).")
+        raise HTTPException(status_code=403, detail=f"Недопустимый Origin. Откройте приложение по адресу {settings.app_public_url.rstrip('/')} или по другому имени этого сервера через HTTPS (вход по http, по IP, с localhost или через туннель отклоняется защитой; такой адрес администратор добавляет в ALLOWED_ORIGINS).")
     ip = client_ip(request)
     verdict = await login_gate(request, body.login, ip)     # блокировки, лимит запросов и CAPTCHA — по серверным счётчикам (запись, адрес, пара, общая интенсивность), не по cookie
     journal = request.app.state.journal
@@ -91,6 +91,7 @@ async def _open_session(request: Request, response: Response, db: AsyncSession, 
             request.app.state.enrichment.spawn(result.user.id)
     except Exception:  # noqa: BLE001
         pass
+    await request.app.state.selfaddr.note(request.headers.get("origin"), request.headers.get("host"))     # новый адрес сервера — в «Сетевую доступность»
     response.set_cookie(
         settings.cookie_name, result.session_id, httponly=True, secure=settings.cookie_secure,
         samesite="lax", path="/",
@@ -108,7 +109,7 @@ class TotpLoginIn(BaseModel):
 async def login_totp(body: TotpLoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """Второй шаг входа: код из приложения-аутентификатора или резервный код."""
     origin = request.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, request.app.state.settings):
+    if origin is not None and not origin_allowed(origin, request.app.state.settings, request.headers.get("host")):
         raise HTTPException(status_code=403, detail="Недопустимый Origin")
     ip = client_ip(request)
     ua = parse_client(request.headers.get("user-agent"))
@@ -135,7 +136,7 @@ class FreeSlotIn(BaseModel):
 async def login_free_slot(body: FreeSlotIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """После ответа 409 `session_limit`: завершить выбранную пользователем сессию и войти. Остальные устройства продолжают работать."""
     origin = request.headers.get("origin")
-    if origin is not None and not origin_allowed(origin, request.app.state.settings):
+    if origin is not None and not origin_allowed(origin, request.app.state.settings, request.headers.get("host")):
         raise HTTPException(status_code=403, detail="Недопустимый Origin")
     ip = client_ip(request)
     try:

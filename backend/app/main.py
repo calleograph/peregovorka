@@ -243,6 +243,8 @@ def create_app(
         app.state.db_stats = db_stats
         app.state.health_engine = health_engine
         app.state.redis = redis
+        from .services.selfaddr import SelfAddress  # noqa: PLC0415
+        app.state.selfaddr = SelfAddress(settings, redis)                 # адрес сервера для ссылок и адреса входа при смене домена (services/selfaddr.py)
         protocols.redis = redis                           # реестр живых заданий (протоколы, карты): ход, отмена и «сироты» — во всех процессах
         app.state.event_hub = EventHub(redis)             # единый подписчик Redis для всех WebSocket (services/events.py)
         app.state.event_hub.start()
@@ -339,7 +341,7 @@ def create_app(
         meetings_svc.on_ended_extra = lambda mid: protocols.spawn(app.state.sip_routing.on_meeting_ended(mid), f"sip-end-{mid}")
         app.state.profiles = profiles
         mail = MailService(settings_svc, ca)
-        delivery = DeliveryService(bg_sm, settings_svc, mail, protocols, directory, settings.link_base, journal)
+        delivery = DeliveryService(bg_sm, settings_svc, mail, protocols, directory, lambda: app.state.selfaddr.base, journal)
         delivery.redis = redis
         protocols.after_finalize = delivery.run_auto
         async def _sync_audit(db, *, actor, action, target_id, details):
@@ -408,6 +410,7 @@ def create_app(
             tasks.append(asyncio.create_task(app.state.allownets.run(settings_svc, session_maker), name="allownets"))  # доверенные подсети (security/allownets.py)
             tasks.append(asyncio.create_task(_config_sync(bg_sm, directory), name="config-sync"))                       # каталог и ключи шифрования: изменения других процессов
             tasks.append(asyncio.create_task(app.state.policies.run(settings_svc, session_maker, redis), name="waf-policies"))  # WAF и список заблокированных адресов (security/wafcfg.py)
+            tasks.append(asyncio.create_task(app.state.selfaddr.run(), name="selfaddr"))                                 # основной адрес в DNS: ссылки от живого адреса
         if start_workers:
             app.state.secevents.start()                                                                              # запись событий безопасности пачками
         journal.start()

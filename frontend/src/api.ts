@@ -1024,7 +1024,9 @@ export interface SecOverview { protection: { login_protection: boolean; captcha_
   blocked_now: number; failed_logins_24h: number; login_blocked_24h: number; captcha_shown_24h: number; captcha_passed_24h: number; denied_net_24h: number; waf_hits_24h: number; top_rules: { rule: string; count: number }[]; attention: string[] }
 export interface WafRule { id: string; title: string; blurb: string; verified: boolean; mode: "inherit" | "off" | "observe" | "block"; observed_24h: number; blocked_24h: number; last_seen: string | null }
 export interface WafState { mode: "off" | "observe" | "protect"; probe_threshold: number; probe_block_minutes: number; exclude_paths: string; exclude_ips: string; rules: WafRule[] }
-export interface NetworkInfo { variant: string[]; rules: NetRule[]; local_only: { proto: string; port: string; component: string; purpose: string; reachable: string; bind?: string }[]; warnings: string[]; limits: string[]; public_host: string; node_ip: string; generated_at: number }
+/** Адреса сервера (backend/app/services/selfaddr.py): основной, адрес для ссылок сейчас и адреса входа, которых нет в настройках. */
+export interface NetworkAddresses { configured: string; links: string; state: "ok" | "gone" | "unknown"; checked_at: number; seen: { origin: string; last_login: number }[] }
+export interface NetworkInfo { addresses?: NetworkAddresses; variant: string[]; rules: NetRule[]; local_only: { proto: string; port: string; component: string; purpose: string; reachable: string; bind?: string }[]; warnings: string[]; limits: string[]; public_host: string; node_ip: string; generated_at: number }
 /** Медиасоединения (ICE): режим, адреса для клиентов, проброс портов и проверки (backend/app/services/medianet.py). */
 export interface MediaNetCheck { id: string; title: string; status: "ok" | "warn" | "fail" | "unknown"; detail: string; action: string }
 export interface MediaNet {

@@ -85,7 +85,7 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
     """Проверки готовности: включено ли, HTTPS-адрес, сертификат, доступность API и файлов надстройки, манифест, сверка."""
     cfg = await _cfg(request, db)
     st = request.app.state
-    base = ol.public_url(st.settings.app_public_url, cfg)
+    base = ol.public_url(request.app.state.selfaddr.base, cfg)
     checks: list[dict] = []
 
     def add(key: str, title: str, ok: bool | None, message: str) -> None:
@@ -163,7 +163,7 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
 async def meetings(request: Request, limit: int = 100, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     """История созданных из Outlook конференций (новые сверху)."""
     cfg = await _cfg(request, db)
-    base = ol.public_url(request.app.state.settings.app_public_url, cfg)
+    base = ol.public_url(request.app.state.selfaddr.base, cfg)
     rooms = (await db.execute(select(Room).where(Room.scheduled_start.is_not(None)).order_by(Room.created_at.desc()).limit(max(1, min(limit, 500))))).scalars().all()
     live = set((await db.execute(select(Meeting.room_id).where(Meeting.ended_at.is_(None)))).scalars().all()) if rooms else set()
     return {"items": [{"id": str(r.id), "name": r.name, "organizer": r.created_by_name, "organizer_email": r.outlook_organizer, "start": r.scheduled_start, "end": r.scheduled_end,
@@ -177,7 +177,7 @@ async def package(request: Request, su: SessionUser = Depends(require_admin), db
     """ZIP: манифест этого сервера, инструкции и сценарии PowerShell для администратора Exchange."""
     cfg = await _cfg(request, db)
     st = request.app.state
-    base = ol.public_url(st.settings.app_public_url, cfg)
+    base = ol.public_url(request.app.state.selfaddr.base, cfg)
     if not base.startswith("https://"):
         raise HTTPException(status_code=409, detail="Пакет нельзя создать: нужен публичный HTTPS-адрес (Outlook не принимает надстройки по HTTP). Задайте его в настройках интеграции.")
     data = build_package(base, st.settings.app_version, cfg)

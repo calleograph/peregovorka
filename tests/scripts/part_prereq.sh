@@ -104,6 +104,26 @@ t "исправление: диагностика → причина → исп�
 t "исправление: проблема осталась после исправления — ошибка и что делать вручную" bash -c 'r="$(rpa stays)"; grep -q "Проблема осталась после исправления: мало буферов" <<<"$r" && grep -q "администратор хоста" <<<"$r" && grep -q "rc=1" <<<"$r"'
 t "исправление: исправить не удалось — объяснение и ручные шаги" bash -c 'r="$(rpa applyfail)"; grep -q "Исправить автоматически не удалось" <<<"$r" && grep -q "rc=1" <<<"$r"'
 t "исправления: для каждого ID есть ручные шаги на случай неудачи" bash -c 'source "$1/scripts/lib/repairlib.sh"; for i in "${REPAIR_IDS[@]}"; do [ -n "$(repair_manual "$i")" ] || exit 1; done' _ "$ROOT"
+# Смена адреса сервера (переезд в другую сеть): помощник исправляет адреса медиа сам — после подтверждения второй проверкой и один раз на одну и ту же смену
+mkdir -p "$TMP/ar/state"
+ar() { bash -c 'eval "$(sed -n "/^auto_repair()/,/^}/p" "$1/scripts/updater.sh")"; REPAIR_AUTO=(media_address); DATA_ROOT="$2"; fresh_env() { :; }; info() { :; }
+  repair_detect_media_address() { [ -e "$DATA_ROOT/moved" ] || return 1; REPAIR_DETAIL="$(cat "$DATA_ROOT/moved")"; }
+  do_repair() { echo "FIX $1"; }; auto_repair' _ "$ROOT" "$TMP/ar"; }
+t "смена адреса: без смены ничего не делается" eq "$(ar)" ""
+echo "192.0.2.10 → 198.51.100.7" > "$TMP/ar/moved"
+t "смена адреса: первое обнаружение только запоминается (адрес мог пропасть на миг)" eq "$(ar)" ""
+t "смена адреса: подтверждена второй проверкой — исправляется без нажатия" eq "$(ar)" "FIX media_address"
+t "смена адреса: та же смена второй раз не исправляется (неудача остаётся человеку)" eq "$(ar)" ""
+echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null
+t "смена адреса: следующая смена снова исправляется сама" eq "$(ar)" "FIX media_address"
+t "смена адреса: исправление разрешено помощнику и выполняется само" bash -c 'source "$1/scripts/lib/repairlib.sh"; printf "%s\n" "${REPAIR_IDS[@]}" | grep -qx media_address && printf "%s\n" "${REPAIR_AUTO[@]}" | grep -qx media_address && grep -q "auto_repair; last_scan" "$1/scripts/updater.sh"' _ "$ROOT"
+# Плановая смена домена одной командой: .env, адрес LiveKit на том же имени, прежний адрес остаётся разрешённым, backend пересоздаётся без сборки
+RD="$TMP/rd"; mkdir -p "$RD/bin"; printf '#!/bin/sh\necho "docker $*" >> "%s/docker.log"\n' "$RD" > "$RD/bin/docker"; chmod +x "$RD/bin/docker"
+printf 'COMPOSE_PROJECT_NAME=pgtest\nAPP_PUBLIC_URL=https://meet.example.org\nLIVEKIT_PUBLIC_URL=wss://meet.example.org/livekit\nNGINX_SERVER_NAME=meet.example.org\nNGINX_MANAGE=no\nDATA_ROOT=%s/data\n' "$RD" > "$RD/.env"
+t "смена домена: readdress.sh меняет адреса, сохраняет прежний и копию .env, перезапускает backend" bash -c 'PATH="$2/bin:$PATH" "$1/scripts/readdress.sh" https://P.example.net:443 --env "$2/.env" --yes && e="$(cat "$2/.env")" &&
+  grep -qx "APP_PUBLIC_URL=https://p.example.net" <<<"$e" && grep -qx "LIVEKIT_PUBLIC_URL=wss://p.example.net/livekit" <<<"$e" && grep -qx "NGINX_SERVER_NAME=p.example.net" <<<"$e" &&
+  grep -qx "ALLOWED_ORIGINS=https://meet.example.org" <<<"$e" && ls "$2"/.env.before-readdress-* >/dev/null && grep -q "up -d --no-build backend" "$2/docker.log"' _ "$ROOT" "$RD"
+t "смена домена: только HTTPS-адрес без пути" bash -c '! "$1/scripts/readdress.sh" http://p.example.net --env "$2/.env" --yes && ! "$1/scripts/readdress.sh" https://p.example.net/x --env "$2/.env" --yes' _ "$ROOT" "$RD"
 mkdir -p "$PQ/data/updater" "$PQ/data/state"
 t "исправления: каталог данных без нужного владельца/режима обнаруживается" bash -c 'source "$1/scripts/lib/common.sh"; DATA_ROOT="$2/data"; repair_detect_data_dirs && grep -q "recordings" <<<"$REPAIR_DETAIL"' _ "$ROOT" "$PQ"
 t "исправления: repairs.json — корректный JSON с тремя фразами" bash -c 'source "$1/scripts/lib/common.sh"; DATA_ROOT="$2/data"; INSTALL_PROFILE=shared-host; repair_scan; repair_json > "$2/repairs.json"; grep -q "\"items\":\[" "$2/repairs.json" && grep -q "\"meaning\"" "$2/repairs.json"; if [ -n "$3" ]; then "$3" -c "import json,sys; d=json.load(open(sys.argv[1], encoding=\"utf-8\")); assert d[\"items\"][0][\"fix\"]" "$2/repairs.json"; fi' _ "$ROOT" "$PQ" "${PYJ:-}"

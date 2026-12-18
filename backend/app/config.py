@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import ipaddress
+import re
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
@@ -67,6 +68,9 @@ class Settings(BaseSettings):
     # Дополнительные адреса, с которых открывают приложение через внешний reverse proxy (через запятую, вида https://хост[:порт]).
     # Основной адрес — APP_PUBLIC_URL; проверка Origin остаётся включённой, список лишь расширяет её.
     allowed_origins: str = ""
+    # Страница, открытая по HTTPS с того же имени, на которое пришёл запрос, принимается без записи в списки выше: новый адрес сервера
+    # (смена домена) начинает работать сразу. STRICT_ORIGINS=1 — только APP_PUBLIC_URL и ALLOWED_ORIGINS, как раньше.
+    strict_origins: bool = False
 
     # --- PostgreSQL (database_url имеет приоритет — удобно для тестов)
     database_url: str | None = None
@@ -246,12 +250,28 @@ def normalize_origin(url: str) -> str:
     return f"{scheme}://{host}"
 
 
-def origin_allowed(origin: str, settings: Settings) -> bool:
+_HOST_RE = re.compile(r"[A-Za-z0-9.\-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5})?")
+
+
+def same_origin_https(origin: str, host: str | None) -> bool:
+    """Origin — это HTTPS-адрес с тем же именем и портом, что в заголовке Host запроса: страница открыта с самого сервера, по любому имени.
+    Межсайтовым такой запрос не бывает, а подставить чужое имя (DNS rebinding) не даёт TLS: сертификат сервера не подходит к чужому имени.
+    Поэтому только HTTPS; по HTTP — лишь адреса из настроек."""
+    if not host or not _HOST_RE.fullmatch(host.strip()):
+        return False
+    o = normalize_origin(origin)
+    return o.startswith("https://") and o == normalize_origin("https://" + host.strip())
+
+
+def origin_allowed(origin: str, settings: Settings, host: str | None = None) -> bool:
+    """host — заголовок Host запроса: с ним принимается и страница с того же адреса по HTTPS (same_origin_https), если не задан STRICT_ORIGINS."""
     parts = urlsplit(origin.strip())
     if parts.path not in ("", "/") or parts.query or parts.fragment:   # браузер присылает только схему, хост и порт
         return False
     normalized = normalize_origin(origin)
-    return bool(normalized) and normalized in settings.allowed_origin_set
+    if bool(normalized) and normalized in settings.allowed_origin_set:
+        return True
+    return not settings.strict_origins and same_origin_https(origin, host)
 
 
 @lru_cache
