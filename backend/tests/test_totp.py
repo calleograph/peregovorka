@@ -196,3 +196,33 @@ def test_policy_groups_accept_dn_with_commas(client):
     client.headers.pop("X-CSRF-Token", None)
     out = client.post("/api/v1/auth/login", json={"login": "alice", "password": "alice-pass"}).json()      # alice входит в staff
     assert out["must_enroll_totp"] is True
+
+
+def test_policy_by_category_guests_never_and_local_admin_by_choice():
+    """Кому второй фактор обязателен: группы каталога — по списку, локальный администратор — только если отмечено, все — при «all».
+    Гостей и зрителей трансляций политика не касается: у них нет учётной записи и входа через /auth (проверяет живой сценарий scenario_public_access.py)."""
+    from app.auth.service import totp_required
+    from app.services.settings import AuthSecuritySettings
+
+    fin = "cn=finance,ou=groups,dc=corp,dc=test"
+    g = AuthSecuritySettings(totp_policy="groups", totp_groups=fin)
+    assert totp_required(g, is_admin=False, groups=["CN=Finance,OU=Groups,DC=corp,DC=test"]) is True
+    assert totp_required(g, is_admin=True, groups=[]) is False, "администратор вне списка групп — по желанию"
+    assert totp_required(g, is_admin=True, groups=[], local=True) is False, "локальный администратор — только если отмечено"
+    g = AuthSecuritySettings(totp_policy="groups", totp_groups=fin, totp_local=True)
+    assert totp_required(g, is_admin=True, groups=[], local=True) is True
+    assert totp_required(g, is_admin=False, groups=[]) is False, "флажок локального администратора не включает остальных"
+    assert totp_required(AuthSecuritySettings(totp_policy="all"), is_admin=False, groups=[], local=True) is True
+    assert totp_required(AuthSecuritySettings(totp_policy="optional", totp_local=True), is_admin=True, groups=[], local=True) is False
+
+
+def test_policy_groups_with_local_admin_forces_enrollment_on_local_login(client, directory):
+    """Локальный администратор (вход без каталога) при политике «Выбранные группы» с отметкой «и локальному администратору» сначала подключает приложение."""
+    from .test_local_admin_ldap import make_local_admin  # noqa: PLC0415
+
+    make_local_admin(client, must_change=False)
+    _policy(client, totp_policy="groups", totp_groups="cn=finance,ou=groups,dc=corp,dc=test", totp_local=True)
+    client.cookies.clear()
+    client.headers.pop("X-CSRF-Token", None)
+    r = client.post("/api/v1/auth/login", json={"login": "admin", "password": "Qm4-Rt8w-Yn2k-Bd6x"})
+    assert r.status_code == 200 and r.json()["must_enroll_totp"] is True

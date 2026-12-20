@@ -106,10 +106,10 @@ class LoginResult:
     backup_used: bool = False
 
 
-def totp_required(cfg, *, is_admin: bool, groups) -> bool:
-    """Обязательна ли двухфакторная защита этому пользователю по политике (для off и optional — нет)."""
+def totp_required(cfg, *, is_admin: bool, groups, local: bool = False) -> bool:
+    """Обязательна ли двухфакторная защита этому пользователю по политике (для off и optional — нет). `local` — локальная учётная запись (без каталога)."""
     p = cfg.totp_policy
-    return p == "all" or (p == "admins" and is_admin) or (p == "groups" and bool(cfg.group_set() & {g.lower() for g in groups}))
+    return p == "all" or (p == "admins" and is_admin) or (p == "groups" and (bool(cfg.group_set() & {g.lower() for g in groups}) or (local and bool(getattr(cfg, "totp_local", False)))))
 
 
 class AuthService:
@@ -192,7 +192,7 @@ class AuthService:
         cfg = await self._totp_cfg(db)
         on = cfg is not None and cfg.totp_policy != "off"
         if not open_session:
-            need = "totp" if on and user.totp_enabled and user.totp_secret_enc else "totp_setup" if on and totp_required(cfg, is_admin=is_admin, groups=groups) and not user.totp_enabled \
+            need = "totp" if on and user.totp_enabled and user.totp_secret_enc else "totp_setup" if on and totp_required(cfg, is_admin=is_admin, groups=groups, local=local) and not user.totp_enabled \
                 else "password_change" if must_change else None
             return LoginResult("", None, user, decision, params=dict(is_admin=is_admin, groups=groups, local=local), needs_browser=need)
         if on and user.totp_enabled and user.totp_secret_enc:
@@ -200,7 +200,7 @@ class AuthService:
             await self._sessions._r.set(f"totp:chal:{_th(token)}", json.dumps({"user_id": str(user.id), "is_admin": is_admin, "groups": groups, "local": local, "must_change": must_change,
                                                                            "ip": ip, "ua": ua[:400]}), ex=CHALLENGE_TTL_S)
             return LoginResult("", None, user, decision, challenge=token)
-        must = bool(on and totp_required(cfg, is_admin=is_admin, groups=groups) and not user.totp_enabled)
+        must = bool(on and totp_required(cfg, is_admin=is_admin, groups=groups, local=local) and not user.totp_enabled)
         sid, data = await self._create_session(user, cfg, dict(is_admin=is_admin, groups=groups, local=local, must_change=must_change, must_totp=must), ip=ip, ua=ua)
         return LoginResult(sid, data, user, decision)
 
@@ -345,7 +345,7 @@ class AuthService:
             pwd = ident.pwd_set or pwd
         cfg = await self._totp_cfg(db)
         on = cfg is not None and cfg.totp_policy != "off"
-        params["must_totp"] = bool(on and totp_required(cfg, is_admin=params["is_admin"], groups=params["groups"]) and not user.totp_enabled)
+        params["must_totp"] = bool(on and totp_required(cfg, is_admin=params["is_admin"], groups=params["groups"], local=params["local"]) and not user.totp_enabled)
         params["trust_born"] = float(rec.get("born") or 0)
         sid, data = await self._create_session(user, cfg, params, ip=ip, ua=ua, free=rec.get("pub") or None)
         days = int(getattr(cfg, "desktop_trust_days", 30)) if cfg is not None else 30

@@ -71,9 +71,10 @@ export default function IpAccessAdmin() {
         </label>
         <p className="muted small" style={{ margin: "4px 0 0" }}>При включении запускается пробный срок {st.trial_minutes} мин: вы должны подтвердить настройку из разрешённой сети, иначе ограничение выключится само. Аварийное выключение с консоли сервера: <code>scripts/security-reset.sh</code>.</p>
         <div className="row" style={{ marginTop: 10, flexWrap: "wrap", gap: 16 }}>
-          <label className="check"><input type="checkbox" checked={st.exempt_guests} disabled={busy} onChange={(e) => void api.admin.ipAccessSettings({ exempt_guests: e.target.checked }).then(setSt).catch((x) => setErr((x as ApiError).message))} /> <span>Не ограничивать гостевые ссылки (гости приходят из любых сетей)</span></label>
+          <label className="check"><input type="checkbox" checked={st.exempt_guests} disabled={busy} onChange={(e) => void api.admin.ipAccessSettings({ exempt_guests: e.target.checked }).then(setSt).catch((x) => setErr((x as ApiError).message))} /> <span>Не ограничивать гостей и зрителей трансляций (у них нет учётной записи, приходят из любых сетей)</span></label>
           <label className="check"><input type="checkbox" checked={st.exempt_public_api} disabled={busy} onChange={(e) => void api.admin.ipAccessSettings({ exempt_public_api: e.target.checked }).then(setSt).catch((x) => setErr((x as ApiError).message))} /> <span>Не ограничивать публичный API (у ключей свои списки адресов)</span></label>
         </div>
+        {st.enabled && !st.exempt_guests && <p className="alert warn small" style={{ margin: "8px 0 0" }}>Гости по ссылке, приглашённые из календаря и зрители трансляций из других сетей не смогут войти: им будет показано «Доступ ограничен».</p>}
       </div>
 
       <div className="card">

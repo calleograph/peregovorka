@@ -12,7 +12,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
 
 from . import waf
-from .allownets import ALWAYS_OPEN, MESSAGE, exempt_path, is_internal
+from .allownets import ALWAYS_OPEN, GUEST_MEETING, MESSAGE, exempt_path, is_internal
 from .ipres import in_nets, ip_key
 
 log = logging.getLogger("app.security.gate")
@@ -34,6 +34,22 @@ def denied_response(path: str):
 def _has_credentials(request: HTTPConnection, cookie_name: str) -> bool:
     h = request.headers
     return bool(request.cookies.get(cookie_name) or h.get("x-guest-token") or h.get("authorization") or h.get("x-api-key"))
+
+
+async def _guest_in_meeting(app, scope, request: HTTPConnection, path: str) -> bool:
+    """Гость во встрече извне при «гости и зрители не ограничиваются». WebSocket `/api/v1/ws?guest=1` принимает только гостевой токен (первым сообщением).
+    HTTP — только запросы встречи с действующим неотозванным гостевым токеном; cookie сотрудника из такого запроса убирается: гостевой токен не открывает
+    учётную запись сотрудника снаружи разрешённых сетей."""
+    if scope["type"] == "websocket":
+        return path == "/api/v1/ws" and request.query_params.get("guest") == "1"
+    token = request.headers.get("x-guest-token", "")
+    if not token or not path.startswith(GUEST_MEETING):
+        return False
+    g = await app.state.guest_sessions.get(token)
+    if g is None or await app.state.redis.exists(f"guest:revoked:{g.guest_id}"):
+        return False
+    scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"cookie"]
+    return True
 
 
 class SecurityGate:
@@ -84,7 +100,8 @@ class SecurityGate:
         ip = client_ip(request)
         ipk = ip_key(ip)
         # 1. доверенные подсети
-        if restricting and not path.startswith(ALWAYS_OPEN) and not exempt_path(path, allow.policy) and not allow.allowed(ip):
+        if restricting and not path.startswith(ALWAYS_OPEN) and not exempt_path(path, allow.policy) and not allow.allowed(ip) \
+                and not (allow.policy.exempt_guests and await _guest_in_meeting(app, scope, request, path)):
             return await self._deny(app, scope, ip, path, "access_denied_net", "allowed_networks", "адрес вне разрешённых подсетей")
         has_cred = _has_credentials(request, self.settings.cookie_name)
         # 2. заблокированный адрес: анонимные запросы не принимаются (вошедших пользователей не отключаем)

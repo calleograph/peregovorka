@@ -94,7 +94,7 @@ async def status(request: Request, su: SessionUser = Depends(require_user), db: 
     cfg, user = await _cfg(request, db), await _user(db, su)
     left = (await db.execute(select(func.count()).select_from(UserBackupCode).where(UserBackupCode.user_id == user.id, UserBackupCode.used_at.is_(None)))).scalar_one()
     return {"available": cfg.totp_policy != "off" and request.app.state.settings_svc.box is not None, "policy": cfg.totp_policy, "enabled": user.totp_enabled,
-            "required": cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups), "backup_left": left if user.totp_enabled else 0,
+            "required": cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local), "backup_left": left if user.totp_enabled else 0,
             "enabled_at": user.totp_enabled_at}
 
 
@@ -143,7 +143,7 @@ async def disable(body: PasswordCodeIn, request: Request, su: SessionUser = Depe
     cfg, user = await _cfg(request, db), await _user(db, su)
     if not user.totp_enabled:
         return
-    if cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups):
+    if cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local):
         raise HTTPException(status_code=403, detail="Политика безопасности требует двухфакторную аутентификацию: отключить её нельзя.")
     await _reauth(request, db, su, body.password)
     ok, _ = await _code_ok(request, db, su, user, body.code)

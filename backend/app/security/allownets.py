@@ -58,10 +58,17 @@ def is_internal(scope_headers: dict, tcp_peer: str | None, accept_nets: list) ->
     return not scope_headers.get("x-pg-peer") and in_nets(tcp_peer, accept_nets)
 
 
+# Страницы без учётной записи: гостевая ссылка, страница зрителя трансляции, страница конференции из календаря, оформление и документы организации, CAPTCHA.
+# Ничего из этого не открывает данные сотрудников: вход в систему (/auth/) и разделы приложения сюда не входят.
+PUBLIC_PAGES = ("/api/v1/guest/", "/api/v1/captcha/", "/api/v1/live/", "/api/v1/public/", "/api/v1/outlook/public/")
+# Запросы гостя, уже вошедшего во встречу: чат, руки, слово, доска — только с действующим гостевым токеном (проверяет gate_mw)
+GUEST_MEETING = "/api/v1/meetings/"
+
+
 def exempt_path(path: str, pol: Policy) -> bool:
     if path.startswith(ALWAYS_OPEN):
         return True
-    if pol.exempt_guests and (path.startswith("/api/v1/guest/") or path.startswith("/api/v1/captcha/")):
+    if pol.exempt_guests and path.startswith(PUBLIC_PAGES):
         return True
     return bool(pol.exempt_public_api and path.startswith("/api/public/"))
 
