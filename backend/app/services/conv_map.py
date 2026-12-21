@@ -384,6 +384,30 @@ def _attach_items(topics: list[dict], st: dict, clock_offset: int, unassigned: d
         unassigned[kind] = unassigned[kind][:30]
 
 
+SHORT_LINES, SHORT_CHARS, SHORT_SECONDS = 3, 300, 30
+SHORT_TITLE = "Короткий разговор"
+
+
+def short_timeline(lines: list[MapLine]) -> list[dict]:
+    """Короткий разговор (1–3 реплики, до 300 символов, до 30 с), в котором модель не нашла подтверждённых тем: только отрезок шкалы по репликам.
+    Тем, решений и поручений здесь не придумывается; подпись служебная, в память комнаты не попадает (room_memory: timeline_only)."""
+    if not 1 <= len(lines) <= SHORT_LINES or sum(len(m.line.text) for m in lines) > SHORT_CHARS:
+        return []
+    start, end = min(m.rel for m in lines), max(m.end_rel for m in lines)
+    if not 0 < end - start <= SHORT_SECONDS:
+        return []
+    return [{"title": SHORT_TITLE, "summaries": [], "cats": {"general": 1}, "timeline_only": True,
+             "segs": [{"start_s": start, "end_s": end, "first": lines[0].line.idx, "last": lines[-1].line.idx}]}]
+
+
+def label_timeline(data: dict) -> None:
+    for t in data["topics"]:
+        t["basis"] = "code"
+        t["summary"] = "Показан отрезок стенограммы без тематического анализа."
+    if not outcome_facts(data):
+        data["outcome"] = {"text": "Для отдельных тем мало данных. Доступны реплики и время разговора.", "basis": "code"}
+
+
 async def analyse(llm: LlmClient, lines: list[MapLine], *, header: list[str], clock_offset: int, model: str, cache: FactsCache | None = None, limit: int = CHUNK_CHARS,
                   cap: int | None = None, duration_s: int = 0) -> tuple[list[dict], MapRun, Extraction, dict]:
     """Чистая часть конвейера (без базы): реплики → общий этап извлечения → темы с отрезками + проверенные решения/поручения/вопросы. Проверяется тестами с поддельной моделью."""
@@ -397,8 +421,12 @@ async def analyse(llm: LlmClient, lines: list[MapLine], *, header: list[str], cl
     structured = to_structured(merge_items(ext.items))
     keep = [x for k in ("decisions", "tasks", "open_questions") for i in structured.get(k) or [] if (x := to_offset((i.get("source") or {}).get("ts", ""), clock_offset)) is not None]
     cap_topics(groups, run, max_topics(duration_s or max((m.end_rel for m in lines), default=0)), keep)
+    if not groups and not ext.res.failed and not ext.uncovered and not ext.skipped:      # разбор полный, тем нет: у короткого разговора — только шкала
+        groups = short_timeline(lines)
+        if groups:
+            run.warnings.append("Подтверждённых тем нет. Показан отрезок стенограммы.")
     if not groups:
-        raise MapError("Не удалось выделить темы: все ответы модели отвергнуты проверкой")
+        raise MapError("Не удалось выделить подтверждённые темы по репликам стенограммы.")
     if ext.res.failed or ext.uncovered:
         n = sum(u["lines"] for u in ext.uncovered)
         run.warnings.append(f"Не удалось разобрать около {round(100 * n / max(1, len(lines)))}% стенограммы — на карте возможны пропуски (они отмечены на шкале).")
@@ -644,6 +672,8 @@ class MapService:
                 async with self.ps._sm() as db:                  # этап чтения: всё нужное — в обычные объекты, затем сессия закрывается
                     prep = await self._prepare(db, meeting_id, info, carry.get("llm_once"), carry.get("anonymize_choice"))
                 data, meta = await self._compute(prep, info)    # LLM: ни одной транзакции PostgreSQL
+                if meta.get("timeline_only") and carry.get("keep"):          # прежняя карта с темами не заменяется одной шкалой
+                    raise MapError("Новых тем не найдено. Сохранена прежняя карта.")
                 meta.update(requested_at=requested, started_at=started.isoformat(), finished_at=utcnow().isoformat(), llm_once=carry.get("llm_once"), anonymize_choice=carry.get("anonymize_choice"))
                 meta["duration_s"] = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
                 async with self.ps._sm() as db:
@@ -748,6 +778,9 @@ class MapService:
             info["llm_s"] = round((datetime.now(timezone.utc) - t0).total_seconds(), 1)
         data = build_map(meeting, getattr(tz, "key", "UTC"), lines, groups, structured, clock_offset, unprocessed_ranges(ext, lines))
         data["outcome"], outcome_calls = await meeting_outcome(llm, data)
+        timeline_only = bool(groups and groups[0].get("timeline_only"))
+        if timeline_only:
+            label_timeline(data)
         diag = diagnostics(ext, cache, llm=llm)
         st = llm.stats
         res = ext.res
@@ -761,4 +794,6 @@ class MapService:
         privacy = dict(prep["privacy"])
         meta["warnings"] = list(privacy.pop("warnings", None) or []) + meta["warnings"]
         meta.update(privacy)
+        if timeline_only:
+            meta["timeline_only"] = True
         return data, meta

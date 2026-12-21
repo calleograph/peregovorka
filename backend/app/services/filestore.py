@@ -31,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import release
-from ..models import Recording, StorageProfile, utcnow
+from ..models import Protocol, Recording, StorageProfile, utcnow
 from .settings import SettingsError, SettingsService, _StorageTarget, _first_error
 from .storage import LocalStorage, SmbError, SmbStorage, StorageBackend, StorageError, build_storage
 from .volumes import Volumes
@@ -337,6 +337,8 @@ class FileStore:
             raise SettingsError("В этом хранилище лежат вложения чата существующих встреч — удалить его нельзя, пока они не удалены.")
         if (await db.execute(select(Recording.id).where(Recording.export_profile_id == row.id).limit(1))).first():
             raise SettingsError("В этом хранилище лежат записи встреч. Перенесите их на другое хранилище, затем удалите это.")
+        if (await db.execute(select(Protocol.id).where(Protocol.meta["profile"].as_string() == str(row.id)).limit(1))).first():
+            raise SettingsError("В этом хранилище лежат документы встреч (стенограммы, протоколы, переписка). Пока они есть, удалить его нельзя.")
         host = (row.config or {}).get("host_path")
         await db.delete(row)
         await db.commit()
@@ -389,7 +391,11 @@ class FileStore:
         return PrefixedStorage(base, folder, row.id)
 
     async def current_profile(self, db: AsyncSession, area: str) -> uuid.UUID | None:
-        """Профиль, в который сейчас пишутся записи области audio или video (None — старые настройки без профиля)."""
+        """Профиль, в который сейчас пишутся записи области audio или video, или документы (documents); None — старые настройки без профиля."""
+        if area == "documents":
+            d = await self._svc.get(db, "storage")
+            pid = getattr(d, "profile_id", "") if getattr(d, "enabled", False) else ""
+            return uuid.UUID(pid) if pid else None
         a = await self._svc.get(db, "audio_storage")
         pid = getattr(a, "profile_id", "") if getattr(a, "enabled", False) else ""
         if area == "video":

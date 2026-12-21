@@ -99,3 +99,30 @@ def test_0056_moves_settings_off_the_removed_local_model_and_docclean_without_lo
         assert rooms == {"00000000000000000000000000000011": ("on", "inherit"), "00000000000000000000000000000012": ("off", "inherit")}, "наследование при включённом прежнем обезличивании — включено"
         assert conn.exec_driver_sql("SELECT llm_override FROM meetings").scalar() is None
     engine.dispose()
+
+
+def test_0070_keeps_the_archive_table_created_by_the_stand_hotfix(tmp_path):
+    """Стенд 0.91.0 с временным исправлением: таблица уже есть (без индекса), в ней партия с прежними состояниями — миграция её сохраняет."""
+    db = tmp_path / "mig70.db"
+    cfg = _config(db)
+    command.upgrade(cfg, "0069")
+    engine = sa.create_engine(f"sqlite:///{db}")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE storage_material_archive (kind VARCHAR(48) NOT NULL, object_id CHAR(32) NOT NULL, batch_id CHAR(32) NOT NULL, "
+                             "meeting_id CHAR(32) NOT NULL, run_id CHAR(32) NOT NULL, info JSON NOT NULL, actor VARCHAR(300), created_at DATETIME, "
+                             "undone_at DATETIME, undone_by VARCHAR(300), PRIMARY KEY (kind, object_id, batch_id))")
+        conn.exec_driver_sql("INSERT INTO storage_material_archive VALUES ('recording','a1','b1','m1','r1',"
+                             "'{\"identity\": [\"profile:p:audio\", \"d\", \"x.wav\"], \"source\": \"smb\", \"previous\": \"ok\"}','admin','2026-12-21',NULL,NULL)")
+    engine.dispose()
+    command.upgrade(cfg, "head")
+    engine = sa.create_engine(f"sqlite:///{db}")
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT kind, batch_id, info FROM storage_material_archive").all() == [
+            ("recording", "b1", '{"identity": ["profile:p:audio", "d", "x.wav"], "source": "smb", "previous": "ok"}')]
+        assert "ix_storage_material_archive_meeting_id" in {i["name"] for i in sa.inspect(conn).get_indexes("storage_material_archive")}
+    engine.dispose()
+    command.downgrade(cfg, "0069")                     # с партией откат таблицу не удаляет
+    engine = sa.create_engine(f"sqlite:///{db}")
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT count(*) FROM storage_material_archive").scalar() == 1
+    engine.dispose()

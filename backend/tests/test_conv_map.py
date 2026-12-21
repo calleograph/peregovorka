@@ -531,3 +531,36 @@ def test_short_topic_with_a_decision_is_not_folded_into_other_discussions():
     run_ = cm.MapRun()
     cm.cap_topics(groups, run_, cm.MIN_TOPICS, keep_secs=[5])          # решение в самой короткой теме (0–20 с)
     assert any(g["title"] == "Тема 0" for g in groups) and groups[-1]["title"] == "Прочие обсуждения"
+
+
+def test_short_conversation_without_topics_gets_a_timeline_only_and_failures_keep_the_error():
+    """ПГ-011: встреча из двух реплик, модель тем не нашла. Полный разбор — только шкала «Короткий разговор» без придуманных тем; неполный разбор,
+    длинная встреча или ни одного разобранного фрагмента — прежняя ошибка."""
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock, patch
+
+    import pytest
+
+    def ml(i, start, end):
+        return cm.MapLine(Line(i, "13:15:00", 47700, "Участник", "Проверка связи"), start, end, i, "u")
+
+    lines = [ml(0, 12, 16), ml(1, 26, 29)]
+    assert cm.short_timeline(lines)[0]["timeline_only"] and cm.short_timeline(lines)[0]["segs"][0] | {} == {"start_s": 12, "end_s": 29, "first": 0, "last": 1}
+    assert not cm.short_timeline([]) and not cm.short_timeline(lines * 2) and not cm.short_timeline([ml(0, 0, 45)]) and not cm.short_timeline([ml(0, 3, 3)])
+
+    def ext(ok=1, failed=0, skipped=0, uncovered=()):
+        return NS(res=NS(ok_fragments=ok, failed=failed), items=[], uncovered=list(uncovered), skipped=skipped)
+
+    async def go(e, ls):
+        with patch.object(cm, "extract", new=AsyncMock(return_value=e)):
+            return await cm.analyse(None, ls, header=[], clock_offset=0, model="stub")
+
+    groups, run, *_ = asyncio.run(go(ext(), lines))
+    assert groups[0]["title"] == cm.SHORT_TITLE and run.warnings == ["Подтверждённых тем нет. Показан отрезок стенограммы."]
+    for bad, ls in ((ext(ok=0), lines), (ext(failed=1), lines), (ext(skipped=1), lines), (ext(uncovered=[{"lines": 1}]), lines), (ext(), lines * 2)):
+        with pytest.raises(cm.MapError):
+            asyncio.run(go(bad, ls))
+
+    data = {"topics": [{"title": cm.SHORT_TITLE, "summary": "", "basis": "ai"}], "unassigned": {}, "outcome": {"text": "x", "basis": "ai"}}
+    cm.label_timeline(data)
+    assert data["topics"][0]["basis"] == "code" and data["outcome"]["basis"] == "code"

@@ -359,7 +359,7 @@ def _protocol_dict(p: Protocol, with_content: bool = False, can_edit: bool = Fal
          "progress": (p.meta or {}).get("progress"), "coverage": (p.meta or {}).get("coverage"), "limit_s": (p.meta or {}).get("limit_s"),
          "run_started_at": (p.meta or {}).get("run_started_at"), "live": live, "instruction_builtin": bool((p.meta or {}).get("instruction_builtin")),
          # ссылка на выгруженный файл отдаётся, только пока файл есть (по сверке с хранилищем); сам текст всегда в базе
-         "location": (p.meta or {}).get("location") if p.file_state != "missing" else None, "file_state": p.file_state,
+         "location": (p.meta or {}).get("location") if p.file_state not in ("missing", "archived") else None, "file_state": p.file_state,
          "export_files": (p.meta or {}).get("export_files"),
          "timing": {k: (p.meta or {}).get(k) for k in ("requested_at", "started_at", "llm_started_at", "llm_finished_at", "finished_at", "queue_s", "prepare_s", "llm_s", "total_s")},
          # как создан документ: модель, тип API, обезличивание (включено ли, профиль, сколько замен по категориям — без значений), части и повторы, причины остановки
@@ -560,6 +560,8 @@ async def download_recording(meeting_id: uuid.UUID, recording_id: uuid.UUID, req
     rec = await db.get(Recording, recording_id)
     if rec is None or rec.meeting_id != meeting_id:
         raise HTTPException(status_code=404, detail="Запись не найдена")
+    if rec.file_state == "archived":
+        raise HTTPException(status_code=410, detail={"code": "file_archived", "message": "Хранилище с этой записью выведено из работы: запись в архиве, скачать её нельзя."})
     if rec.file_state != "ok":
         raise HTTPException(status_code=410, detail={"code": "file_missing", "message": "Файл записи удалён из хранилища (обнаружено при сверке). Скачать его нельзя."})
     try:

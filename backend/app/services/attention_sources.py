@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from ..models.entities import MailMessage, Recording, StorageSyncRun
 from ..models.base import utcnow
 from .attention import item, source
+from ..auth.directory import ldap_call
 
 LOW_DISK_GB = 5
 
@@ -42,7 +43,7 @@ async def services(app, db) -> list[dict]:
     from ..auth.directory import DirectoryError  # noqa: PLC0415
 
     try:
-        await asyncio.to_thread(st.directory.check_service_account)
+        await ldap_call(st.directory.check_service_account)
     except DirectoryError as exc:
         if exc.code != "not_configured":
             out.append(item("svc.ldap", "critical", "Каталог (LDAP/AD)", f"Нет подключения к каталогу ({exc.code})", "Сотрудники не могут войти; профили не обновляются.",
@@ -133,7 +134,7 @@ async def login_access(app, db) -> list[dict]:
 
     s = app.state.settings
     try:
-        await asyncio.to_thread(app.state.directory.check_service_account)
+        await ldap_call(app.state.directory.check_service_account)
     except DirectoryError as exc:
         if exc.code == "not_configured":
             return []                                               # каталог не подключён — входят только локальные учётные записи

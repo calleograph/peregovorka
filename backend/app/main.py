@@ -347,7 +347,7 @@ def create_app(
         async def _sync_audit(db, *, actor, action, target_id, details):
             await write_audit(db, actor_user_id=None, actor_name=actor, action=action, target_type="storage", target_id=target_id, details=details)
 
-        reconciler = Reconciler(bg_sm, protocols.files, settings.recordings_path, journal, _sync_audit)
+        reconciler = Reconciler(bg_sm, protocols.files, settings.recordings_path, journal, _sync_audit, settings.app_master_key or "")
         app.state.reconciler = reconciler
         from .services.storage_stats import StorageStats  # noqa: PLC0415
         from .services.transfer import TransferService  # noqa: PLC0415

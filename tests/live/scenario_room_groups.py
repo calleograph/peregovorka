@@ -46,8 +46,18 @@ async def main():
         names = [r["name"] for r in staff]
         S.check("alice видит плитку группы", "Отдел продаж" in t and "2 комнаты" in t)
         S.check("комнаты группы не повторяются на главной", all(n not in t for n in names), names)
+        tile = await A.js("(()=>{const a=[...document.querySelectorAll('a.rg')].find(b=>b.textContent.includes('Отдел продаж'));if(!a)return null;"
+                          "const f=a.querySelector('.rc-foot'),c=f&&f.querySelector('.rc-cap'),g=f&&f.querySelector('.rc-go');"
+                          "return {text:a.textContent, gap:c&&g?g.getBoundingClientRect().left-c.getBoundingClientRect().right:-1, h:a.getBoundingClientRect().height,"
+                          "room:document.querySelector('a.rc:not(.rg)')?.getBoundingClientRect().height||0}})()")
+        S.check("плитка группы — ссылка того же вида, что карточка комнаты", tile is not None, str(tile)[:200])
+        S.check("в плитке группы нет плашки «Встреч нет»", tile is not None and "Встреч нет" not in tile["text"])
+        S.check("подвал плитки: «2 комнаты» и «Открыть» разнесены", tile is not None and tile["gap"] > 16, str(tile and tile["gap"]))
+        S.check("высота плитки группы как у карточки комнаты", tile is not None and abs(tile["h"] - tile["room"]) <= 2 if tile and tile["room"] else True, str(tile and (tile["h"], tile["room"])))
+        cal = await A.js("fetch('/api/v1/calendar/status').then(r=>r.json()).then(j=>!!j.available).catch(()=>false)")
+        S.check("кнопка «Календарь» на главной только при включённом календаре", (await A.js("!!document.querySelector('.hero-calendar')")) == cal, f"календарь включён: {cal}")
         await A.shot("main-with-group")
-        await A.js("[...document.querySelectorAll('button.rg')].find(b=>b.textContent.includes('Отдел продаж'))?.click()")
+        await A.js("[...document.querySelectorAll('a.rg')].find(b=>b.textContent.includes('Отдел продаж'))?.click()")
         await asyncio.sleep(1.5)
         t = await A.js(TEXT)
         S.check("группа открылась: шапка и обе комнаты", "Все переговорки" in t and all(n in t for n in names) and "?g=" in await A.js("location.search"))

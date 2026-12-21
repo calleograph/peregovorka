@@ -314,3 +314,32 @@ def test_limited_memory_keeps_latest_events_in_chronological_order(client, monke
     latest = client.get(url).json()
     assert latest["coverage"]["events_truncated"]
     assert sorted(e["at"] for e in latest["events"]) == sorted(e["at"] for e in all_events)[-4:]
+
+
+def test_short_conversation_timeline_does_not_become_a_common_topic_of_different_meetings(client):
+    """«Короткий разговор» — служебная подпись шкалы короткой встречи без тем (ПГ-011): в память комнаты она не попадает и не связывает встречи."""
+    login(client, "root")
+    room = make_room(client)
+    sm = client.app_obj.state.memory.ps._sm
+    rid = uuid.UUID(room["id"])
+
+    async def go():
+        async with sm() as db:
+            for d in (1, 2):
+                st = datetime(2026, 12, 20 + d, 13, tzinfo=timezone.utc)
+                m = Meeting(room_id=rid, livekit_room=f"m-{uuid.uuid4().hex}", started_at=st, ended_at=st + timedelta(minutes=1), finalized_at=st + timedelta(minutes=2))
+                db.add(m)
+                await db.flush()
+                data = {"version": 3, "meeting": {"title": "Планёрка", "started_at": st.isoformat(), "duration_s": 60}, "categories": [], "unassigned": {}, "items_ready": True,
+                        "topics": [{"id": "t1", "title": "Короткий разговор", "ai_title": "Короткий разговор", "summary": "Показан отрезок стенограммы без тематического анализа.",
+                                    "category": "general", "ai_category": "general", "segments": [{"start_s": 12, "end_s": 29}], "basis": "code"}]}
+                db.add(ConversationMap(meeting_id=m.id, status="ready", data=data, meta={"timeline_only": True}))
+            await db.commit()
+    client.portal.call(go)
+    process(client, room["id"])
+
+    async def threads():
+        async with sm() as db:
+            from app.models import RoomThread
+            return (await db.execute(select(RoomThread).where(RoomThread.room_id == rid))).scalars().all()
+    assert client.portal.call(threads) == []

@@ -60,6 +60,9 @@ export default function AutoBackupPanel() {
         <label className="row"><input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Включить копирование по расписанию</label>
         <label>Хранилище (SMB или папка, подпапка ConfigBackups)
           <select value={form.profile_id} onChange={(e) => set("profile_id", e.target.value)}><option value="">— не выбрано —</option>{profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        {profiles.find((p) => p.id === form.profile_id && p.kind === "local" && !p.external_volume) && (
+          <div className="alert warn">Копии будут лежать на диске самого сервера: при отказе диска они пропадут вместе с ним. Для надёжности выберите сетевую папку
+            или отдельный подключённый том. Копия содержит только настройки: база встреч и материалы копируются отдельно.</div>)}
         <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
           <label>Время<input type="time" value={form.time} onChange={(e) => set("time", e.target.value)} /></label>
           <label>Раз в, дней<input type="number" min={1} max={30} value={form.every_days} onChange={(e) => set("every_days", Number(e.target.value))} /></label>

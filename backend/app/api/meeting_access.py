@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import uuid
 from typing import Any
 
@@ -24,6 +23,7 @@ from ..models import Meeting, MeetingGrant, User
 from ..services import roles
 from ..services.access import release_lease
 from ..services.audit import write_audit
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/meetings/{meeting_id}/access", tags=["meeting-access"])
 MAX_GROUP = 300
@@ -77,7 +77,7 @@ async def search(meeting_id: uuid.UUID, request: Request, kind: str = Query(patt
     if not await within_limit(request.app.state.redis, f"rl:accesssearch:{su.user_id}", 120, 600):
         raise HTTPException(status_code=429, detail="Слишком много запросов поиска. Повторите через несколько минут.", headers={"Retry-After": "60"})
     try:
-        hits = await asyncio.to_thread(request.app.state.directory.search, kind, q, 20)
+        hits = await ldap_call(request.app.state.directory.search, kind, q, 20)
     except DirectoryError as exc:
         raise _directory_error(exc) from None
     if kind == "user":
@@ -109,7 +109,7 @@ async def grant_user(meeting_id: uuid.UUID, request: Request, body: dict[str, An
     if user is None:
         hint = None
         try:
-            for h in await asyncio.to_thread(request.app.state.directory.search, "user", str(body.get("sam") or body.get("name") or ""), 20):
+            for h in await ldap_call(request.app.state.directory.search, "user", str(body.get("sam") or body.get("name") or ""), 20):
                 if h["ref"].lower() == ref.lower():
                     hint = h
                     break
@@ -132,7 +132,7 @@ async def group_members(meeting_id: uuid.UUID, request: Request, dn: str = Query
     """Состав группы (для подтверждения массовой выдачи): число людей и первые имена. Сам по себе просмотр группы доступа не выдаёт."""
     await _meeting(db, meeting_id, su)
     try:
-        members = await asyncio.to_thread(request.app.state.directory.members, dn, MAX_GROUP + 1)
+        members = await ldap_call(request.app.state.directory.members, dn, MAX_GROUP + 1)
     except DirectoryError as exc:
         raise _directory_error(exc) from None
     return {"count": min(len(members), MAX_GROUP), "too_many": len(members) > MAX_GROUP, "max": MAX_GROUP, "sample": [m.get("name") or m.get("sam") for m in members[:15]]}
@@ -146,7 +146,7 @@ async def grant_group(meeting_id: uuid.UUID, request: Request, body: dict[str, A
     if not dn or len(dn) > 500:
         raise HTTPException(status_code=422, detail="Выберите группу из результатов поиска")
     try:
-        members = await asyncio.to_thread(request.app.state.directory.members, dn, MAX_GROUP + 1)
+        members = await ldap_call(request.app.state.directory.members, dn, MAX_GROUP + 1)
     except DirectoryError as exc:
         raise _directory_error(exc) from None
     if len(members) > MAX_GROUP:

@@ -176,6 +176,8 @@ class ChatFilesService:
         return row
 
     async def read(self, db: AsyncSession, att: ChatAttachment) -> bytes:
+        if att.file_state == "archived":
+            raise AttachmentError("Хранилище с этим файлом выведено из работы: файл в архиве и недоступен.", 410)
         if att.file_state == "missing":
             raise AttachmentError("Файл удалён из хранилища и больше недоступен.", 410)
         try:
@@ -193,6 +195,8 @@ class ChatFilesService:
         иначе файл на отключённом томе остался бы навсегда без записи о нём. Ответ — вложения, файлы которых удалить не удалось."""
         failed: set[uuid.UUID] = set()
         for att in atts:
+            if att.file_state == "archived":         # хранилище выведено из работы («После переезда»): файл остаётся там, строка удаляется
+                continue
             try:
                 backend = await self._files.chat_backend_for(db, att.profile_id)
                 await asyncio.to_thread(backend.delete, att.storage_key)
@@ -226,5 +230,5 @@ class ChatFilesService:
 
 
 def attachment_out(a: ChatAttachment) -> dict:
-    return {"id": str(a.id), "name": a.name, "mime": a.mime, "size": a.size, "kind": a.kind, "missing": a.file_state == "missing"}
+    return {"id": str(a.id), "name": a.name, "mime": a.mime, "size": a.size, "kind": a.kind, "missing": a.file_state in ("missing", "archived")}
 

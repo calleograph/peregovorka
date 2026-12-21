@@ -12,10 +12,14 @@ LDAP подменяется.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import logging
 import re
 import ssl
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -150,6 +154,18 @@ def classify_bind_failure(result: dict | None) -> str:
 def guid_from_bytes(raw: bytes) -> str:
     """objectGUID (little-endian, 16 байт) → каноническая строка UUID."""
     return str(uuid.UUID(bytes_le=raw))
+
+
+# Блокирующие вызовы каталога идут в своём пуле потоков. Недоступный контроллер домена тогда занимает только его,
+# а общий пул asyncio.to_thread (файлы, хранилища, проверки) продолжает работать — на стенде 12 зависших LDAP-потоков останавливали всё.
+LDAP_WORKERS = 8
+_ldap_pool = ThreadPoolExecutor(max_workers=LDAP_WORKERS, thread_name_prefix="ldap")
+
+
+async def ldap_call(fn, /, *args):
+    """Как asyncio.to_thread, но в пуле каталога."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_ldap_pool, functools.partial(ctx.run, fn, *args))
 
 
 class LdapDirectory:

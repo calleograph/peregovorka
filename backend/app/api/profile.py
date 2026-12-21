@@ -14,6 +14,7 @@ from ..models import User, utcnow
 from ..services import avatars
 from ..profiles import manual
 from ..services.audit import write_audit
+from ..auth.directory import ldap_call
 
 router = APIRouter(tags=["profile"])
 
@@ -94,7 +95,7 @@ async def refresh_profile(request: Request, su: SessionUser = Depends(require_us
     if not hasattr(directory, "lookup"):
         raise HTTPException(status_code=501, detail="Каталог не поддерживает обновление профиля")
     try:
-        ident = await asyncio.to_thread(directory.lookup, u.upn or u.sam_account_name)
+        ident = await ldap_call(directory.lookup, u.upn or u.sam_account_name)
     except DirectoryError as exc:
         if exc.code in ("user_not_found", "ambiguous_user"):
             raise HTTPException(status_code=404, detail="Учётная запись не найдена в каталоге.") from None

@@ -18,6 +18,7 @@ from ..services.audit import write_audit
 from ..services.ca_bundle import CertError, decode_upload, parse_certificates
 from ..services.legacy_ldap import LegacyImportError
 from ..services.settings import SettingsError
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/admin", tags=["admin-access"])
 LDAP_TEST_BUDGET_S = 40   # меньше 60 с — тайм-аута nginx по умолчанию перед приложением
@@ -122,7 +123,7 @@ async def ldap_test(pid: str, request: Request, su: SessionUser = Depends(requir
     await request.app.state.ca.rebuild(db)
     stages: list[dict] = []
     try:   # общий срок: ответ приходит раньше тайм-аута nginx, даже если отдельные этапы ждут до своего предела
-        res = await asyncio.wait_for(asyncio.to_thread(svc.diagnose, row, stages), LDAP_TEST_BUDGET_S)
+        res = await asyncio.wait_for(ldap_call(svc.diagnose, row, stages), LDAP_TEST_BUDGET_S)
     except TimeoutError:
         stages = list(stages)
         stage = DIAG_NEXT.get(stages[-1]["stage"] if stages else "", "bind")
@@ -213,7 +214,7 @@ async def access_check_user(request: Request, body: dict[str, Any] = Body(...), 
     if not hasattr(d, "lookup"):
         raise HTTPException(status_code=501, detail="Каталог не поддерживает такую проверку")
     try:
-        ident = await asyncio.to_thread(d.lookup, login)
+        ident = await ldap_call(d.lookup, login)
     except DirectoryError as exc:
         if exc.code in ("user_not_found", "ambiguous_user"):
             out = {"found": False, "message": "Пользователь не найден в каталоге" if exc.code == "user_not_found" else "Найдено несколько учётных записей — уточните логин (user@домен)"}
@@ -243,8 +244,9 @@ async def setup_status(request: Request, su: SessionUser = Depends(require_admin
     Мастер показывается автоматически, пока не завершён или не пропущен; сам чек-лист всегда доступен в «Состояние → Обзор»."""
     setup = await request.app.state.settings_svc.get(db, "setup")
     steps = await setup_check.config_steps(request.app, db)
-    steps.append({"id": "check", "title": "Проверка системы", "done": False, "page": "system"})
-    return _setup_payload(setup, su, steps, await setup_check.last_check(request.app))
+    last = await setup_check.last_check(request.app)
+    steps.append({"id": "check", "title": "Проверка системы", "done": bool(last["at"]), "page": "system"})     # как в ответе POST /setup/check: сохранённый результат есть
+    return _setup_payload(setup, su, steps, last)
 
 
 @router.post("/setup/check")

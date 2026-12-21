@@ -8,7 +8,6 @@ AD), список руководителей. НЕ может: LLM и обезл
 """
 from __future__ import annotations
 
-import asyncio
 import uuid
 
 from ..services import retention_policy
@@ -35,6 +34,7 @@ from ..services.mail_delivery import MATERIALS, Recipient, clean_spec, view_spec
 from ..services.rooms import acl_allows
 from .admin import _acl_rows, _mod_rows, new_guest_token
 from .schemas import AclEntryIn, AclEntryOut
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/rooms/{room_id}/manage", tags=["room-manage"])
 
@@ -453,7 +453,7 @@ async def directory(room_id: uuid.UUID, request: Request, kind: str = Query(patt
     """Поиск пользователей и групп AD для списков доступа и руководителей (только для руководителей этой комнаты и администраторов)."""
     await _room_for_leader(request, db, room_id, su)
     try:
-        return await asyncio.to_thread(request.app.state.directory.search, kind, q, 20)
+        return await ldap_call(request.app.state.directory.search, kind, q, 20)
     except DirectoryError as exc:
         raise HTTPException(status_code=503, detail="Каталог не подключён. Администратор добавляет подключение в разделе «Каталог: подключения LDAP/AD»." if exc.code == "not_configured"
                             else f"Каталог недоступен ({exc.code})") from None

@@ -364,6 +364,8 @@ class MemoryService:
             data = apply_edits(rec.data, rec.edits)                                  # правки названий тем людьми учитываются
             anonymized = bool((rec.meta or {}).get("anonymized"))
             topics = [t for t in data.get("topics", []) if t.get("id") != OTHER_ID]
+            if (rec.meta or {}).get("timeline_only"):
+                topics = []                    # «Короткий разговор» — служебная подпись шкалы, а не тема: общей темой разных встреч она не становится
             mem = await self._mem(db, room_id)
             overrides = dict(mem.overrides or {})
             await db.execute(delete(RoomThreadEvent).where(RoomThreadEvent.meeting_id == meeting_id))

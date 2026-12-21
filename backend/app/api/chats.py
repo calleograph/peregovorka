@@ -21,6 +21,7 @@ from ..services import avatars
 from ..services import chats as cs
 from ..services.audit import audit_now, write_audit
 from ..services.chat_files import INLINE_IMAGES, REJECT_TEXT, AttachmentError, verify_upload
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/chats", tags=["chats"])
 
@@ -157,10 +158,10 @@ async def _people(request: Request, db: AsyncSession, su: SessionUser, q: str, *
     directory_state = "ok"
     try:
         if include_groups:
-            found, groups = await asyncio.gather(asyncio.to_thread(request.app.state.directory.search, "user", q, 20),
-                                                 asyncio.to_thread(request.app.state.directory.search, "group", q, 10))
+            found, groups = await asyncio.gather(ldap_call(request.app.state.directory.search, "user", q, 20),
+                                                 ldap_call(request.app.state.directory.search, "group", q, 10))
         else:
-            found = await asyncio.to_thread(request.app.state.directory.search, "user", q, 20)
+            found = await ldap_call(request.app.state.directory.search, "user", q, 20)
         me = (await db.get(User, su.user_id))
         refs = [str(e.get("ref") or "").lower() for e in found if e.get("ref")]
         blocked = set((await db.execute(select(func.lower(User.ad_guid)).where(func.lower(User.ad_guid).in_(refs), User.is_active.is_(False)))).scalars()) if refs else set()
@@ -189,7 +190,7 @@ async def _resolve_user(request: Request, db: AsyncSession, item: dict) -> uuid.
             raise HTTPException(status_code=404, detail="Сотрудник не найден или учётная запись отключена")
         return u.id
     try:
-        found = await asyncio.to_thread(request.app.state.directory.search, "user", login, 10) if len(login) >= 2 else []
+        found = await ldap_call(request.app.state.directory.search, "user", login, 10) if len(login) >= 2 else []
     except DirectoryError:
         raise HTTPException(status_code=503, detail="Каталог недоступен") from None
     entry = next((e for e in found if ref and str(e.get("ref") or "").lower() == ref), None)
@@ -227,7 +228,7 @@ async def _group_members(request: Request, dn: str) -> dict:
     if not dn:
         raise HTTPException(status_code=422, detail="Не указана группа")
     try:
-        rows = await asyncio.to_thread(request.app.state.directory.members, dn, 300)
+        rows = await ldap_call(request.app.state.directory.members, dn, 300)
     except DirectoryError:
         raise HTTPException(status_code=503, detail="Каталог недоступен") from None
     return {"users": [{"id": None, "ref": r.get("ref"), "name": r.get("name") or r.get("sam"), "login": r.get("sam"), "source": "directory"} for r in rows if r.get("ref")]}

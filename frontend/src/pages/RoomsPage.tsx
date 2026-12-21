@@ -308,10 +308,9 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
           </Link>}
         </div>
         <div className="hero-actions">
-          {(calendarOn || isAdmin) && (
-            <Link className="btn cta hero-calendar" to="/calendar" title={calendarOn ? "Ваш календарь Outlook: неделя, месяц, список; создание встреч с конференцией" : "Раздел «Календарь» пока не включён: страница объяснит, как это сделать"}>
+          {calendarOn && (   /* выключенный календарь на главной не показываем: включают его в администрировании */
+            <Link className="btn cta hero-calendar" to="/calendar" title="Ваш календарь Outlook: неделя, месяц, список; создание встреч с конференцией">
               <Icon name="calendar" size={17} /> Календарь
-              {!calendarOn && <small className="cta-note">не включён</small>}
             </Link>
           )}
           {peerPolicy?.enabled && (
@@ -376,7 +375,7 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
         <button className="btn sm" type="button" onClick={() => { setFilter("all"); clearSearch(); }}>Сбросить поиск и фильтр</button>
       </div>}
       {shown.length + groupsShown.length > 0 && <div className={view === "tiles" ? "grid rooms-grid" : "rooms-rows"} role={view === "list" ? "list" : undefined}>
-        {groupsShown.map((g) => <GroupCard key={g.id} g={g} rooms={roomsOf(g)} list={view === "list"} onOpen={() => { openGroup(g.id); setQ(""); }} />)}
+        {groupsShown.map((g) => <GroupCard key={g.id} g={g} rooms={roomsOf(g)} list={view === "list"} onOpen={() => setQ("")} />)}
         {shown.map(r => <RoomItem key={r.id} r={r} onCopy={showToast} onManagePeer={setPeerManage} onSettings={setManageRoom}
                                  onDelete={current?.can_edit && r.group_id === current.id ? () => setDeleting(r) : undefined}
                                  pinned={pins.has(r.id)} onPin={() => togglePin(r.id)} />)}

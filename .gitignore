@@ -43,3 +43,6 @@ tests/live/out/
 
 # Резервная копия ключа подписи для владельца: только локально, никогда не в Git (docs/ANDROID_SIGNING.md)
 /.owner-private/
+
+# дополнения compose конкретного сервера (extra_hosts, адреса DMZ): docs/INSTALL_AND_UPDATE.md, «Локальные дополнения compose»
+/deployment/compose.local.yml

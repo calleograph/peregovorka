@@ -970,6 +970,24 @@ class StorageSyncRun(Base):
     details: Mapped[dict | None] = mapped_column(JSONType)
 
 
+class StorageMaterialArchive(Base):
+    """Ссылка на материал выведенного из работы хранилища, исключённая из сверки (services/material_archive.py). Партия отменяется целиком;
+    info: identity — [ключ хранилища, каталог, имя] на момент архивации, previous — прежнее состояние файла, profile — выведенное хранилище."""
+
+    __tablename__ = "storage_material_archive"
+
+    kind: Mapped[str] = mapped_column(String(48), primary_key=True)          # recording | protocol | attachment | extra:<имя файла>
+    object_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    batch_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    meeting_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True, nullable=False)
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)          # предварительная проверка (или сверка), по которой составлена партия
+    info: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    actor: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    undone_by: Mapped[str | None] = mapped_column(String(300))
+
+
 class StorageKey(Base):
     """Ключи данных для шифрования хранимых материалов. Здесь только обёртка (DEK под AES-GCM ключом, выведенным из APP_MASTER_KEY); сам ключ в базе не лежит."""
 

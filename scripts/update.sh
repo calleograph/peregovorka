@@ -312,6 +312,7 @@ phase2() {
   else ok "Новых безопасных параметров нет"; fi
   [ "${#UPD_NEW_DECIDE[@]}" -gt 0 ] && warn "Требуют решения администратора: ${UPD_NEW_DECIDE[*]}"
   upd_livekit_pin "$ENV_FILE" || stop_update "Не удалось закрепить версию LiveKit"
+  upd_local_compose || stop_update "Дополнительные файлы compose работающих служб не учтены (см. выше): службы не перезапускались"
   host_version_info
 
   step "Место на диске: обслуживание кэша сборки Docker"

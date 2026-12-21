@@ -14,6 +14,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-$REPO_ROOT/.env}"
 COMPOSE_FILE_MAIN="$REPO_ROOT/deployment/compose.yml"
 COMPOSE_FILE_GPU="$REPO_ROOT/deployment/compose.gpu.yml"
+COMPOSE_FILE_LOCAL="$REPO_ROOT/deployment/compose.local.yml"
 DRY_RUN="${DRY_RUN:-0}"
 
 if [ -t 1 ]; then
@@ -122,6 +123,8 @@ compose_args() {
   COMPOSE_ARGS=(compose -p "$COMPOSE_PROJECT_NAME" --project-directory "$REPO_ROOT/deployment"
                 --env-file "$ENV_FILE" -f "$COMPOSE_FILE_MAIN")
   if [ "${ASR_DEVICE:-cpu}" = "cuda" ]; then COMPOSE_ARGS+=(-f "$COMPOSE_FILE_GPU"); fi
+  # дополнения этого сервера (extra_hosts, адреса DMZ): файла нет в git, поэтому обновление его не трогает и всегда учитывает
+  if [ -f "$COMPOSE_FILE_LOCAL" ]; then COMPOSE_ARGS+=(-f "$COMPOSE_FILE_LOCAL"); fi
   # SIP-телефония (контейнер livekit-sip): только если включена (SIP_ENABLED=yes) и образ скачан
   if declare -F sip_active >/dev/null 2>&1 && sip_active; then COMPOSE_ARGS=("${COMPOSE_ARGS[0]}" --profile sip "${COMPOSE_ARGS[@]:1}"); fi
   # видеозапись (контейнер livekit-egress): только если включена (VIDEO_ENABLED=yes) и образ скачан

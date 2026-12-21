@@ -1,7 +1,6 @@
 """Сценарий входа: throttle → AD → локальный пользователь → серверная сессия."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -21,6 +20,7 @@ from .devices import device_label
 from .sessions import SessionData, SessionLimit, SessionStore
 from .throttle import LoginThrottle, ThrottledError
 from ..services import totp
+from .directory import ldap_call
 
 CHALLENGE_TTL_S = 300
 CHALLENGE_ATTEMPTS = 5
@@ -150,7 +150,7 @@ class AuthService:
             return local
 
         try:
-            identity: DirectoryIdentity = await asyncio.to_thread(self._dir.authenticate, login.strip() if "\\" in login or "@" in login else norm, password)
+            identity: DirectoryIdentity = await ldap_call(self._dir.authenticate, login.strip() if "\\" in login or "@" in login else norm, password)
         except DirectoryError as exc:
             code = "invalid_credentials" if exc.code in ("user_not_found", "ambiguous_user") else exc.code
             if code == "invalid_credentials" or local_bad:
@@ -282,7 +282,7 @@ class AuthService:
     async def _directory_state(self, user: User) -> tuple[DirectoryIdentity | None, str | None]:
         """Учётная запись каталога без пароля: (личность, код отказа). Каталог недоступен — AuthError 503 (клиент повторит позже и токен не теряет)."""
         try:
-            ident = await asyncio.to_thread(self._dir.lookup, user.upn or user.sam_account_name)
+            ident = await ldap_call(self._dir.lookup, user.upn or user.sam_account_name)
         except DirectoryError as exc:
             if exc.code in ("user_not_found", "ambiguous_user", "not_configured"):
                 return None, "account_not_found"
@@ -404,7 +404,7 @@ class AuthService:
                 ok = bool(user.password_hash) and await check_password(user.password_hash, password)
             else:
                 try:
-                    ident = await asyncio.to_thread(self._dir.authenticate, norm, password)
+                    ident = await ldap_call(self._dir.authenticate, norm, password)
                     ok = bool(ident.ad_guid) and ident.ad_guid == user.ad_guid
                 except DirectoryError:
                     ok = False

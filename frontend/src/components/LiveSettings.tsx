@@ -168,7 +168,7 @@ function LiveBroadcasts({ roomId, cfg, busy, run }: { roomId: string; cfg: LiveR
       <ul className="lv-bcast-list">
         {(all ? cfg.broadcasts : cfg.broadcasts.slice(0, 5)).map((b) => {
           const rec = b.recording;
-          const recText = !rec ? "записи нет" : rec.file_state === "missing" ? "запись удалена" : rec.status === "ready" ? "запись готова" : rec.status === "failed" ? "запись не сохранилась" : "запись готовится";
+          const recText = !rec ? "записи нет" : rec.file_state === "missing" ? "запись удалена" : rec.file_state === "archived" ? "запись в архиве" : rec.status === "ready" ? "запись готова" : rec.status === "failed" ? "запись не сохранилась" : "запись готовится";
           return (
             <li key={b.id} className="lv-bcast">
               <div className="lv-bcast-head">

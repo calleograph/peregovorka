@@ -219,7 +219,7 @@ def message_out(m: ChatMessage, files: list[ChatFile] | None = None, reply: Chat
 
 
 def file_out(f: ChatFile) -> dict:
-    return {"id": str(f.id), "name": f.name, "mime": f.mime, "size": f.size, "kind": f.kind, "missing": f.file_state == "missing"}
+    return {"id": str(f.id), "name": f.name, "mime": f.mime, "size": f.size, "kind": f.kind, "missing": f.file_state in ("missing", "archived")}
 
 
 async def _files_for(db: AsyncSession, ids: list[int]) -> dict[int, list[ChatFile]]:

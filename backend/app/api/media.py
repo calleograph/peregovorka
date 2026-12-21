@@ -59,6 +59,8 @@ def phase_of(r: Recording) -> str:
         return "failed"
     if r.file_state == "deleting":
         return "deleting"                 # удаление не завершено (хранилище недоступно) — повторяется само
+    if r.file_state == "archived":
+        return "archived"                 # хранилище выведено из работы, ссылка отсоединена (services/material_archive.py)
     if r.file_state != "ok":
         return "missing"
     if r.status == "finishing":

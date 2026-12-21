@@ -600,7 +600,7 @@ class ProtocolService:
                     try:
                         dir_rel = await unique_meeting_dir(storage, rel)
                         loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
-                        rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc}
+                        rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
                         await self._export_collab(db, meeting, dir_rel, tz)
                     except StorageError as exc:
                         rec.status, rec.error = "failed", str(exc)[:480]
@@ -889,12 +889,18 @@ class ProtocolService:
         `workers.retention.run_deletions`. True — удалено полностью; повторный вызов для уже удалённого файла безопасен."""
         from ..models import RecordingWaveform  # noqa: PLC0415
 
+        from .material_archive import recording_archived  # noqa: PLC0415
+
+        # хранилище выведено из работы («После переезда»): к нему не обращаемся, удаляется только строка и локальный файл
+        retired = rec.file_state == "archived" or (rec.file_state == "deleting" and await recording_archived(db, rec.id))
         if rec.file_state != "deleting":
             rec.file_state, rec.delete_error, rec.delete_attempts, rec.delete_next_at = "deleting", None, 0, None
             await db.commit()
         try:
             await asyncio.to_thread(delete_recording_file, self._s.recordings_path, rec.path)
-            if rec.export_status == "exported":
+            if retired:
+                log.info("Запись удалена без обращения к выведенному хранилищу: файл мог остаться в нём", extra={"recording": str(rec.id), "path": rec.path})
+            elif rec.export_status == "exported":
                 storage = await self.storage_for(db, rec)
                 if storage is None:
                     raise StorageError("внешнее хранилище этой записи не найдено в настройках — файл мог остаться в нём")
@@ -1303,7 +1309,8 @@ class ProtocolService:
         name = "official-protocol.md" if rec.kind == "protocol" else "summary.md"
         try:
             loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
-            rec.meta = {**(rec.meta or {}), "dir": dir_rel, "location": loc}
+            rec.meta = {**(rec.meta or {}), "dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
+            rec.file_state = "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
             await db.commit()
             await self._mark_manifest(rec.meeting_id)
         except StorageError as exc:

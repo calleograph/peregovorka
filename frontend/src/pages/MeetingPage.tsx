@@ -260,7 +260,7 @@ export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
             {recordings.map((r) => (
               <tr key={r.id}><td>{r.identity ?? "Общая запись"}</td><td>{r.name}</td><td>{r.duration_s ? `${Math.floor(r.duration_s / 60)}:${String(r.duration_s % 60).padStart(2, "0")}` : "—"}</td><td>{bytes(r.size_bytes)}</td>
                 <td>{r.export_status}{r.export_error && <span className="small" style={{ color: "var(--danger-text)" }}> {r.export_error}</span>}</td>
-                <td>{r.file_state === "missing" ? <span className="badge warn" title="Файл удалён из хранилища (обнаружено при сверке)">файл удалён</span> : <a href={api.recordingUrl(meetingId, r.id)} download>Скачать</a>}</td></tr>))}
+                <td>{r.file_state === "archived" ? <span className="badge" title="Хранилище с файлом выведено из работы, ссылка отсоединена («После переезда» в сверке хранилищ). Её можно вернуть там же.">в архиве</span> : r.file_state === "missing" ? <span className="badge warn" title="Файл удалён из хранилища (обнаружено при сверке)">файл удалён</span> : <a href={api.recordingUrl(meetingId, r.id)} download>Скачать</a>}</td></tr>))}
           </tbody></table>
         </div>
       )}

@@ -190,7 +190,7 @@ export function RecordingsAdmin() {
             <td>{r.file_state === "deleting" ? <><span className="badge warn" title={r.delete_error ?? ""}>удаляется</span>
                 <div className="small muted">{r.delete_error}{r.delete_next_at ? ` · повтор в ${new Date(r.delete_next_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : ""}</div>
                 <button className="btn mini ghost" onClick={() => setForget(r)}>Убрать из учёта</button></>
-              : r.file_state === "missing" ? <span className="badge warn" title="Файл удалён из хранилища вне приложения (обнаружено при сверке). Ссылка на скачивание не выдаётся.">файл удалён</span> : <a href={`/api/v1/meetings/${r.meeting_id}/recordings/${r.id}`} download>Скачать</a>}</td></tr>))}</tbody>
+              : r.file_state === "archived" ? <span className="badge" title="Хранилище с файлом выведено из работы, ссылка отсоединена («После переезда» в сверке хранилищ). Её можно вернуть там же.">в архиве</span> : r.file_state === "missing" ? <span className="badge warn" title="Файл удалён из хранилища вне приложения (обнаружено при сверке). Ссылка на скачивание не выдаётся.">файл удалён</span> : <a href={`/api/v1/meetings/${r.meeting_id}/recordings/${r.id}`} download>Скачать</a>}</td></tr>))}</tbody>
       </table></div>
       <ListFooter list={list} empty="Записей пока нет." />
       {forget && (

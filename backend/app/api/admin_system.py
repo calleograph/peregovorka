@@ -25,6 +25,7 @@ from ..services.settings import CHAT_TYPES, FORBIDDEN_EXTENSIONS, GROUPS, Settin
 from ..services.storage import SmbError, StorageError, build_storage
 from .meetings import meeting_counts, meeting_guests, meeting_out
 from .schemas import MeetingOut
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -214,7 +215,7 @@ async def end_user_sessions(user_id: uuid.UUID, request: Request, pub: str | Non
 async def directory_search(request: Request, kind: str = Query(pattern="^(group|user)$"), q: str = Query(min_length=2, max_length=100),
                            su: SessionUser = Depends(require_admin)):
     try:
-        return await asyncio.to_thread(request.app.state.directory.search, kind, q, 20)
+        return await ldap_call(request.app.state.directory.search, kind, q, 20)
     except DirectoryError as exc:
         raise HTTPException(status_code=503, detail="Каталог не подключён. Администратор добавляет подключение в разделе «Каталог: подключения LDAP/AD»." if exc.code == "not_configured"
                             else f"Каталог недоступен ({exc.code})") from None
@@ -446,7 +447,7 @@ async def system_status(request: Request, su: SessionUser = Depends(require_admi
     hb = await app.state.bridge.heartbeat()
     out["checks"]["asr"] = {**asr_state.state(hb), **({k: hb.get(k) for k in ("queue_depth", "dropped", "errors", "active_meetings", "processed", "avg_infer_ms", "avg_queue_ms", "rtf", "provider", "torch_threads", "torch_interop_threads", "active_model", "loading_model", "model_error")} if hb else {})}
     try:
-        await asyncio.to_thread(app.state.directory.check_service_account)
+        await ldap_call(app.state.directory.check_service_account)
         out["checks"]["ldap"] = {"ok": True}
     except DirectoryError as exc:
         out["checks"]["ldap"] = {"ok": True, "configured": False} if exc.code == "not_configured" else {"ok": False, "error": exc.code}

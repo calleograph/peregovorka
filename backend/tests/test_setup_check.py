@@ -36,6 +36,9 @@ def test_running_the_check_returns_every_health_item_and_remembers_the_result(cl
     assert again["last_check_at"] == body["last_check_at"] and [c["id"] for c in again["checks"]] == [c["id"] for c in body["checks"]]
     s = again["summary"]
     assert s["total"] == s["ok"] + s["warn"] + s["fail"] + s["todo"] and s["attention"] == s["warn"] + s["fail"] + s["todo"] and s["attention"] > 0
+    step = lambda b: next(x for x in b["steps"] if x["id"] == "check")      # noqa: E731
+    assert step(body)["done"] is True and step(again)["done"] is True, "чтение сохранённого результата не сбрасывает «Проверка системы» (ПГ-005)"
+    assert again["summary"] == body["summary"]
 
 
 def test_check_is_recorded_in_the_audit_without_details_of_the_servers(client):
@@ -95,3 +98,22 @@ def test_mail_policy_link_base_accepts_a_domain_and_refuses_a_path():
     for bad in ("meet.example.org", "https://meet.example.org/x", "https://a b"):
         with pytest.raises(ValidationError):
             MailPolicySettings(link_base=bad)
+
+
+def test_403_from_a_waf_in_front_of_the_public_address_is_named_as_such(monkeypatch):
+    """Стенд в DMZ: обращение сервера к собственному внешнему адресу отклоняет WAF (HTTP 403). Сообщение указывает на WAF, а не на «не отвечает»."""
+    import httpx
+    from types import SimpleNamespace
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(sc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda req: httpx.Response(403)), **kw))
+    app = SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(app_public_url="https://meet.example.org")))
+    (r,) = asyncio.run(sc.check_public_url(app, None, {}))
+    assert r["status"] == "warn" and "сертификат принят" in r["detail"] and "WAF" in r["detail"]
+
+    ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": {"ok": False, "status": 403, "stage": "ws", "hint": "доступ запрещён"}}}
+    items = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}
+    assert items["livekit"]["status"] == "ok"
+    assert items["livekit_public"]["status"] == "fail" and "WAF" in items["livekit_public"]["detail"]
+    ctx["lk"]["rtc_ws_internal"]["ok"] = False                  # сам LiveKit не отвечает — причина не в WAF
+    assert "WAF" not in {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]["detail"]

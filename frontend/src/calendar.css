@@ -280,7 +280,6 @@
 .cal-desc { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); font-size: 13.5px; }
 .cal-detail { min-width: 0; overflow-wrap: anywhere; } .cal-detail p { margin: 0; }
 .rooms-hero a.btn.cta, .rooms-hero a.btn.cta:hover { text-decoration: none; }
-.rooms-hero a.btn.cta .cta-note { text-decoration: none; }
 .cal-scope { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 10px; display: grid; gap: 4px; } .cal-scope legend { font-weight: 600; padding: 0 6px; }
 .cal-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
 .cal-link span { font-size: 12.5px; color: var(--muted); } .cal-link code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }

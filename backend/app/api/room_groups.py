@@ -28,6 +28,7 @@ from ..services.audit import write_audit
 from ..services.rooms import _matches, accessible_room_views, slug_taken
 from .admin import create_room, remove_room
 from .schemas import AclEntryIn, RoomCreateIn
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/room-groups", tags=["room-groups"])
 BASE = "/api/v1/room-groups"
@@ -182,7 +183,7 @@ async def directory(gid: uuid.UUID, request: Request, kind: str = Query(pattern=
     """Поиск людей и групп каталога для списка операторов — владельцам группы и администратору."""
     await _editable(db, gid, su)
     try:
-        return await asyncio.to_thread(request.app.state.directory.search, kind, q, 20)
+        return await ldap_call(request.app.state.directory.search, kind, q, 20)
     except DirectoryError as exc:
         raise HTTPException(status_code=503, detail="Каталог не подключён. Администратор добавляет подключение в разделе «Каталог: подключения LDAP/AD»." if exc.code == "not_configured"
                             else f"Каталог недоступен ({exc.code})") from None

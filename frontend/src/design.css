@@ -468,7 +468,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .help, .muted.small, .check-body .help { max-width: 72ch; }
 .tech-details { margin: 4px 0 0; } .tech-details > summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style-position: inside; }
 .tech-details[open] > summary { margin-bottom: 4px; }
-.cta-note { display: block; font-weight: 400; font-size: 11px; opacity: .85; margin-left: 4px; }
 .cta { flex-wrap: wrap; }
 .pj-h { margin: 0; font-size: 15px; }
 .pj-facts li { padding: 8px 10px; gap: 10px; } .pj-facts .fi { width: 28px; height: 28px; border-radius: 8px; }

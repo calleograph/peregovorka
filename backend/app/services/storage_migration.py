@@ -611,8 +611,8 @@ class StorageMigrations:
             rows = (await db.execute(select(Protocol).where(Protocol.meta.is_not(None)))).scalars().all()
             for p in rows:
                 loc = (p.meta or {}).get("location")
-                if isinstance(loc, str) and loc.startswith(old):
-                    p.meta = {**p.meta, "location": new + loc[len(old):]}
+                if isinstance(loc, str) and loc.startswith(old):        # хранилище документа дальше определяется по новому адресу (reconcile.doc_owner)
+                    p.meta = {**{k: v for k, v in p.meta.items() if k != "profile"}, "location": new + loc[len(old):]}
 
     async def _switch_back(self, job_id: uuid.UUID, before: dict[str, dict], loc_src: str, loc_dst: str) -> None:
         async with self._sm() as db:

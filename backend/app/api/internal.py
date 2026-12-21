@@ -30,6 +30,7 @@ from ..services.livekit import (
     user_identity,
     webhook_receiver,
 )
+from ..auth.directory import ldap_call
 
 router = APIRouter(prefix="/internal/v1", tags=["internal"], include_in_schema=False)
 log = logging.getLogger("app.internal")
@@ -226,7 +227,7 @@ async def diag(request: Request):
     except Exception as exc:  # noqa: BLE001
         out["redis"] = {"ok": False, "error": type(exc).__name__}
     try:
-        await asyncio.to_thread(app.state.directory.check_service_account)
+        await ldap_call(app.state.directory.check_service_account)
         out["ldap"] = {"ok": True}
     except Exception as exc:  # noqa: BLE001
         code = getattr(exc, "code", type(exc).__name__)

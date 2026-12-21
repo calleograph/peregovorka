@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from ...models import ApiProfile, LdapProfile, MailProfile, SipProfile, StorageProfile
 from ..settings import SettingsError
+from ...auth.directory import ldap_call
 
 log = logging.getLogger("app.config_backup")
 TIMEOUT_S = 30
@@ -36,7 +37,7 @@ async def run_checks(app, db) -> list[dict[str, Any]]:
     # --- каталог
     for r in (await db.execute(select(LdapProfile).where(LdapProfile.enabled.is_(True)).order_by(LdapProfile.position))).scalars().all():
         async def ldap(r=r):
-            res = await asyncio.to_thread(st.ldap.diagnose, r)
+            res = await ldap_call(st.ldap.diagnose, r)
             bad = next((s for s in res.get("stages", []) if not s.get("ok")), None)
             return bool(res.get("ok")), "подключение к каталогу работает" if res.get("ok") else f"этап «{bad.get('stage')}»: {bad.get('message', 'ошибка')}" if bad else "ошибка"
         out.append(await _one("Каталог (LDAP/AD)", r.name, ldap))

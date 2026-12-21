@@ -387,11 +387,12 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, [state, refresh]);
 
   /** Ошибка действия с устройством: конкретная причина у кнопки + запись в журнал сервера. */
-  const fail = useCallback((action: MediaAction, key: CtlKey, event: string, e: unknown) => {
+  /** emit=false — событие отправит вызывающий сам (с данными устройства): одна неудачная попытка — одно событие. */
+  const fail = useCallback((action: MediaAction, key: CtlKey, event: string, e: unknown, emit = true) => {
     const info = describeMediaError(e, action);
     if (!info.benign) setErr(key, info.message);
     dlog(`${action}: ${info.reason}${info.benign ? " (отмена пользователем)" : ""} — ${String((e as Error)?.message ?? e).slice(0, 140)}`);
-    if (!info.benign) reportEvent(event, { meetingId: meetingRef.current ?? undefined, reason: info.reason, detail: String((e as Error)?.message ?? e) });
+    if (emit && !info.benign) reportEvent(event, { meetingId: meetingRef.current ?? undefined, reason: info.reason, detail: String((e as Error)?.message ?? e) });
     return info;
   }, [dlog, setErr]);
 
@@ -718,11 +719,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     } catch (e) {
       if (!wanted()) return;
       setMicWanted(false);
-      const info = fail("mic", "mic", "mic_failed", e);
+      const info = fail("mic", "mic", "mic_failed", e, false);
       const kind = isDeviceBusyError(e) ? "busy" : info.reason === "NotAllowedError" || info.reason === "PermissionDeniedError" ? "denied" : "other";
       setMicFail(kind);
       setErr("mic", `${info.message} Вы остаётесь в комнате без микрофона — его можно включить позже кнопкой «Микрофон».`);
-      void collectAll().then((data) => reportEvent(kind === "busy" ? "mic_busy" : kind === "denied" ? "mic_permission_denied" : "mic_failed", {
+      void collectAll().catch(() => undefined).then((data) => reportEvent(kind === "busy" ? "mic_busy" : kind === "denied" ? "mic_permission_denied" : "mic_failed", {
         meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: info.reason, detail: String((e as Error)?.message ?? e), data }));
       reportEvent("join_without_mic", { meetingId: meetingRef.current ?? undefined, room: infoRef.current?.room.name, reason: kind });
     }

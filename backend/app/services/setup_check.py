@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from . import asr_state
 from ..models import CaCertificate, LdapProfile, MailProfile, StorageProfile
 from . import diagnostics
+from ..auth.directory import ldap_call
 
 log = logging.getLogger("app.setup_check")
 
@@ -98,6 +99,10 @@ async def check_public_url(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
     try:
         async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as c:
             r = await c.get(url.rstrip("/") + "/api/v1/health/live")
+        if r.status_code == 403:
+            return [item("public_url", "Публичный адрес и TLS", WARN, f"{url}: сертификат принят, но запрос с самого сервера к /api/v1/health/live отклонён (HTTP 403). "
+                         "Так отвечает WAF или прокси перед приложением: проверьте его правила для обращений из сети сервера (из DMZ к собственному внешнему адресу).",
+                         "system")]
         if r.status_code == 200:
             return [item("public_url", "Публичный адрес и TLS", OK, f"{url} отвечает, сертификат принят сервером (проверка с самого сервера)", "system")]
         return [item("public_url", "Публичный адрес и TLS", WARN, f"{url} ответил HTTP {r.status_code}: проверьте прокси и nginx", "system")]
@@ -119,6 +124,9 @@ async def check_livekit(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
     review = [r for r in lk.get("public_url_review", []) if r.get("level") == "warn"]
     if pub is None:
         out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", FAIL, "Публичный адрес LiveKit (LIVEKIT_PUBLIC_URL) не задан", "system"))
+    elif not pub.get("ok") and pub.get("status") == 403 and internal.get("ok"):
+        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", FAIL, "Публичный адрес ответил HTTP 403 на подключение WebSocket с сервера, а сам LiveKit "
+                        "подключение принимает: запрос отклоняет WAF или прокси. Проверьте его правила для /livekit/rtc (WebSocket) и обращений из сети сервера.", "system"))
     elif not pub.get("ok"):
         out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", FAIL, f"[{str(pub.get('stage') or 'ws').upper()}] {pub.get('hint') or pub.get('error') or 'не отвечает'}", "system"))
     elif review:
@@ -139,7 +147,7 @@ async def check_ldap(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
     from ..auth.directory import DirectoryError  # noqa: PLC0415
 
     try:
-        await asyncio.wait_for(asyncio.to_thread(app.state.directory.check_service_account), 15)
+        await asyncio.wait_for(ldap_call(app.state.directory.check_service_account), 15)
         return [item("ldap_health", "Каталог (LDAPS): связь", OK, "Сервисная учётная запись подключается", "ldap")]
     except DirectoryError as exc:
         if exc.code == "not_configured":

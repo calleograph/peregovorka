@@ -135,3 +135,84 @@ def test_regular_user_has_no_access(client):
     login(client, "alice")
     assert client.get(API).status_code == 403
     assert client.post(f"{API}/download", json={"name": "x", "password": "x"}).status_code == 403
+
+
+def test_orphaned_running_job_is_closed_with_reason_and_audit_but_a_live_one_is_not(client, settings, monkeypatch):
+    """Стенд: задание running осталось от заменённого процесса, хотя позже копии создавались успешно (ПГ-004)."""
+    import asyncio
+    import concurrent.futures
+
+    import pytest
+
+    from app.models import utcnow
+    from app.services import auto_backup as ab
+
+    _setup(client, settings)
+    state = client.app_obj.state
+
+    async def add(minutes):
+        async with state.session_maker() as db:
+            run = ConfigBackupRun(kind="backup", trigger="auto", status="running", started_at=utcnow() - timedelta(minutes=minutes))
+            db.add(run)
+            await db.commit()
+            return run.id
+
+    orphan, fresh, alive, locked = (client.portal.call(add, m) for m in (60, 1, 60, 60))
+    client.portal.call(lambda: state.redis.set(ab.ALIVE_KEY + str(alive), "1", ex=60))       # долгая операция: исполнитель жив
+    client.portal.call(lambda: state.redis.set(ab.LOCK_KEY, str(locked), ex=60))            # блокировка у этого задания
+    assert client.portal.call(state.auto_backup.close_orphans) == 1
+    runs = {r["id"]: r for r in client.get(API).json()["runs"]}
+    assert runs[str(orphan)]["status"] == "failed" and "прервано" in runs[str(orphan)]["message"] and runs[str(orphan)]["finished_at"]
+    assert {runs[str(i)]["status"] for i in (fresh, alive, locked)} == {"running"}
+
+    async def audit():
+        async with state.session_maker() as db:
+            return (await db.execute(select(AuditLog).where(AuditLog.action == "backup.reconcile"))).scalars().all()
+    assert [a.target_id for a in client.portal.call(audit)] == [str(orphan)]
+
+    # блокировку снимает и продлевает только владелец
+    client.portal.call(lambda: state.redis.set(ab.LOCK_KEY, "чужое", ex=60))
+    assert client.portal.call(lambda: ab._if_owner(state.redis, ab.LOCK_KEY, str(locked), None)) is False
+    assert client.portal.call(lambda: state.redis.get(ab.LOCK_KEY)) == "чужое"
+    assert client.post(f"{API}/run").status_code == 409
+    assert client.portal.call(lambda: ab._if_owner(state.redis, ab.LOCK_KEY, "чужое", None)) is True
+    assert client.portal.call(lambda: state.redis.get(ab.LOCK_KEY)) is None
+
+    # прерванное задание (остановка сервера посреди копирования): блокировка и отметка снимаются, а running закрывается при следующей проверке
+    monkeypatch.setattr(ab.AutoBackup, "_store", staticmethod(lambda *a: (_ for _ in ()).throw(asyncio.CancelledError())))
+    with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+        client.portal.call(state.auto_backup.create, "manual", "root")
+    monkeypatch.undo()
+    assert client.portal.call(lambda: state.redis.get(ab.LOCK_KEY)) is None
+    assert client.portal.call(lambda: state.auto_backup.close_orphans(timedelta(0))) == 3
+    assert client.post(f"{API}/run").json()["status"] == "ok"
+
+
+def test_heartbeat_survives_a_redis_error_and_takes_back_a_lost_lock(client, settings, monkeypatch):
+    """Один сбой Redis не останавливает отметку «исполнитель жив» (иначе живое задание закрылось бы как прерванное), а потерянную блокировку
+    (Redis перезапущен без сохранения) задание забирает снова."""
+    import asyncio
+    import types
+    import uuid
+
+    from app.services import auto_backup as ab
+
+    _setup(client, settings)
+    state = client.app_obj.state
+    monkeypatch.setattr(ab, "ALIVE_TTL_S", 1)               # пульс каждые 0,25 с
+    real_set, calls = state.redis.set, []
+
+    async def flaky(*a, **kw):
+        calls.append(a[0])
+        if len(calls) == 1:
+            raise ConnectionError("Redis перезапускается")
+        return await real_set(*a, **kw)
+    monkeypatch.setattr(state.redis, "set", flaky)
+    run = types.SimpleNamespace(id=uuid.uuid4())
+
+    async def go():
+        async with state.auto_backup._alive(run, True):
+            await asyncio.sleep(0.6)
+            return await state.redis.exists(ab.ALIVE_KEY + str(run.id)), await state.redis.get(ab.LOCK_KEY)
+    alive, lock = client.portal.call(go)
+    assert alive and lock == str(run.id), calls

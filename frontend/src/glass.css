@@ -282,14 +282,15 @@
 .in-app .shell-col { min-height: 0; }
 .in-app .app-foot { display: none; }
 
-/* Группа комнат: плитка «стопкой» (под ней виден край ещё одной карточки), открывает группу; шапка открытой группы. */
-button.rc.rg, button.rm.rg-row { width: 100%; text-align: left; font: inherit; color: var(--text); cursor: pointer; }
-.rg-cell { padding-top: 7px; }
-.rg-cell::before { content: ""; position: absolute; inset: 0 14px auto; height: 18px; border-radius: var(--directory-radius) var(--directory-radius) 0 0;
-  background: var(--glass); border: 1px solid var(--line); border-bottom: 0; }
-.rc.rg { position: relative; }
-.rg-kind { color: var(--accent); font-weight: 650; }
-.rg-kind svg { vertical-align: -2px; }
+/* Группа комнат: та же карточка, что у комнаты; под ней край «второго листа» (снизу, чтобы не сдвигать ряд); значки комнат внутри. */
+.rg-cell { isolation: isolate; }
+.rg-cell::after { content: ""; position: absolute; z-index: -1; left: 12px; right: 12px; bottom: -6px; height: 7px;
+  border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--directory-radius) var(--directory-radius); background: var(--glass); }
+.rg-faces { display: inline-flex; align-items: center; padding-left: 6px; }
+.rg-faces > * { margin-left: -6px; border-radius: 8px; box-shadow: 0 0 0 2px var(--glass-strong); }
+.rg-more { display: inline-grid; place-items: center; min-width: 26px; height: 24px; padding: 0 6px; font-size: 12px; font-weight: 650; color: var(--muted); background: var(--surface); }
+a.rm.rg-row { color: var(--text); text-decoration: none; }
+button.rm.rg-row { width: 100%; text-align: left; font: inherit; color: var(--text); cursor: pointer; }   /* строка группы в администрировании */
 .rg-head { display: grid; gap: 10px; }
 .rg-back { justify-self: start; }
 .rg-title { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
@@ -298,6 +299,3 @@ button.rc.rg, button.rm.rg-row { width: 100%; text-align: left; font: inherit; c
 .rg-title p { margin: 2px 0 0; }
 .rg-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-/* плитка группы — кнопка: внутри только строчные элементы, блоки задаём стилем */
-.rg .rc-title, .rg .rc-desc, .rg .rc-tags, .rg .rc-foot, .rg .rc-h { display: block; }
-.rg .rc-h { font-size: 17px; font-weight: 700; line-height: 1.3; letter-spacing: -.01em; overflow-wrap: anywhere; }

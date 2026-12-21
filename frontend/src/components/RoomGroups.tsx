@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { api, type AclEntry, type ApiError, type Room, type RoomGroup } from "../api";
 import AclPicker from "./AclPicker";
 import { ConfirmDialog, Modal } from "./Dialogs";
@@ -16,47 +17,62 @@ function groupStats(rooms: Room[]) {
   return { total: rooms.length, busy: rooms.filter((r) => r.active_meeting).length, onair: rooms.filter((r) => r.live).length };
 }
 
-/** Плитка группы (вид «Плитка») или строка (вид «Список»): открывает группу. */
+/** Значки первых комнат группы «стопкой»: сразу видно, что внутри не одна комната. */
+function GroupFaces({ rooms, size }: { rooms: Room[]; size: number }) {
+  const shown = rooms.slice(0, 4);
+  return (
+    <span className="rg-faces" aria-hidden>
+      {shown.map((r) => <RoomIcon key={r.id} name={r.name} icon={r.icon} size={size} />)}
+      {rooms.length > shown.length && <span className="rg-more">+{rooms.length - shown.length}</span>}
+    </span>
+  );
+}
+
+/** Плитка группы (вид «Плитка») или строка (вид «Список»): та же разметка, что у комнаты; ссылка `?g=` открывает группу. */
 export function GroupCard({ g, rooms, list, onOpen }: { g: RoomGroup; rooms: Room[]; list: boolean; onOpen: () => void }) {
   const s = groupStats(rooms);
-  const state = (
+  const to = `?g=${g.id}`;
+  // «Встреч нет» не показываем: состояние группы интересно, только когда в ней что-то идёт
+  const state = (s.onair > 0 || s.busy > 0) && (
     <>
       {s.onair > 0 && <span className="pill onair" title="Идёт прямой эфир"><i className="pulse" aria-hidden />ЭФИР{s.onair > 1 ? ` · ${s.onair}` : ""}</span>}
-      {s.busy > 0 ? <span className="pill live" title="Комнат, где сейчас идёт встреча"><i className="pulse" aria-hidden />Идёт встреча{s.busy > 1 ? ` · ${s.busy}` : ""}</span>
-        : <span className="pill free"><i className="pulse" aria-hidden />Встреч нет</span>}
+      {s.busy > 0 && <span className="pill live" title="Комнат, где сейчас идёт встреча"><i className="pulse" aria-hidden />Идёт встреча{s.busy > 1 ? ` · ${s.busy}` : ""}</span>}
     </>
   );
-  const label = `Группа «${g.name}»: ${s.total} ${roomsWord(s.total)}${s.busy ? `, идёт встреча в ${s.busy}` : ""}`;
+  const count = `${s.total} ${roomsWord(s.total)}`;
+  const label = `Группа «${g.name}»: ${count}${s.busy ? `, идёт встреча в ${s.busy}` : ""}`;
   if (list) {
     return (
-      <button type="button" className={`rm rg-row ${s.busy ? "is-live" : ""}`} role="listitem" onClick={onOpen} aria-label={label}>
+      <Link to={to} onClick={onOpen} className={`rm rg-row ${s.busy ? "is-live" : ""}`} role="listitem" aria-label={label}>
         <RoomIcon name={g.name} icon={g.icon} size={38} className="rm-mark" />
-        <span className="rm-main"><span className="rm-name">{g.name} <span className="tag rg-kind"><Icon name="grid" size={12} /> Группа</span></span>
-          {g.description && <span className="rm-desc">{g.description}</span>}</span>
-        <span className="rm-tags">{g.role && <span className="tag">{ROLE_LABEL[g.role]}</span>}</span>
-        <span className="rm-status">{state}</span>
-        <span className="rm-cap">{s.total} {roomsWord(s.total)}</span>
-        <span className="rm-act"><span className="btn mini go">Открыть <Icon name="arrowR" size={14} /></span></span>
-      </button>
+        <div className="rm-main">
+          <span className="rm-name" title={g.name}>{g.name}</span>
+          {g.description && <span className="rm-desc">{g.description}</span>}
+        </div>
+        <div className="rm-tags"><GroupFaces rooms={rooms} size={22} />{g.role && <span className="tag">{ROLE_LABEL[g.role]}</span>}</div>
+        <div className="rm-status">{state}</div>
+        <span className="rm-cap"><Icon name="grid" size={14} /> {count}</span>
+        <div className="rm-act"><span className="btn mini go">Открыть <Icon name="arrowR" size={14} /></span></div>
+      </Link>
     );
   }
   return (
     <div className="rc-cell rg-cell">
-      <button type="button" className={`room-card rc rg ${s.busy ? "is-live" : ""}`} onClick={onOpen} aria-label={label}>
-        <span className="rc-top">
+      <Link to={to} onClick={onOpen} className={`room-card rc rg ${s.busy ? "is-live" : ""}`} aria-label={label}>
+        <div className="rc-top">
           <RoomIcon name={g.name} icon={g.icon} size={40} className="rc-mark" />
-          <span className="rc-title">
-            <span className="rc-h" title={g.name}>{g.name}</span>
-            <span className="rc-state">{state}</span>
-          </span>
-        </span>
-        {g.description && <span className="rc-desc">{g.description}</span>}
-        <span className="rc-tags"><span className="tag rg-kind"><Icon name="grid" size={12} /> Группа комнат</span>{g.role && <span className="tag">{ROLE_LABEL[g.role]}</span>}</span>
-        <span className="rc-foot">
-          <span className="rc-cap">{s.total} {roomsWord(s.total)}</span>
+          <div className="rc-title">
+            <h2 title={g.name}>{g.name}</h2>
+            {state && <div className="rc-state">{state}</div>}
+          </div>
+        </div>
+        {g.description && <p className="rc-desc">{g.description}</p>}
+        <div className="rc-tags"><GroupFaces rooms={rooms} size={24} />{g.role && <span className="tag">{ROLE_LABEL[g.role]}</span>}</div>
+        <div className="rc-foot">
+          <span className="rc-cap"><Icon name="grid" size={14} /> {count}</span>
           <span className="rc-go btn mini go">Открыть <Icon name="arrowR" size={15} /></span>
-        </span>
-      </button>
+        </div>
+      </Link>
     </div>
   );
 }

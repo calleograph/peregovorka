@@ -350,3 +350,36 @@ def test_ldap_test_answers_before_proxy_timeout_and_names_the_stuck_stage(client
     res = r.json()
     assert r.status_code == 200 and res["ok"] is False
     assert res["stages"][-1]["stage"] == "bind" and res["stages"][-1]["ok"] is False and "Нет ответа за 1 с" in res["stages"][-1]["message"]
+
+
+def test_hanging_directory_calls_do_not_exhaust_the_shared_thread_pool():
+    """ПГ-001: 12 одновременных обращений к недоступному каталогу занимали все потоки asyncio.to_thread, и весь API ждал. Каталог работает в своём пуле:
+    контрольная задача в общем пуле выполняется сразу, а после восстановления каталога все обращения завершаются без перезапуска."""
+    import asyncio
+    import threading
+    import time
+
+    from app.auth import directory as d
+
+    release = threading.Event()
+
+    def hang(n):
+        release.wait(10)
+        return n
+
+    async def main():
+        from concurrent.futures import ThreadPoolExecutor
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=12))       # как на стенде: 8 CPU → 12 потоков общего пула
+        calls = [asyncio.ensure_future(d.ldap_call(hang, i)) for i in range(12)]
+        await asyncio.sleep(0.2)
+        t0 = time.monotonic()
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "ok"), 2) == "ok"         # общий пул свободен
+        quick = time.monotonic() - t0
+        assert not any(c.done() for c in calls)
+        release.set()                                                                  # каталог снова отвечает
+        assert sorted(await asyncio.wait_for(asyncio.gather(*calls), 10)) == list(range(12))
+        assert await asyncio.wait_for(d.ldap_call(lambda: "снова"), 2) == "снова"
+        return quick
+
+    assert asyncio.run(main()) < 1.0
+    assert d.LDAP_WORKERS < 12, "пул каталога меньше числа одновременных обращений из сценария"

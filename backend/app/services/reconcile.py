@@ -14,18 +14,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import PurePosixPath
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..models import ChatAttachment, Meeting, MeetingChatMessage, MeetingWhiteboard, Protocol, Recording, StorageSyncRun, utcnow
+from ..models import ChatAttachment, Meeting, MeetingChatMessage, MeetingWhiteboard, Protocol, Recording, StorageProfile, StorageSyncRun, utcnow
+from . import manifest as mf
 from .filestore import AUDIO, BOARDS, CHAT, PROTOCOLS, TRANSCRIPTS, VIDEO, FileStore
+from .material_archive import archived_filter
 from .storage import StorageBackend, StorageError, StorageNotFound
 
 log = logging.getLogger("app.reconcile")
@@ -33,6 +37,44 @@ log = logging.getLogger("app.reconcile")
 _SERVICE_NAME = re.compile(r"^\.peregovorka-write-test-|\.tmp$|^\.")
 MAX_SAMPLE = 100
 ORPHAN_SCAN_LIMIT = 100_000
+DOC_FOLDERS = (TRANSCRIPTS, PROTOCOLS, CHAT, BOARDS)
+MANIFEST_LIMIT = 1 << 20
+
+
+SYNC_STALE = timedelta(hours=6)     # дольше сверка не идёт (тот же срок у блокировки плановой сверки): «running» старше — прервана перезапуском
+
+
+async def close_stale_runs(db: AsyncSession) -> None:
+    """Сверка, прерванная перезапуском сервера, оставалась «running» навсегда: ручной запуск и «После переезда» отвечали «идёт сверка». Фиксирует вызывающий."""
+    await db.execute(update(StorageSyncRun).where(StorageSyncRun.status == "running", StorageSyncRun.started_at < utcnow() - SYNC_STALE)
+                     .values(status="failed", finished_at=utcnow()))
+
+
+def _norm(path: str) -> str:
+    return path.replace("\\", "/").rstrip("/").lower()
+
+
+def doc_owner(meta: dict, current: str, prefixes: list[tuple[str, str]]) -> str:
+    """Профиль, в который выгружен документ ("" — старые настройки без профиля). У документов до 0.92 профиль не записан: он определяется по адресу
+    (самый длинный совпавший адрес профиля); не совпал ни один — нынешнее хранилище документов, как раньше."""
+    pid = meta.get("profile")
+    if isinstance(pid, str):
+        return pid
+    loc = _norm(str(meta.get("location") or ""))
+    return next((p for pre, p in prefixes if loc.startswith(pre + "/")), current)
+
+
+def _own_manifest(storage: StorageBackend, directory: str, meeting_id: str, key: str) -> bool:
+    """manifest.json в папке встречи — паспорт этой установки (подпись верна, та же папка, встреча из базы); чужой или повреждённый остаётся «неизвестным»."""
+    try:
+        raw = b"".join(storage.read_range(f"{directory}/{mf.FILENAME}", 0, MANIFEST_LIMIT))
+        if len(raw) > MANIFEST_LIMIT:
+            return False
+        doc = json.loads(raw)
+        return (mf.verify(doc, key)[0] == "valid" and doc.get("dir") == directory
+                and str((doc.get("meeting") or {}).get("id")) == meeting_id)
+    except (StorageError, OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return False
 
 
 def mark_missing_sync(obj) -> None:
@@ -70,7 +112,8 @@ class Report:
     unavailable: int = 0
     missing_sample: list[dict] = field(default_factory=list)
     orphan_sample: list[dict] = field(default_factory=list)
-    unavailable_backends: dict[str, str] = field(default_factory=dict)
+    unavailable_backends: dict[str, str] = field(default_factory=dict)       # хранилище не отвечает целиком
+    folder_errors: dict[str, dict] = field(default_factory=dict)             # хранилище отвечает, но папку не прочитать: {"count", "error"} — остальные папки проверяются
     suspicious: dict[str, str] = field(default_factory=dict)
     per_kind: dict[str, dict[str, int]] = field(default_factory=dict)
     orphan_scan_skipped: bool = False
@@ -79,14 +122,26 @@ class Report:
         return self.per_kind.setdefault(name, {"checked": 0, "missing": 0, "restored": 0, "unavailable": 0})
 
 
+def key_label(key: str, names: dict[str, str]) -> str:
+    """Ключ хранилища сверки → подпись для администратора («Старое хранилище · Transcripts»)."""
+    kind, _, rest = key.partition(":")
+    if kind == "docsp" or kind == "profile":
+        pid, _, sub = rest.partition(":")
+        return f"{names.get(pid, 'хранилище удалено из настроек')} · {sub}"
+    if kind == "chat":
+        return f"{names[rest]} · вложения чата" if rest in names else "вложения чата (диск сервера)"
+    return {"audio": "Аудиозаписи", "video": "Видеозаписи", "docs": f"Документы встреч · {rest}", "local": "Диск сервера"}.get(kind, key)
+
+
 def split_key(key: str) -> tuple[str, str]:
     p = PurePosixPath(key)
     return (str(p.parent) if str(p.parent) != "." else ""), p.name
 
 
 class Reconciler:
-    def __init__(self, sm: async_sessionmaker[AsyncSession], files: FileStore, recordings_path: str, journal=None, audit=None):
+    def __init__(self, sm: async_sessionmaker[AsyncSession], files: FileStore, recordings_path: str, journal=None, audit=None, master_key: str = ""):
         self._sm = sm
+        self._key = master_key     # подпись паспортов встреч (manifest.json)
         self._files = files
         self._rec_path = recordings_path
         self.journal = journal
@@ -107,6 +162,9 @@ class Reconciler:
                 b = await self._files.video_backend(db)
             elif key.startswith("docs:"):
                 b = await self._files.backend(db, "storage", key[5:])
+            elif key.startswith("docsp:"):              # документ выгружен в хранилище, с которого документы уже переключили
+                _p, pid, folder = key.split(":", 2)
+                b = await self._files.profile_backend(db, pid, folder)
             elif key.startswith("profile:"):             # запись выгружена в хранилище, с которого функцию уже переключили
                 _p, pid, area = key.split(":", 2)
                 b = await self._files.profile_backend(db, pid, VIDEO if area == "video" else AUDIO)
@@ -138,29 +196,46 @@ class Reconciler:
                 area = f"profile:{r.export_profile_id}:{area}"       # файл там, куда его выгрузили (как storage_for), а не в нынешнем хранилище функции
             out.append(Obj("recording", r, area, d, n, local_ok=local, label=r.path.rsplit("/", 1)[-1]))
         prots = (await db.execute(select(Protocol).where(Protocol.meeting_id.in_(meeting_ids), Protocol.status == "ready"))).scalars().all()
+        owners = await self._doc_owners(db) if prots else ("", [])
+
+        def docs(meta: dict, folder: str) -> str:
+            pid = doc_owner(meta, *owners)
+            return f"docs:{folder}" if pid == owners[0] or not pid else f"docsp:{pid}:{folder}"
         for p in prots:
             meta = p.meta or {}
             d = meta.get("dir")
             if not d:
                 continue
             if p.kind == "transcript":
-                out.append(Obj("protocol", p, f"docs:{TRANSCRIPTS}", d, "protocol.txt", label="стенограмма"))
+                out.append(Obj("protocol", p, docs(meta, TRANSCRIPTS), d, "protocol.txt", label="стенограмма"))
             elif p.kind in ("protocol", "summary") and meta.get("location"):
-                out.append(Obj("protocol", p, f"docs:{PROTOCOLS}", d, "official-protocol.md" if p.kind == "protocol" else "summary.md",
+                out.append(Obj("protocol", p, docs(meta, PROTOCOLS), d, "official-protocol.md" if p.kind == "protocol" else "summary.md",
                                label="протокол" if p.kind == "protocol" else "резюме"))
         for p in prots:
             if p.kind == "transcript" and (p.meta or {}).get("dir"):
                 d = p.meta["dir"]
                 if (await db.execute(select(MeetingChatMessage.id).where(MeetingChatMessage.meeting_id == p.meeting_id).limit(1))).first():
-                    out.append(Obj("protocol_extra", p, f"docs:{CHAT}", d, "chat.txt", label="переписка"))
+                    out.append(Obj("protocol_extra", p, docs(p.meta, CHAT), d, "chat.txt", label="переписка"))
                 wb = await db.get(MeetingWhiteboard, p.meeting_id)
                 if wb is not None and wb.shapes > 0:
-                    out.append(Obj("protocol_extra", p, f"docs:{BOARDS}", d, "whiteboard.drawio", label="схема доски"))
+                    out.append(Obj("protocol_extra", p, docs(p.meta, BOARDS), d, "whiteboard.drawio", label="схема доски"))
         atts = (await db.execute(select(ChatAttachment).where(ChatAttachment.meeting_id.in_(meeting_ids), ChatAttachment.message_id.is_not(None)))).scalars().all()
         for a in atts:
             d, n = split_key(a.storage_key)
             out.append(Obj("attachment", a, f"chat:{a.profile_id or ''}", d, n, label=a.name))
-        return out
+        return archived_filter(out)
+
+    async def _doc_owners(self, db: AsyncSession) -> tuple[str, list[tuple[str, str]]]:
+        """Нынешний профиль документов и адреса всех профилей (самые длинные первыми; при равных — нынешний)."""
+        cur = await self._files.current_profile(db, "documents")
+        current = str(cur) if cur else ""
+        rows = (await db.execute(select(StorageProfile.id, StorageProfile.kind, StorageProfile.config))).all()
+        # в адресе выгруженного файла нет «:порт» сервера SMB (SmbStorage._unc), в адресе профиля — есть
+        prefixes = [(_norm(str((c or {}).get("local_path", "") if k == "local" else
+                               FileStore.address(k, {**(c or {}), "smb_server": re.sub(r":\d+$", "", str((c or {}).get("smb_server", "")))}))), str(i)) for i, k, c in rows]
+        prefixes = [(pre, pid) for pre, pid in prefixes if pre.strip("/")]
+        prefixes.sort(key=lambda x: (len(x[0]), x[1] == current), reverse=True)
+        return current, prefixes
 
     # ------------------------------------------------------------------------------- проверка
     async def run(self, trigger: str, actor: str | None = None, *, force: bool = False, batch_meetings: int = 200, guard_percent: int = 95,
@@ -181,17 +256,19 @@ class Reconciler:
                 status = "partial"
             elif rep.unavailable_backends and rep.checked == 0 and rep.unavailable:
                 status = "unavailable"
-            elif rep.unavailable_backends:
+            elif rep.unavailable_backends or rep.folder_errors:
                 status = "partial"
         except Exception:  # noqa: BLE001
             log.exception("Сверка хранилища прервана")
             status = "failed"
         async with self._sm() as db:
+            names = {str(i): n for i, n in (await db.execute(select(StorageProfile.id, StorageProfile.name))).all()}
+            keys = {*rep.unavailable_backends, *rep.folder_errors, *rep.suspicious, *(o["storage"] for o in rep.orphan_sample)}
             run = await db.get(StorageSyncRun, rid)
             run.status, run.finished_at = status, utcnow()
             run.checked, run.missing, run.restored, run.orphans, run.unavailable = rep.checked, rep.missing, rep.restored, rep.orphans, rep.unavailable
             run.details = {"per_kind": rep.per_kind, "missing": rep.missing_sample, "orphans": rep.orphan_sample, "unavailable_backends": rep.unavailable_backends,
-                           "suspicious": rep.suspicious, "orphan_scan_skipped": rep.orphan_scan_skipped, "force": force}
+                           "folder_errors": rep.folder_errors, "suspicious": rep.suspicious, "labels": {k: key_label(k, names) for k in keys}, "orphan_scan_skipped": rep.orphan_scan_skipped, "force": force}
             if self._audit is not None:
                 await self._audit(db, actor=actor or "система (по расписанию)", action="storage.sync", target_id=str(rid),
                                   details={"trigger": trigger, "status": status, "checked": rep.checked, "missing": rep.missing, "restored": rep.restored,
@@ -281,10 +358,16 @@ class Reconciler:
                 dir_cache[ck] = await asyncio.to_thread(backend.list_dir, o.dir) if o.dir else []
             except StorageError as exc:
                 dir_cache[ck] = None
-                rep.unavailable_backends.setdefault(o.backend_key, str(exc)[:200])
+                fe = rep.folder_errors.setdefault(o.backend_key, {"count": 0, "error": str(exc)[:200]})
+                fe["count"] += 1
             if dir_cache[ck] is not None and expected is not None:
                 known = expected.get(ck, set())
+                if o.backend_key.startswith("docs:") and not getattr(backend, "profile_id", None):
+                    # старые настройки без профиля: все папки документов — один каталог, ожидаемые имена общие
+                    known = set().union(*(expected.get((f"docs:{f}", o.dir), set()) for f in DOC_FOLDERS))
                 for name in dir_cache[ck] or []:
+                    if name == mf.FILENAME and o.model != "attachment" and await asyncio.to_thread(_own_manifest, backend, o.dir, str(o.row.meeting_id), self._key):
+                        continue
                     if name not in known and not _SERVICE_NAME.search(name):
                         rep.orphans += 1
                         if len(rep.orphan_sample) < MAX_SAMPLE:
@@ -320,7 +403,7 @@ class Reconciler:
                 meta = dict(row.meta or {})
                 files = dict(meta.get("export_files") or {})
                 new = "ok" if present else "missing"
-                if files.get(o.name) != new:
+                if files.get(o.name) not in (new, "archived"):
                     files[o.name] = new
                     meta["export_files"] = files
                     row.meta = meta
@@ -331,8 +414,8 @@ class Reconciler:
                             rep.missing_sample.append({"kind": o.label, "name": o.name, "dir": o.dir})
                 continue
             was = getattr(row, "file_state", "ok")
-            if was == "deleting":
-                continue                              # идёт удаление (повторы — run_deletions): сверка не возвращает запись в «ok» и не считает её пропавшей
+            if was in ("deleting", "archived"):
+                continue                              # идёт удаление (повторы — run_deletions) или ссылку только что отсоединили («После переезда»): состояние не трогаем
             if present:
                 if was == "missing":
                     rep.restored += 1

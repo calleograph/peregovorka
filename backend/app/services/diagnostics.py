@@ -26,6 +26,7 @@ from livekit import api as lkapi
 from . import asr_state
 from ..config import Settings
 from . import timings
+from ..auth.directory import ldap_call
 
 # Рекомендации LiveKit/хоста для WebRTC (на shared-host применяет администратор осознанно).
 KERNEL_RECOMMENDED = {"net.core.rmem_max": 5_000_000, "net.core.wmem_max": 5_000_000, "net.core.netdev_max_backlog": 5_000}
@@ -250,12 +251,12 @@ async def livekit_checks(settings: Settings) -> dict:
         return {"error": f"не удалось выдать тестовый токен: {type(exc).__name__}"}
     q = f"?access_token={tok}&auto_subscribe=0&sdk=python&protocol=15&version=diag"
     # 1) маршрут /rtc/v1 (не 404 — иначе SDK уходит в медленный запасной путь); 2) настоящий WebSocket Upgrade на /rtc с тем же токеном (101)
-    out["rtc_v1_internal"] = await rtc_v1_check(ws_url(settings.livekit_http_url, "/rtc/v1" + q))
-    out["rtc_ws_internal"] = await ws_handshake(ws_url(settings.livekit_http_url, "/rtc" + q))
+    # /rtc/v1 только проверяет маршрут (без входа), поэтому идёт параллельно с подключением; два подключения /rtc одним участником — по очереди
+    out["rtc_v1_internal"], out["rtc_ws_internal"] = await asyncio.gather(rtc_v1_check(ws_url(settings.livekit_http_url, "/rtc/v1" + q)),
+                                                                          ws_handshake(ws_url(settings.livekit_http_url, "/rtc" + q)))
     if settings.livekit_public_url:
         pub = settings.livekit_public_url.rstrip("/")
-        out["rtc_v1_public"] = await rtc_v1_check(ws_url(pub, "/rtc/v1" + q))
-        out["rtc_ws_public"] = await ws_handshake(ws_url(pub, "/rtc" + q))
+        out["rtc_v1_public"], out["rtc_ws_public"] = await asyncio.gather(rtc_v1_check(ws_url(pub, "/rtc/v1" + q)), ws_handshake(ws_url(pub, "/rtc" + q)))
         out["rtc_v1_public"]["url"] = out["rtc_ws_public"]["url"] = pub
         out["rtc_ws_public"]["note"] = "проверено из контейнера backend: набор доверенных сертификатов на устройствах пользователей может отличаться"
     out["public_url_review"] = public_url_review(settings)
@@ -323,7 +324,7 @@ async def build_report(app, db_ok: bool | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         c["redis"] = {"ok": False, "error": type(exc).__name__}
     try:
-        await asyncio.to_thread(app.state.directory.check_service_account)
+        await ldap_call(app.state.directory.check_service_account)
         c["ldap"] = {"ok": True}
     except Exception as exc:  # noqa: BLE001
         code = getattr(exc, "code", type(exc).__name__)

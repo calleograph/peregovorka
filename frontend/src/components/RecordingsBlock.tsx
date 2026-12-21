@@ -15,6 +15,7 @@ const PHASE_TEXT: Record<string, (m: MediaItem) => string> = {
   saving: (m) => `${ready(m)} · переносится в хранилище (смотреть можно сейчас)`,
   failed: (m) => `не удалось сформировать: ${m.error ?? "ошибка"}`,
   missing: () => "файл удалён из хранилища",
+  archived: () => "в архиве: хранилище выведено из работы",
   deleting: (m) => `удаляется${m.delete_error ? `: ${m.delete_error}` : ""}${m.delete_next_at ? ` · повтор в ${new Date(m.delete_next_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}` : ""}`,
   ready,
 };
@@ -58,7 +59,7 @@ export default function RecordingsBlock({ meetingId }: { meetingId: string }) {
                 : `${fmtTime(m.duration_s ?? 0)} · ${bytes(m.size_bytes)} · ${m.has_video ? "MP4" : "M4A"}${m.started_at ? ` · с ${fmt(m.started_at)}` : ""}`)}
             </span>
           </div>
-          <button type="button" className="btn primary" disabled={m.status !== "ready" || m.file_state === "missing"} onClick={() => open(m, title)}>
+          <button type="button" className="btn primary" disabled={m.status !== "ready" || m.file_state === "missing" || m.file_state === "archived"} onClick={() => open(m, title)}>
             {m.has_video ? "Смотреть" : "Слушать"}
           </button>
         </div>
@@ -71,7 +72,7 @@ export default function RecordingsBlock({ meetingId }: { meetingId: string }) {
             <div key={p.id} className="rec-row small">
               <Icon name="mic" size={16} />
               <div className="rec-info"><span>{p.name}</span><span className="muted">{fmtTime(p.duration_s ?? 0)} · {bytes(p.size_bytes)}</span></div>
-              <button type="button" className="btn mini" disabled={p.file_state === "missing"} onClick={() => open(p, p.name ?? "Запись участника", "запись участника")}>Слушать</button>
+              <button type="button" className="btn mini" disabled={p.file_state === "missing" || p.file_state === "archived"} onClick={() => open(p, p.name ?? "Запись участника", "запись участника")}>Слушать</button>
             </div>
           ))}
         </details>

@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..auth.directory import ldap_call
 from ..config import Settings
 from ..models import LdapProfile
 from ..util_errors import describe_error
@@ -112,7 +112,7 @@ class LegacyLdapMigrator:
             created.append(await self._ldap.row(db, out["id"]))
         await self._ca.rebuild(db)
         # проверка: хотя бы одно из перенесённых подключений должно реально отвечать (остальные — запасные контроллеры)
-        results = [await asyncio.to_thread(self._ldap.diagnose, r) for r in created]
+        results = [await ldap_call(self._ldap.diagnose, r) for r in created]
         if not any(r["ok"] for r in results):
             bad = next((st for st in results[0]["stages"] if not st.get("ok")), None) if results else None
             why = f" Этап «{bad.get('stage')}»: {bad.get('detail') or bad.get('message') or 'ошибка'}." if bad else ""

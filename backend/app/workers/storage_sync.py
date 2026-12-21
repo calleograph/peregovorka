@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import StorageSyncRun, utcnow
-from ..services.reconcile import Reconciler
+from ..services.reconcile import Reconciler, close_stale_runs
 from ..services.settings import SettingsService
 
 log = logging.getLogger("app.storagesync")
@@ -23,7 +23,9 @@ async def due(sm: async_sessionmaker[AsyncSession], svc: SettingsService) -> tup
         cfg = await svc.get(db, "storage_sync")
         if not cfg.enabled:  # type: ignore[attr-defined]
             return False, cfg.guard_percent, cfg.interval_hours  # type: ignore[attr-defined]
-        if (await db.execute(select(StorageSyncRun.id).where(StorageSyncRun.status == "running", StorageSyncRun.started_at > utcnow() - timedelta(hours=6)))).first():
+        await close_stale_runs(db)
+        await db.commit()
+        if (await db.execute(select(StorageSyncRun.id).where(StorageSyncRun.status == "running"))).first():
             return False, cfg.guard_percent, cfg.interval_hours  # type: ignore[attr-defined]
         last = (await db.execute(select(StorageSyncRun.started_at).order_by(StorageSyncRun.started_at.desc()).limit(1))).scalar_one_or_none()
         ok = last is None or last < utcnow() - timedelta(hours=cfg.interval_hours)  # type: ignore[attr-defined]

@@ -104,22 +104,25 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
             f"{topo['label']}{' (определено автоматически)' if topo['auto'] and not topo['needs_choice'] else ''}." + (" Признаки: " + "; ".join(topo["evidence"]) + "." if topo["evidence"] else "")
             + (" Выберите схему вручную в настройках («Где завершается HTTPS»)." if topo["needs_choice"] else ""))
         checks[-1]["topology"] = topo
-        if transport:
-            tls_res = {"state": "ok", "ok": True, "message": "проверка пропущена в тесте", "host": u.hostname, "port": u.port or 443}
-        else:
-            tls_res = await od.tls_snapshot(request.app, base, fetch_aia=True, force=True, extra_ca=st.settings.check_ca)
+        verify = tls_chain.system_context(st.settings.check_ca or None)
+
+        async def tls_probe() -> dict:
+            if transport:
+                return {"state": "ok", "ok": True, "message": "проверка пропущена в тесте", "host": u.hostname, "port": u.port or 443}
+            return await od.tls_snapshot(request.app, base, fetch_aia=True, force=True, extra_ca=st.settings.check_ca)
+
+        # пробы независимы (сеть, без общей сессии базы): параллельно — время ответа по самой долгой, а не по сумме
+        tls_res, internal, web, pub = await asyncio.gather(
+            tls_probe(), _internal_api(request), od.probe_json("http://web:8080/api/v1/outlook/config", transport=transport, timeout=3.0),
+            od.probe_json(f"{base}/api/v1/outlook/config", transport=transport, verify=verify))
         reach = tls_res["state"] == "unreachable"
         add("tls", "Внешняя проверка с сервера недоступна" if reach else "Сертификат HTTPS", tls_res["ok"], tls_res["message"])
         checks[-1]["tls"] = {**od.public_tls_view(tls_res), "mode": topo["mode"], "client_check_url": f"{base}/api/v1/outlook/config",
                              "has_fullchain": bool(tls_res.get("completed_chain_pem")), "cert_page": f"{base}/outlook"}
         # --- API: изнутри приложения, через web внутри Docker и через публичный адрес — отдельно, чтобы причина была видна
-        internal = await _internal_api(request)
         add("api_internal", "API внутри приложения", internal["ok"], internal["message"])
-        web = await od.probe_json("http://web:8080/api/v1/outlook/config", transport=transport, timeout=3.0)
         if web["code"] not in ("dns", "skip", "network", "timeout", "refused"):
             add("api_web", "API через web-контейнер", web["ok"], "Маршрут web → backend внутри Docker: " + web["message"])
-        verify = tls_chain.system_context(st.settings.check_ca or None)
-        pub = await od.probe_json(f"{base}/api/v1/outlook/config", transport=transport, verify=verify)
         if pub["ok"] is not None or pub["code"] == "forbidden":
             add("api", "API надстройки (публичный адрес)", pub["ok"], pub["message"])
         else:

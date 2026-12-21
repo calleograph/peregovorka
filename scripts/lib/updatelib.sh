@@ -425,3 +425,54 @@ upd_classify_outcome() {
     *) I_ST=ok ;;
   esac
 }
+
+# Файл проекта REL на месте или, если первая фаза обновления (в т. ч. прежней версии) уже убрала его в local-changes-*, из сохранённой копии → DEST.
+# С третьим аргументом «all» — и из прежних копий, новые первыми (повтор после остановки: файла уже нет, фаза 1 новой копии не делала).
+upd_restore_saved() { # REL DEST [all]
+  local d
+  if [ -f "$REPO_ROOT/$1" ]; then cp -p "$REPO_ROOT/$1" "$2"; return; fi
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ -f "$d/untracked/$1" ]; then cp -p "$d/untracked/$1" "$2"; return; fi
+    if [ -f "$d/untracked.tar.gz" ] && tar -xzOf "$d/untracked.tar.gz" "$1" > "$2.tmp" 2>/dev/null; then mv -f "$2.tmp" "$2"; return; fi
+    rm -f "$2.tmp"
+  done < <(upd_state_get local_changes_saved
+           [ "${3:-}" = all ] && ls -1dt "${BACKUP_DIR:-$DATA_ROOT/backups}"/local-changes-* "$DATA_ROOT"/state/local-changes-* 2>/dev/null)
+  return 1
+}
+
+# Службы запущены вручную с дополнительным файлом compose (например, привязкой имени к внешнему адресу в DMZ), а обычный запуск его не знает:
+# пересоздание молча потеряло бы эти настройки. Единственный такой файл в deployment/ становится compose.local.yml (исходный остаётся), иначе — остановка.
+upd_local_compose() {
+  local cid files f a known=" " extra=()
+  # прежняя версия скрипта не знала compose.local.yml и убирает его вместе с локальными изменениями: вернуть (только из копии этого обновления —
+  # удалённый администратором файл не должен воскреснуть из старой копии)
+  if [ ! -e "$COMPOSE_FILE_LOCAL" ] && upd_restore_saved deployment/compose.local.yml "$COMPOSE_FILE_LOCAL"; then
+    ok "deployment/compose.local.yml возвращён из сохранённых локальных изменений"
+  fi
+  cid="$(dc ps -aq backend 2>/dev/null | head -1)"; [ -n "$cid" ] || return 0      # -a: при повторе после остановки приложения контейнер остановлен
+  files="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$cid" 2>/dev/null)"
+  compose_args
+  for a in "${COMPOSE_ARGS[@]}"; do known+="$(readlink -m -- "$a") "; done      # пути сравниваются без символических ссылок
+  IFS=',' read -r -a files <<<"$files"
+  for f in "${files[@]}"; do
+    [ -n "$f" ] || continue
+    case "$known" in *" $(readlink -m -- "$f") "*) continue ;; esac
+    extra+=("$f")
+  done
+  [ "${#extra[@]}" -gt 0 ] || return 0
+  if [ -e "$COMPOSE_FILE_LOCAL" ]; then     # администратор уже ведёт compose.local.yml: остальные файлы он перенёс туда сам
+    warn "Службы были запущены ещё и с ${extra[*]}: дальше они запускаются только с deployment/compose.local.yml"
+    upd_action "службы были запущены ещё и с ${extra[*]##*/}: дальше учитывается только deployment/compose.local.yml"
+    return 0
+  fi
+  if [ "${#extra[@]}" -eq 1 ] && [ "$(dirname "$(readlink -m -- "${extra[0]}")")" = "$(readlink -m -- "$REPO_ROOT/deployment")" ] \
+     && upd_restore_saved "deployment/${extra[0]##*/}" "$COMPOSE_FILE_LOCAL" all; then
+    ok "Службы были запущены с ${extra[0]##*/}: настройки сохранены как deployment/compose.local.yml и учитываются при каждом запуске"
+    upd_action "настройки ${extra[0]##*/} сохранены как deployment/compose.local.yml"
+    return 0
+  fi
+  fail "Службы запущены с дополнительными файлами compose, которые обновление не учтёт: ${extra[*]}"
+  fail "Перенесите их настройки в deployment/compose.local.yml (он подключается всегда) и повторите обновление."
+  return 1
+}

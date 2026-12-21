@@ -239,7 +239,7 @@ export interface ProtocolItem {
   /** Как создан документ: модель, локальная ли, тип API, части, повторы, причины остановки. */
   generation?: Generation;
   /** Выгруженный файл удалён из хранилища (по сверке): ссылки `location` нет; сам текст остаётся в системе. */
-  file_state?: "ok" | "missing";
+  file_state?: "ok" | "missing" | "archived";
   /** Ход идущего задания (пока оно выполняется): прошедшее время, предел, этап (prepare | analysis | assemble) и обработанные фрагменты. */
   live?: JobLive | null;
   /** Остановка по времени: сколько фрагментов обработано. Резюме с неполным охватом: сколько стенограммы учтено. */
@@ -304,13 +304,13 @@ export type AuditFilter = { q?: string; actor?: string; action?: string; result?
 export interface AuditVerify { signed: boolean; checked: number; ok: number; unsigned: number; bad: number[]; gaps: number[][]; intact?: boolean; note: string }
 export interface RecordingRow {
   id: string; meeting_id: string; room: string; identity: string; kind?: string; path: string; size_bytes: number; duration_s: number | null; created_at: string;
-  export_status?: string; export_location?: string | null; export_error?: string | null; file_state?: "ok" | "missing" | "deleting";
+  export_status?: string; export_location?: string | null; export_error?: string | null; file_state?: "ok" | "missing" | "deleting" | "archived";
   delete_error?: string | null; delete_next_at?: string | null;
 }
 /** Запись из блока «Записи»: общая (mix_audio / mix_video) или файл участника (только администратору). */
 export interface MediaItem {
-  id: string; kind: "mix_audio" | "mix_video" | "participant"; mime: string | null; status: "ready" | "processing" | "failed"; phase?: "recording" | "finalizing" | "saving" | "ready" | "failed" | "missing" | "deleting"; delete_error?: string | null; delete_next_at?: string | null; error: string | null; size_bytes: number; duration_s: number | null;
-  has_video: boolean; started_at: string | null; created_at: string; file_state?: "ok" | "missing"; can_download: boolean; name?: string; identity?: string | null;
+  id: string; kind: "mix_audio" | "mix_video" | "participant"; mime: string | null; status: "ready" | "processing" | "failed"; phase?: "recording" | "finalizing" | "saving" | "ready" | "failed" | "missing" | "deleting" | "archived"; delete_error?: string | null; delete_next_at?: string | null; error: string | null; size_bytes: number; duration_s: number | null;
+  has_video: boolean; started_at: string | null; created_at: string; file_state?: "ok" | "missing" | "archived"; can_download: boolean; name?: string; identity?: string | null;
 }
 export interface ConfigInfo {
   included: { name: string; title: string; count: number; note: string }[]; settings_groups: { name: string; title: string }[]; hashed: { what: string; count: number; how: string }[];
@@ -336,7 +336,7 @@ export interface VideoState { enabled: boolean; mode: "off" | "manual" | "auto";
 export interface VideoStatus { enabled: boolean; livekit_ok: boolean; livekit_error: string | null; running: number; max_concurrent: number; files: { ready: number; failed: number; bytes: number };
   quota_gb: number; min_free_gb: number; free_bytes: number | null; warnings: string[]; checks?: MediaCheck[] }
 export interface MeetingMedia { mixes: MediaItem[]; participants: MediaItem[]; recording_mode: "audio" | "audio_video" | "off" }
-export interface MeetingRecording { id: string; identity: string | null; size_bytes: number; duration_s: number | null; name: string; export_status: string; export_error: string | null; file_state?: "ok" | "missing" }
+export interface MeetingRecording { id: string; identity: string | null; size_bytes: number; duration_s: number | null; name: string; export_status: string; export_error: string | null; file_state?: "ok" | "missing" | "archived" }
 export interface Participant {
   user_id: string | null; guest_id?: string | null; participant_type?: "user" | "guest" | "phone"; role?: "organizer" | "leader" | null; display_name: string; joined_at: string; left_at: string | null; online: boolean;
   /** Почта гостя — только организатору, руководителям и администраторам. */
@@ -667,7 +667,13 @@ export interface SyncRun {
   id: string; trigger: string; actor: string | null; status: "running" | "ok" | "partial" | "unavailable" | "failed"; started_at: string; finished_at: string | null;
   checked: number; missing: number; restored: number; orphans: number; unavailable: number;
   details?: { per_kind?: Record<string, Record<string, number>>; missing?: { kind: string; name: string; dir: string }[]; orphans?: { storage: string; path: string }[];
-    unavailable_backends?: Record<string, string>; suspicious?: Record<string, string>; orphan_scan_skipped?: boolean };
+    unavailable_backends?: Record<string, string>; folder_errors?: Record<string, { count: number; error: string }>; labels?: Record<string, string>; suspicious?: Record<string, string>; orphan_scan_skipped?: boolean };
+}
+export interface ArchiveBatch { id: string; created_at: string | null; actor: string | null; count: number; undone_at: string | null; undone_by: string | null; profile: string }
+export interface ArchiveOverview { archived: number; retired: { id: string; name: string; kind: string; address: string; archived: number }[]; batches: ArchiveBatch[] }
+export interface ArchivePreview {
+  profile: { id: string; name: string; kind: string; address: string }; count: number; by_kind: Record<string, number>; states: Record<string, number>;
+  skipped: Record<string, number>; archived: number; period: { from: string | null; to: string | null }; token: string; reachable: boolean; error: string | null;
 }
 export interface SyncOverview { settings: { enabled: boolean; interval_hours: number; batch_size: number; guard_percent: number }; runs: SyncRun[]; running: SyncRun | null; last: SyncRun | null }
 export interface ApiProfile { id: string; kind: ProfileKind; name: string; config: Record<string, unknown>; secret_set: boolean; is_default: boolean; virtual: boolean }
@@ -1470,6 +1476,10 @@ export const api = {
     syncOverview: () => request<SyncOverview>("GET", "/admin/storage-sync"),
     syncRun: (force = false) => request<{ run_id: string }>("POST", "/admin/storage-sync/run", { force }),
     syncDetail: (id: string) => request<SyncRun>("GET", `/admin/storage-sync/runs/${id}`),
+    archiveOverview: () => request<ArchiveOverview>("GET", "/admin/storage-sync/archive"),
+    archivePreview: (profile_id: string) => request<ArchivePreview>("POST", "/admin/storage-sync/archive/preview", { profile_id }),
+    archiveApply: (profile_id: string, token: string) => request<{ batch_id: string; count: number }>("POST", "/admin/storage-sync/archive/apply", { profile_id, token, confirm: true }),
+    archiveUndo: (batch_id: string) => request<{ batch_id: string; returned: number; skipped: Record<string, number> }>("POST", "/admin/storage-sync/archive/undo", { batch_id }),
     storages: () => request<{ items: StorageProfile[]; folders: string[] }>("GET", "/admin/storages"),
     createStorage: (body: { name: string; kind: "local" | "smb"; config: Record<string, string | boolean>; secret?: string }) => request<StorageProfile>("POST", "/admin/storages", body),
     updateStorage: (id: string, body: { name?: string; config?: Record<string, string | boolean>; secret?: string | null }) => request<StorageProfile>("PATCH", `/admin/storages/${id}`, body),
