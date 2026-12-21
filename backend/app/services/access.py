@@ -20,7 +20,7 @@ from sqlalchemy import and_, case, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import GuestParticipant, Meeting, MeetingGrant, MeetingParticipant, Room, RoomModerator, User
+from ..models import GuestParticipant, Meeting, MeetingGrant, MeetingParticipant, Room, RoomGroupMember, RoomModerator, User
 
 
 RELOAD_GRACE_S = 30      # столько живёт доступ после скрытия страницы: хватает, чтобы обновлённая страница успела вернуться
@@ -93,11 +93,13 @@ async def has_lasting_access(db: AsyncSession, meeting: Meeting, su: SessionUser
 
 
 async def led_room_ids(db: AsyncSession, su: SessionUser) -> set[uuid.UUID]:
-    """Комнаты, где человек — руководитель (то же правило, что rooms._matches), одним запросом вместо загрузки всех комнат."""
-    ref = func.lower(RoomModerator.subject_ref)
-    return set((await db.execute(select(RoomModerator.room_id).where(or_(
-        and_(RoomModerator.subject_type == "group", ref.in_(sorted(su.groups))),
-        and_(RoomModerator.subject_type == "user", ref == (su.ad_guid or "").lower()))))).scalars())
+    """Комнаты, где человек — руководитель (то же правило, что rooms.leads), одним запросом вместо загрузки всех комнат."""
+    def who(t):
+        ref = func.lower(t.subject_ref)
+        return or_(and_(t.subject_type == "group", ref.in_(sorted(su.groups))), and_(t.subject_type == "user", ref == (su.ad_guid or "").lower()))
+    led = set((await db.execute(select(RoomModerator.room_id).where(who(RoomModerator)))).scalars())
+    groups = select(RoomGroupMember.group_id).where(who(RoomGroupMember))           # владелец и оператор группы руководят её комнатами
+    return led | set((await db.execute(select(Room.id).where(Room.group_id.in_(groups)))).scalars())
 
 
 async def accessible_history(db: AsyncSession, redis: Redis, su: SessionUser, *, room_id: uuid.UUID | None = None,

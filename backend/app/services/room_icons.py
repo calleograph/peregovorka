@@ -76,14 +76,14 @@ def revision(webp: bytes) -> str:
     return hashlib.sha256(webp).hexdigest()[:12]
 
 
-def icon_out(room) -> dict | None:
+def icon_out(room, base: str = "/api/v1/rooms") -> dict | None:
     """Сведения о значке для интерфейса: None — стандартный (цветной квадрат с буквами, цвет по названию); std — стандартный своего цвета.
     hue — выбранный цвет буквенного и библиотечного значка (оттенок палитры интерфейса); к загруженному изображению не относится."""
     hue = room.icon_hue
     if room.icon_kind == "library" and room.icon_key:
         return {"kind": "library", "key": room.icon_key, "url": None, "hue": hue}
     if room.icon_kind == "image" and room.icon_rev:
-        return {"kind": "image", "key": None, "url": f"/api/v1/rooms/{room.id}/icon?v={room.icon_rev}"}
+        return {"kind": "image", "key": None, "url": f"{base}/{room.id}/icon?v={room.icon_rev}"}
     if hue is not None:
         return {"kind": "std", "key": None, "url": None, "hue": hue}
     return None

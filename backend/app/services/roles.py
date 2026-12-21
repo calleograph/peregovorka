@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from ..auth.deps import SessionUser
 from ..models import Room
-from .rooms import _matches
+from .rooms import leads
 
 ROLE_ADMIN, ROLE_LEADER, ROLE_PRESENTER, ROLE_PARTICIPANT, ROLE_GUEST = "system_admin", "room_leader", "presenter", "participant", "guest"
 ROOM_REGULAR, ROOM_PRESENTATION = "regular", "presentation"
@@ -35,8 +35,8 @@ def is_broadcast(room: Room) -> bool:
 
 
 def is_room_leader(room: Room, su: SessionUser) -> bool:
-    """Руководитель этой комнаты (по списку руководителей: группы и люди AD); администратор сервера сюда не входит."""
-    return _matches(room.moderators, su)
+    """Руководитель этой комнаты (по списку руководителей: группы и люди AD) или владелец/оператор её группы; администратор сервера сюда не входит."""
+    return leads(room, su)
 
 
 def can_manage_room(room: Room, su: SessionUser) -> bool:

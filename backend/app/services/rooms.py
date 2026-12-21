@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import Room, RoomAcl, RoomModerator
+from ..models import Room, RoomAcl, RoomGroupMember, RoomModerator
 
 
 class RoomNotFound(Exception):
@@ -62,9 +62,14 @@ def _matches(entries, su: SessionUser) -> bool:
     return False
 
 
+def leads(room, su: SessionUser) -> bool:
+    """Руководит комнатой: по списку руководителей комнаты или как владелец/оператор её группы на главной (getattr: у представлений «Предстоящих» групп нет)."""
+    return _matches(room.moderators, su) or _matches(getattr(room, "group_managers", ()), su)
+
+
 def is_moderator(room: Room, su: SessionUser) -> bool:
-    """Администратор сервера — руководитель любой комнаты; остальные — по списку руководителей комнаты (группа AD или пользователь)."""
-    return su.is_admin or _matches(room.moderators, su)
+    """Администратор сервера — руководитель любой комнаты; остальные — по списку руководителей комнаты или людей её группы (группа AD или пользователь)."""
+    return su.is_admin or leads(room, su)
 
 
 def _peer_visible(room: Room, su: SessionUser) -> bool:
@@ -75,7 +80,7 @@ def _peer_visible(room: Room, su: SessionUser) -> bool:
 
 def acl_allows(room: Room, su: SessionUser) -> bool:
     """Пустой ACL = доступ только администраторам. Админ видит все включённые комнаты. Руководителю комнаты вход разрешён всегда."""
-    if su.is_admin or _matches(room.moderators, su):
+    if su.is_admin or leads(room, su):
         return True
     if room.room_type == "peer" or room.scheduled_start is not None:
         return room.peer_access == "link" or _peer_visible(room, su)
@@ -94,10 +99,10 @@ def _listed(r, su: SessionUser) -> bool:
 class RoomView:
     """Комната только для чтения — строка таблицы без объекта ORM, поля те же, что у Room, плюс acl и moderators (строки своих таблиц).
     Для списка комнат, который опрашивает каждая открытая страница: объекты ORM обходились втрое дороже."""
-    __slots__ = ("_row", "acl", "moderators")
+    __slots__ = ("_row", "acl", "moderators", "group_managers")
 
-    def __init__(self, row, acl: list, moderators: list):
-        self._row, self.acl, self.moderators = row, acl, moderators
+    def __init__(self, row, acl: list, moderators: list, group_managers: list | None = None):
+        self._row, self.acl, self.moderators, self.group_managers = row, acl, moderators, group_managers or []
 
     def __getattr__(self, name: str):
         try:
@@ -111,7 +116,7 @@ class RoomView:
 _LIST_COLUMNS = ("id", "slug", "name", "description", "max_participants", "password_hash", "transcription_enabled", "record_audio", "camera_allowed",
                  "screen_share_allowed", "board_allowed", "board_access", "room_type", "auto_record", "encrypt_storage", "e2ee_mode", "lifetime", "lifecycle",
                  "auto_close_at", "created_by_name", "created_by_user_id", "mute_on_join", "guest_token", "guest_access_enabled", "icon_kind", "icon_key",
-                 "icon_rev", "icon_hue", "scheduled_start", "peer_access", "live_enabled")
+                 "icon_rev", "icon_hue", "scheduled_start", "peer_access", "live_enabled", "group_id")
 
 
 async def accessible_room_views(db: AsyncSession, su: SessionUser) -> list[RoomView]:
@@ -125,7 +130,10 @@ async def accessible_room_views(db: AsyncSession, su: SessionUser) -> list[RoomV
     for target, table in ((acl, RoomAcl.__table__), (mods, RoomModerator.__table__)):
         for e in (await db.execute(select(table).join(t, t.c.id == table.c.room_id).where(*live).order_by(table.c.id))).all():
             target.setdefault(e.room_id, []).append(e)
-    views = [RoomView(r, acl.get(r["id"], []), mods.get(r["id"], [])) for r in rows]
+    gm: dict = {}
+    for e in (await db.execute(select(RoomGroupMember.__table__))).all():
+        gm.setdefault(e.group_id, []).append(e)
+    views = [RoomView(r, acl.get(r["id"], []), mods.get(r["id"], []), gm.get(r["group_id"])) for r in rows]
     return [v for v in views if _listed(v, su)]
 
 

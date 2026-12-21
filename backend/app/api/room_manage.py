@@ -77,6 +77,7 @@ class RoomManageOut(BaseModel):
     guest_access_enabled: bool
     auto_map_mode: str = "inherit"       # карта разговора после встречи: inherit — как в системных настройках, on / off
     lifetime: str = "permanent"
+    group_id: uuid.UUID | None = None      # группа комнат на главной (меняет администратор)
     lifecycle: str = "active"
     guest_token: str | None
     acl: list[AclEntryOut]
@@ -192,7 +193,7 @@ async def _out(db: AsyncSession, room: Room, su: SessionUser, request: Request |
                                            "default": an_cfg.default_profile, "titles": PROFILE_TITLES, "effective": room_privacy(an_cfg, room)[0],
                                            "effective_profile": room_privacy(an_cfg, room)[1]}
     return RoomManageOut(
-        icon=icon_out(room),
+        icon=icon_out(room), group_id=room.group_id,
         protocol_instructions=room.protocol_instructions,
         # действующие сроки (свой срок комнаты или общий), отдельно — заданные у комнаты и общие значения сервера
         retention={"text_days": eff["text"], "audio_days": eff["audio"], "video_days": eff["video"], "custom": eff["custom"],

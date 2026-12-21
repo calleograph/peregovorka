@@ -1,12 +1,14 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, type PeerPolicy, type Room, type TempRoomPolicy, type UpcomingMeeting } from "../api";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { api, ApiError, type PeerPolicy, type Room, type RoomGroup, type TempRoomPolicy, type UpcomingMeeting } from "../api";
 import { useSite } from "../site";
 import { Icon } from "../components/Icons";
 import { useContextMenu, type MenuItem } from "../components/ContextMenu";
 import { useToast } from "../components/Toast";
 import { copyText, TEMP_LINK_HINT } from "../util";
-import { Modal } from "../components/Dialogs";
+import { ConfirmDialog, Modal } from "../components/Dialogs";
+import RoomManageDialog from "../components/RoomManageDialog";
+import { GroupCard, GroupHeader, GroupRoomDialog, GroupSettingsDialog } from "../components/RoomGroups";
 import { PeerCreateDialog, PeerManageDialog } from "../components/PeerRooms";
 import { readPins, roomDirectory, type RoomFilter as Filter } from "../roomDirectory";
 import RoomIcon from "../components/RoomIcon";
@@ -50,9 +52,10 @@ const guestUrl = (r: Room) => `${window.location.origin}/guest/${r.guest_token}`
 
 type Toast = (text: string, tone?: "ok" | "error") => void;
 
-/** Пункты меню правой кнопки у комнаты (все они есть и обычным путём: карточка, кнопки копирования). «Настройки комнаты» — только администратору. */
-type RoomProps = { r: Room; onCopy: Toast; isAdmin: boolean; onManagePeer: (id: string) => void; pinned: boolean; onPin: () => void };
-function useRoomMenu({ r, onCopy, isAdmin, onManagePeer, pinned, onPin }: RoomProps) {
+/** Пункты меню правой кнопки у комнаты (все они есть и обычным путём: карточка, кнопки копирования). «Настройки комнаты» — руководителю комнаты, людям её группы и администратору;
+ * «Удалить комнату» — только в открытой группе её владельцу и администратору. */
+type RoomProps = { r: Room; onCopy: Toast; onManagePeer: (id: string) => void; pinned: boolean; onPin: () => void; onSettings: (id: string) => void; onDelete?: () => void };
+function useRoomMenu({ r, onCopy, onManagePeer, pinned, onPin, onSettings, onDelete }: RoomProps) {
   const navigate = useNavigate();
   const { onContextMenu, node, openAt } = useContextMenu();
   const copy = async (url: string, what: string, note = "") => { const ok = await copyText(url); onCopy(ok ? `${what} скопирована.${note}` : "Не удалось скопировать — выделите ссылку вручную", ok ? "ok" : "error"); };
@@ -63,7 +66,8 @@ function useRoomMenu({ r, onCopy, isAdmin, onManagePeer, pinned, onPin }: RoomPr
     { id: "guest", label: "Скопировать гостевую ссылку", icon: "copy", hidden: !r.guest_token, onSelect: () => void copy(guestUrl(r), "Гостевая ссылка") },
     { id: "peer", label: "Управление ссылкой…", icon: "gear", hidden: r.room_type !== "peer", onSelect: () => onManagePeer(r.id) },
     { id: "tab", label: "Открыть в новой вкладке", icon: "arrowR", onSelect: () => { window.open(roomUrl(r), "_blank", "noopener"); } },
-    { id: "settings", label: "Настройки комнаты", icon: "gear", hidden: !isAdmin, onSelect: () => { try { sessionStorage.setItem("adminTab", "rooms"); sessionStorage.setItem("adminRoom", r.id); } catch { /* вкладка не запомнится */ } navigate("/admin"); } },
+    { id: "settings", label: "Настройки комнаты", icon: "gear", hidden: !r.can_manage || r.room_type === "peer", onSelect: () => onSettings(r.id) },
+    { id: "delete", label: "Удалить комнату…", icon: "trash", hidden: !onDelete, onSelect: () => onDelete?.() },
   ];
   /** Кнопка «⋯»: то же меню, что и по правой кнопке, у самой кнопки (доступно с клавиатуры и на сенсорных экранах). */
   const openFrom = (el: HTMLElement) => { const b = el.getBoundingClientRect(); openAt(Math.round(b.right), Math.round(b.bottom + 4), items()); };
@@ -205,6 +209,14 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
   const skew = useRef(0);                                   // часы сервера минус часы браузера: отсчёт не зависит от неточных часов компьютера
   const [now, setNow] = useState(() => Date.now());
   const [mineOnly, setMineOnly] = useState(true);           // администратор: по умолчанию только свои встречи
+  const [groups, setGroups] = useState<RoomGroup[] | null>(null);
+  const [params, setParams] = useSearchParams();
+  const openId = params.get("g");                            // открытая группа — в адресе: «назад» в браузере возвращает к списку
+  const openGroup = (id: string | null) => setParams(id ? { g: id } : {});
+  const [groupEdit, setGroupEdit] = useState<string | null | undefined>(undefined);
+  const [newRoomIn, setNewRoomIn] = useState<RoomGroup | null>(null);
+  const [manageRoom, setManageRoom] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Room | null>(null);
   const pickView = (v: View) => { setView(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* хранилище недоступно — выбор не запомнится */ } };
 
   useEffect(() => { void api.temporaryPolicy().then(setPolicy).catch(() => undefined); }, [tempOpen]);
@@ -224,6 +236,9 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
       setError(true);
     }
   }, []);
+  // группы меняются редко: раз в минуту и после своих правок, чтобы не удваивать самый частый запрос главной
+  const loadGroups = useCallback(async () => { try { setGroups(await api.groups.list()); } catch { /* сбой групп не прячет комнаты */ } }, []);
+  const reload = () => { void loadRooms(); void loadGroups(); };
   const loadAgenda = useCallback(async () => {
     const seq = ++agendaSeq.current;
     try {
@@ -238,6 +253,7 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
     }
   }, []);
   useRefresh(loadRooms, 10_000);
+  useRefresh(loadGroups, 60_000);
   useRefresh(loadAgenda, UPCOMING_POLL_MS);
   const upcoming = useMemo(() => (received ?? []).filter((m) => isActual(m, now)), [received, now]);       // завершённые и отменённые на главной не показываются: ни карточками, ни в счётчиках и поиске
   useEffect(() => {                                                // отсчёт: раз в секунду у самой границы начала, иначе раз в 15 с
@@ -245,11 +261,21 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
     return () => window.clearTimeout(t);
   }, [upcoming, now]);
 
-  const adminView = isAdmin && upcoming.some(m => !m.mine);
-  const { shown, meetings, counts, withAgenda } = useMemo(
-    () => roomDirectory(rooms ?? [], upcoming, adminView && mineOnly, q, filter, pins),
-    [rooms, upcoming, adminView, mineOnly, q, filter, pins],
+  const groupList = useMemo(() => groups ?? [], [groups]);
+  const current = openId ? groupList.find((g) => g.id === openId) ?? null : null;
+  useEffect(() => { if (openId && groups && !current) openGroup(null); }, [openId, groups, current]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const adminView = isAdmin && upcoming.some(m => !m.mine) && !current;
+  const { shown: found, meetings, counts, withAgenda } = useMemo(
+    () => roomDirectory(current ? (rooms ?? []).filter((r) => r.group_id === current.id) : rooms ?? [], current ? [] : upcoming, adminView && mineOnly, q, filter, pins),
+    [rooms, upcoming, adminView, mineOnly, q, filter, pins, current],
   );
+  // Главная без поиска: комнаты групп собраны в плитки групп (закреплённые остаются и снаружи). С поиском или фильтром — все подходящие комнаты сразу.
+  const browsing = !current && !q.trim() && (filter === "all" || filter === "permanent");
+  const known = useMemo(() => new Set(groupList.map((g) => g.id)), [groupList]);
+  const shown = browsing ? found.filter((r) => !r.group_id || !known.has(r.group_id) || pins.has(r.id)) : found;
+  const words = q.toLowerCase().replace(/ё/g, "е").split(/\s+/).filter(Boolean);
+  const groupsShown = current || !(filter === "all" || filter === "permanent") ? [] : groupList.filter((g) => words.every((w) => `${g.name} ${g.description ?? ""}`.toLowerCase().replace(/ё/g, "е").includes(w)));
+  const roomsOf = (g: RoomGroup) => (rooms ?? []).filter((r) => r.group_id === g.id);
   const togglePin = (id: string) => {
     const updated = new Set(pins);
     if (updated.has(id)) updated.delete(id); else updated.add(id);
@@ -265,7 +291,7 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
   }, []);
   const next = upcoming.find(m => m.mine && !m.live && m.kind === "scheduled" && m.end && Date.parse(m.start) > now);
   const canTemp = !!policy?.enabled;
-  const anything = !!rooms?.length || upcoming.length > 0;
+  const anything = !!rooms?.length || upcoming.length > 0 || groupList.length > 0;
   const showUpcoming = meetings.length > 0 || (adminView && withAgenda);
   const RoomItem = view === "tiles" ? RoomCard : RoomMini;
   const clearSearch = () => { setQ(""); searchRef.current?.focus(); };
@@ -329,9 +355,10 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
         </div>
       )}
 
-      {showUpcoming && <UpcomingSection items={meetings} now={now} view={view} mineOnly={adminView ? mineOnly : null} onMineOnly={setMineOnly}
+      {current && <GroupHeader g={current} rooms={roomsOf(current)} onBack={() => openGroup(null)} onSettings={() => setGroupEdit(current.id)} onNewRoom={() => setNewRoomIn(current)} />}
+      {!current && showUpcoming && <UpcomingSection items={meetings} now={now} view={view} mineOnly={adminView ? mineOnly : null} onMineOnly={setMineOnly}
                                          othersCount={adminView ? upcoming.filter((m) => !m.mine).length : 0} actions={{ onCopy: showToast, onManagePeer: setPeerManage, onIssued: loadAgenda }} />}
-      {showUpcoming && shown.length > 0 && <div className="rooms-section-h"><h2>Постоянные переговорки <span className="muted">{shown.length}</span></h2></div>}
+      {!current && showUpcoming && shown.length + groupsShown.length > 0 && <div className="rooms-section-h"><h2>Постоянные переговорки <span className="muted">{shown.length + groupsShown.length}</span></h2></div>}
       {!rooms && !error && <div className="grid rooms-grid" aria-busy="true" aria-label="Загрузка комнат">{[0, 1, 2].map(i => <div key={i} className="room-card rc skeleton" />)}</div>}
       {rooms && received && !error && !agendaError && !anything && (
         <div className="empty">
@@ -340,17 +367,30 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
           <p className="muted">Обратитесь к администратору, чтобы вам открыли доступ{canTemp ? ", либо создайте временную переговорку для быстрой встречи" : ""}.</p>
         </div>
       )}
-      {anything && !counts[filter] && !error && !agendaError && rooms && received && <div className="directory-empty" role="status">
+      {current && !roomsOf(current).length && rooms && <div className="directory-empty" role="status">
+        <span>В группе пока нет комнат{current.can_create ? "." : ", доступных вам."}</span>
+        {current.can_create && <button className="btn sm primary" type="button" onClick={() => setNewRoomIn(current)}><Icon name="plus" size={16} /> Новая комната</button>}
+      </div>}
+      {anything && !counts[filter] && !groupsShown.length && !(current && !roomsOf(current).length) && !error && !agendaError && rooms && received && <div className="directory-empty" role="status">
         <span>{q.trim() ? "По вашему запросу ничего не найдено." : "В этой группе пока ничего нет."}</span>
         <button className="btn sm" type="button" onClick={() => { setFilter("all"); clearSearch(); }}>Сбросить поиск и фильтр</button>
       </div>}
-      {shown.length > 0 && <div className={view === "tiles" ? "grid rooms-grid" : "rooms-rows"} role={view === "list" ? "list" : undefined}>
-        {shown.map(r => <RoomItem key={r.id} r={r} onCopy={showToast} isAdmin={isAdmin} onManagePeer={setPeerManage}
+      {shown.length + groupsShown.length > 0 && <div className={view === "tiles" ? "grid rooms-grid" : "rooms-rows"} role={view === "list" ? "list" : undefined}>
+        {groupsShown.map((g) => <GroupCard key={g.id} g={g} rooms={roomsOf(g)} list={view === "list"} onOpen={() => { openGroup(g.id); setQ(""); }} />)}
+        {shown.map(r => <RoomItem key={r.id} r={r} onCopy={showToast} onManagePeer={setPeerManage} onSettings={setManageRoom}
+                                 onDelete={current?.can_edit && r.group_id === current.id ? () => setDeleting(r) : undefined}
                                  pinned={pins.has(r.id)} onPin={() => togglePin(r.id)} />)}
       </div>}
       {toast}
       {tempOpen && policy && <TempRoomDialog policy={policy} onClose={() => setTempOpen(false)} />}
       {peerOpen && peerPolicy && <PeerCreateDialog policy={peerPolicy} onClose={() => setPeerOpen(false)} />}
+      {groupEdit !== undefined && <GroupSettingsDialog id={groupEdit} onClose={() => setGroupEdit(undefined)} onChanged={reload} />}
+      {newRoomIn && <GroupRoomDialog g={newRoomIn} onClose={() => setNewRoomIn(null)}
+                                     onCreated={(r) => { setNewRoomIn(null); setManageRoom(r.id); reload(); showToast(`Комната «${r.name}» создана. Укажите, кто может заходить.`); }} />}
+      {manageRoom && <RoomManageDialog roomId={manageRoom} onClose={() => { setManageRoom(null); reload(); }} />}
+      {deleting && current && <ConfirmDialog title="Удалить комнату?" confirmLabel="Удалить комнату" typed={deleting.name} onClose={() => setDeleting(null)}
+                                             body={<p>Комната «{deleting.name}» будет удалена вместе со всеми встречами, записями, стенограммами и чатами. Это действие нельзя отменить.</p>}
+                                             onConfirm={async () => { await api.groups.deleteRoom(current.id, deleting.id); showToast(`Комната «${deleting.name}» удалена.`); reload(); }} />}
       {peerManage && <PeerManageDialog roomId={peerManage} onClose={() => setPeerManage(null)} onChanged={loadAgenda} />}
     </section>
   );

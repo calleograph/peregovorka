@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { api, type AclEntry, type AnonymizeMode, type ApiError, type HistoryAccess, type LlmChoice, type MailDeliverySpec, type RoomAdmin, type RoomManage, type RoomSip, type RoomType } from "../api";
+import { api, type AclEntry, type AnonymizeMode, type ApiError, type HistoryAccess, type LlmChoice, type MailDeliverySpec, type RoomAdmin, type RoomGroup, type RoomManage, type RoomSip, type RoomType } from "../api";
 import { copyText } from "../util";
 import AclPicker from "./AclPicker";
 import LiveSettings from "./LiveSettings";
@@ -38,7 +38,7 @@ export interface RoomForm {
   guest_access_enabled: boolean; acl: AclEntry[]; moderators: AclEntry[]; mail_delivery: MailDeliverySpec;
   protocol_instructions: string; llm: LlmChoice; llm_summary: LlmChoice; sip: RoomSip; auto_map_mode: "inherit" | "on" | "off";
   // только администратор сервера
-  slug: string; is_enabled: boolean; history_access: HistoryAccess; text_retention_days: string; audio_retention_days: string; video_retention_days: string; retention_custom: Record<RetKind, boolean>; anonymize_mode: AnonymizeMode; anonymize_profile: string;
+  slug: string; group_id: string; is_enabled: boolean; history_access: HistoryAccess; text_retention_days: string; audio_retention_days: string; video_retention_days: string; retention_custom: Record<RetKind, boolean>; anonymize_mode: AnonymizeMode; anonymize_profile: string;
 }
 
 export const newRoomForm = (): RoomForm => ({
@@ -46,7 +46,7 @@ export const newRoomForm = (): RoomForm => ({
   room_type: "regular", encrypt_storage: false, e2ee_mode: "off", record_audio: false, auto_record: false, recording_mode: "audio", video_mode: "off", video_quality: "720p", camera_quality: "low",
   camera_allowed: true, screen_share_allowed: true, board_access: "auto", guest_access_enabled: false, acl: [], moderators: [], mail_delivery: emptySpec(),
   protocol_instructions: "", llm: emptyChoice(), llm_summary: emptyChoice(), sip: emptySip(), auto_map_mode: "inherit",
-  slug: "", is_enabled: true, history_access: "admin", text_retention_days: "", audio_retention_days: "", video_retention_days: "", retention_custom: { text: false, audio: false, video: false }, anonymize_mode: "off", anonymize_profile: "",
+  slug: "", group_id: "", is_enabled: true, history_access: "admin", text_retention_days: "", audio_retention_days: "", video_retention_days: "", retention_custom: { text: false, audio: false, video: false }, anonymize_mode: "off", anonymize_profile: "",
 });
 
 /** Качество камеры по умолчанию в комнате: те же режимы, что в меню «Качество видео» у участника (quality/adaptive.ts), плюс «Автоматически». */
@@ -63,7 +63,7 @@ export const toRoomForm = (r: RoomManage, a?: RoomAdmin): RoomForm => ({
   board_access: r.board_access && r.board_access !== "auto" ? r.board_access : (r.board_allowed ? "auto" : "leaders"), guest_access_enabled: r.guest_access_enabled,
   acl: r.acl, moderators: r.moderators, mail_delivery: r.mail_delivery && (r.mail_delivery.enabled || r.mail_delivery.materials.length) ? r.mail_delivery : emptySpec(),
   protocol_instructions: r.protocol_instructions ?? "", llm: r.llm ?? emptyChoice(), llm_summary: r.llm_summary ?? emptyChoice(), sip: r.sip ?? emptySip(), auto_map_mode: r.auto_map_mode ?? "inherit",
-  slug: r.slug, is_enabled: r.is_enabled, history_access: (a?.history_access ?? r.retention?.history_access ?? "admin") as HistoryAccess,
+  slug: r.slug, group_id: r.group_id ?? "", is_enabled: r.is_enabled, history_access: (a?.history_access ?? r.retention?.history_access ?? "admin") as HistoryAccess,
   text_retention_days: (a?.text_retention_days ?? r.retention?.text_days)?.toString() ?? "", audio_retention_days: (a?.audio_retention_days ?? r.retention?.audio_days)?.toString() ?? "",
   video_retention_days: (a?.video_retention_days ?? r.retention?.video_days)?.toString() ?? "",
   retention_custom: { text: !!(a?.text_retention_custom ?? r.retention?.custom?.text), audio: !!(a?.audio_retention_custom ?? r.retention?.custom?.audio), video: !!(a?.video_retention_custom ?? r.retention?.custom?.video) },
@@ -86,7 +86,7 @@ export function managePayload(f: RoomForm): Record<string, unknown> {
 /** Системные поля комнаты — только администратор сервера (запрос /admin/rooms). */
 export function adminPayload(f: RoomForm): Record<string, unknown> {
   return {
-    slug: f.slug.trim().toLowerCase(), is_enabled: f.is_enabled, history_access: f.history_access,
+    slug: f.slug.trim().toLowerCase(), group_id: f.group_id || null, is_enabled: f.is_enabled, history_access: f.history_access,
     // срок: свой у комнаты (значение; пусто — бессрочно) или общий срок сервера
     ...Object.fromEntries((["text", "audio", "video"] as const).flatMap((k) => [[`${k}_retention_custom`, f.retention_custom[k]], ...(f.retention_custom[k] ? [[`${k}_retention_days`, numOrNull(f[`${k}_retention_days`])]] : [])])),
   };
@@ -103,6 +103,7 @@ function Check({ checked, onChange, title, tip, disabled }: { checked: boolean; 
 export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClose, onSaved, onCreated }: {
   roomId?: string; admin?: boolean; adminRoom?: RoomAdmin; onClose: () => void; onSaved?: (r: RoomManage) => void; onCreated?: (id: string) => void;
 }) {
+  const [groups, setGroups] = useState<RoomGroup[]>([]);
   const [room, setRoom] = useState<RoomManage | null>(null);
   const [tpl, setTpl] = useState<Awaited<ReturnType<typeof api.admin.roomTemplate>> | null>(null);
   const [form, setForm] = useState<RoomForm | null>(null);
@@ -123,6 +124,7 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
     return () => { alive = false; };
   }, [roomId]);  // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => { if (admin) void api.groups.list().then(setGroups).catch(() => setGroups([])); }, [admin]);
   const set = <K extends keyof RoomForm>(k: K, v: RoomForm[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
   const opts = room ?? tpl;
   const temporary = room?.lifetime === "temporary";
@@ -189,6 +191,13 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
             )}
           </div>
           <F title="Описание"><input value={form.description} onChange={(e) => set("description", e.target.value)} maxLength={2000} placeholder="Еженедельная планёрка отдела" /></F>
+          {admin && !temporary && (groups.length > 0 || form.group_id) && (
+            <F title="Группа на главной" tip="Комнаты группы на главной собраны в одну плитку. Владельцы и операторы группы руководят всеми её комнатами и видят их историю, в том числе прошлые встречи. Группы создаются в разделе «Группы комнат».">
+              <select value={form.group_id} onChange={(e) => set("group_id", e.target.value)}>
+                <option value="">Без группы</option>
+                {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                {form.group_id && !groups.some((g) => g.id === form.group_id) && <option value={form.group_id}>Группа (нет доступа к списку)</option>}
+              </select></F>)}
           <div className="cols">
             <F title="Максимум участников" tip="Больше людей войти не смогут."><input type="number" min={1} max={2000} value={form.max_participants} onChange={(e) => set("max_participants", Number(e.target.value))} /></F>
             <F title={<>Пароль комнаты{room?.has_password && <span className="muted small"> (пусто — не менять)</span>}</>} tip="Необязательно: участники вводят его при входе дополнительно к учётной записи.">

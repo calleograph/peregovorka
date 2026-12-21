@@ -50,6 +50,8 @@ export interface Room {
   /** Только в списке комнат: вошедший — руководитель/администратор; секрет гостевой ссылки отдаётся только им и только при включённом гостевом входе. */
   can_manage?: boolean; guest_token?: string | null;
   mute_on_join?: boolean;
+  /** Группа комнат на главной (GET /room-groups); null — без группы. */
+  group_id?: string | null;
   /** Трансляция: разрешена в комнате; идёт сейчас (метка «ЭФИР»); зрителей по их плееру. */
   live_enabled?: boolean; live?: boolean; live_viewers?: number;
 }
@@ -393,6 +395,12 @@ export interface MapState {
 }
 export interface MapTopicEdit { title?: string; category?: string | null; note?: string }
 export interface AclEntry { subject_type: "group" | "user"; subject_ref: string; display_name?: string | null }
+/** Группа комнат на главной: подразделение, отдел. role — ваша роль в ней (owner — владелец, operator — оператор). members — только владельцам и администратору. */
+export interface RoomGroup {
+  id: string; name: string; description: string | null; sort_order: number; icon: RoomIconInfo | null;
+  role: "owner" | "operator" | null; can_edit: boolean; can_create: boolean; can_owners: boolean;
+  members?: (AclEntry & { role: "owner" | "operator" })[];
+}
 export type HistoryAccess = "admin" | "participants";
 /** inherit — как в общих настройках; on — всегда обезличивать; off — не обезличивать (текст идёт в LLM как есть). */
 export type AnonymizeMode = "inherit" | "on" | "off";
@@ -459,6 +467,7 @@ export interface TransferDetail extends TransferJob { problems: { recording_id: 
 /** Настройки комнаты для её руководителя («Настройки комнаты»): без системных полей (хранилища, LLM, сроки хранения). */
 export interface RoomManage {
   icon?: RoomIconInfo | null;
+  group_id?: string | null;
   id: string; slug: string; name: string; description: string | null; is_enabled: boolean; max_participants: number; has_password: boolean;
   camera_allowed: boolean; screen_share_allowed: boolean; camera_quality?: string; board_allowed: boolean; board_access?: string; board_level?: string; room_type: RoomType; auto_record: boolean; encrypt_storage?: boolean; e2ee_mode?: "off" | "full" | "trusted"; record_audio: boolean; recording_mode?: "audio" | "audio_video" | "off"; video_mode?: "off" | "manual" | "auto"; video_quality?: "720p" | "1080p"; video_enabled?: boolean;
   transcription_enabled: boolean; mute_on_join: boolean; mask_profanity?: boolean; idle_end_minutes?: number; welcome_message: string | null; guest_access_enabled: boolean; guest_token: string | null; auto_map_mode?: "inherit" | "on" | "off";
@@ -1141,6 +1150,23 @@ export const api = {
   editProfile: (fields: Record<string, string>) => request<Profile>("PATCH", "/profile", { fields }),
   restoreProfile: (fields?: string[]) => request<Profile>("POST", "/profile/restore", { fields: fields ?? [] }),
   uploadAvatar: (blob: Blob) => putBlob<Profile>("/profile/avatar", blob),
+  groups: {
+    list: () => request<RoomGroup[]>("GET", "/room-groups"),
+    get: (id: string) => request<RoomGroup>("GET", `/room-groups/${id}`),
+    create: (b: { name: string; description?: string | null }) => request<RoomGroup>("POST", "/room-groups", b),
+    patch: (id: string, b: { name?: string; description?: string | null; sort_order?: number }) => request<RoomGroup>("PATCH", `/room-groups/${id}`, b),
+    remove: (id: string) => request<void>("DELETE", `/room-groups/${id}`),
+    members: (id: string, b: { owners?: AclEntry[]; operators?: AclEntry[] }) => request<RoomGroup>("PUT", `/room-groups/${id}/members`, b),
+    search: (id: string, kind: "group" | "user", q: string) => request<DirHit[]>("GET", `/room-groups/${id}/directory?kind=${kind}&q=${encodeURIComponent(q)}`),
+    createRoom: (id: string, b: { name: string; description?: string | null; room_type?: string }) => request<{ id: string; slug: string; name: string }>("POST", `/room-groups/${id}/rooms`, b),
+    deleteRoom: (id: string, roomId: string) => request<void>("DELETE", `/room-groups/${id}/rooms/${roomId}`),
+    icon: (id: string) => ({
+      library: (key: string) => request<{ icon: RoomIconInfo | null }>("PUT", `/room-groups/${id}/icon/library`, { key }),
+      upload: (blob: Blob) => putBlob<{ icon: RoomIconInfo | null }>(`/room-groups/${id}/icon`, blob),
+      reset: () => request<{ icon: RoomIconInfo | null }>("DELETE", `/room-groups/${id}/icon`),
+      color: (hue: number | null) => request<{ icon: RoomIconInfo | null }>("PUT", `/room-groups/${id}/icon/color`, { hue }),
+    }),
+  },
   roomIcon: {
     library: (roomId: string, key: string) => request<{ icon: RoomIconInfo | null }>("PUT", `/rooms/${roomId}/icon/library`, { key }),
     upload: (roomId: string, blob: Blob) => putBlob<{ icon: RoomIconInfo | null }>(`/rooms/${roomId}/icon`, blob),

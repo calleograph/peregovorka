@@ -215,9 +215,13 @@ class Room(Base):
     created_by_name: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    # Группа комнат на главной (подразделение, отдел): её владельцы и операторы управляют комнатами группы как руководители. NULL — без группы.
+    group_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("room_groups.id", ondelete="SET NULL"), index=True)
 
     acl: Mapped[list["RoomAcl"]] = relationship(back_populates="room", cascade="all, delete-orphan", lazy="selectin")
     moderators: Mapped[list["RoomModerator"]] = relationship(back_populates="room", cascade="all, delete-orphan", lazy="selectin")
+    # люди группы (владельцы и операторы) — только для проверки прав; правятся через RoomGroup.members
+    group_managers: Mapped[list["RoomGroupMember"]] = relationship(primaryjoin="Room.group_id == foreign(RoomGroupMember.group_id)", viewonly=True, lazy="selectin")
 
 
 class RoomAcl(Base):
@@ -233,6 +237,41 @@ class RoomAcl(Base):
     display_name: Mapped[str | None] = mapped_column(String(300))
 
     room: Mapped[Room] = relationship(back_populates="acl")
+
+
+class RoomGroup(Base):
+    """Группа комнат на главной странице: подразделение, отдел, «комнаты под проект». Название, описание и значок задаёт администратор или владелец группы.
+    Владельцы (назначает администратор) и операторы (назначают владельцы) создают комнаты группы и управляют ими без системной админки."""
+
+    __tablename__ = "room_groups"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # значок — как у комнаты (services/room_icons): library / image; цвет — оттенок 0–359
+    icon_kind: Mapped[str | None] = mapped_column(String(10))
+    icon_key: Mapped[str | None] = mapped_column(String(40))
+    icon_rev: Mapped[str | None] = mapped_column(String(16))
+    icon_hue: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    members: Mapped[list["RoomGroupMember"]] = relationship(cascade="all, delete-orphan", lazy="selectin", order_by="RoomGroupMember.id")
+
+
+class RoomGroupMember(Base):
+    """Человек или группа каталога в группе комнат: owner — владелец (группа, её люди, комнаты), operator — оператор (создаёт комнаты группы и управляет ими)."""
+
+    __tablename__ = "room_group_members"
+    __table_args__ = (UniqueConstraint("group_id", "subject_type", "subject_ref", name="uq_room_group_member"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("room_groups.id", ondelete="CASCADE"), index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(10), nullable=False)          # owner | operator
+    subject_type: Mapped[str] = mapped_column(String(10), nullable=False)  # 'group' | 'user'
+    subject_ref: Mapped[str] = mapped_column(String(512), nullable=False)  # group DN (lower) | ad_guid (lower)
+    display_name: Mapped[str | None] = mapped_column(String(300))
 
 
 class RoomModerator(Base):
@@ -1225,7 +1264,8 @@ class SipCall(Base):
 
 # Встреча для проверки доступа и частых запросов (чат, стенограмма, вход, выход, подписка на события): комната с ACL и руководителями — одним запросом
 # вместо трёх, список участников не загружается (их бывают сотни, а обращается каждый; обращение к нему при такой загрузке — ошибка, а не скрытый запрос).
-MEETING_LITE = (raiseload(Meeting.participants), joinedload(Meeting.room).joinedload(Room.acl), joinedload(Meeting.room).joinedload(Room.moderators))
+MEETING_LITE = (raiseload(Meeting.participants), joinedload(Meeting.room).joinedload(Room.acl), joinedload(Meeting.room).joinedload(Room.moderators),
+                joinedload(Meeting.room).joinedload(Room.group_managers))
 
 
 class CalendarLink(Base):

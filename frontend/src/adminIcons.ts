@@ -4,7 +4,7 @@ import type { IconName } from "./components/Icons";
 export const ADMIN_ICONS: Record<string, IconName> = {
   system: "dashboard", system_tech: "cpu", performance: "gauge", clients: "devices",
   meetings: "calendar", recordings: "record", protocol: "transcript", templates: "layout",
-  rooms: "door", users: "users", login_access: "login", access: "crown", profile_policy: "userEdit",
+  rooms: "door", room_groups: "grid", users: "users", login_access: "login", access: "crown", profile_policy: "userEdit",
   ldap: "sitemap", ca: "certificate", mail: "mail", asr: "noise", llm: "sparkle", anon: "eyeOff", storages: "folder", outlook: "at",
   sip: "phone", sip_policy: "dialpad", video: "video", live: "broadcast", bitrix24: "building", public_api: "code",
   desktop_signing: "signature",

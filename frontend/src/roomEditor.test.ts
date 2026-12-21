@@ -17,7 +17,7 @@ describe("единый редактор комнаты", () => {
     expect(f.board_access).toBe("leaders");                                // старая «доска выключена» = только руководители
     expect(m).not.toHaveProperty("password");                              // пустой пароль — не менять
     // свой срок комнаты уходит с числом; общий срок сервера — только флаг, без числа (комната следует за сервером)
-    expect(adminPayload(f)).toEqual({ slug: "it-1", is_enabled: true, history_access: "participants", text_retention_custom: true, text_retention_days: 365, audio_retention_custom: false, video_retention_custom: false });
+    expect(adminPayload(f)).toEqual({ slug: "it-1", group_id: null, is_enabled: true, history_access: "participants", text_retention_custom: true, text_retention_days: 365, audio_retention_custom: false, video_retention_custom: false });
     expect(m).toMatchObject({ anonymize_mode: "on", anonymize_profile: "strict" });                    // обезличивание — настройка руководителя комнаты
   });
   it("пароль: новый задаётся, «убрать» очищает", () => {

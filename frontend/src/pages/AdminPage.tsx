@@ -32,6 +32,7 @@ import SipAdmin from "./admin/SipAdmin";
 import VideoAdmin from "./admin/VideoAdmin";
 import LiveAdmin from "./admin/LiveAdmin";
 import IpAccessAdmin from "./admin/IpAccessAdmin";
+import { RoomGroupsAdmin } from "../components/RoomGroups";
 import SecurityEventsAdmin from "./admin/SecurityEventsAdmin";
 import WafAdmin from "./admin/WafAdmin";
 import CaptchaAdmin from "./admin/CaptchaAdmin";
@@ -70,6 +71,7 @@ const GROUPS: Group[] = [
   ] },
   { title: "Комнаты и пользователи", pages: [
     { id: "rooms", label: "Комнаты и доступ", render: () => <RoomsAdmin /> },
+    { id: "room_groups", label: "Группы комнат", render: () => <RoomGroupsAdmin /> },
     { id: "users", label: "Пользователи", render: () => <UsersAdmin /> },
     { id: "login_access", label: "Кто может входить", render: (go) => <LoginAccessAdmin onOpen={go} /> },
     { id: "access", label: "Администраторы сервера", render: () => <AccessAdmin /> },
@@ -163,7 +165,7 @@ const KEYWORDS: Record<string, string> = {
   config_backup: "экспорт импорт настройки перенос восстановление архив бэкап пароль секреты", system: "состояние здоровье сервисы проблемы", system_tech: "cpu память ядро asr rtf тайминги обслуживание очистка", ldap: "active directory ad ldaps домен каталог", ca: "сертификат ssl tls корневой",
   crypto: "шифрование ключи aes хранилище чат стенограммы мастер-ключ", desktop_signing: "windows приложение клиент подпись сертификат code signing authenticode msi exe установщик gpo ad cs обновления", outlook: "outlook календарь надстройка office exchange приглашение расписание манифест", profile_policy: "профиль правка редактирование поля ldap должность телефон", captcha: "капча captcha перебор бот защита altcha картинка", login_protection: "перебор пароль блокировка ip защита входа брутфорс замедление nat", security_events: "события безопасности журнал блокировки неудачные входы отчёт заблокированные ip", security_blocks: "заблокированные адреса снять блокировку разблокировать вручную ip", waf: "waf межсетевой экран правила наблюдение защита сканирование sql xss инъекции owasp", security_log: "хранение событий безопасности срок размер", ip_access: "доверенные подсети разрешённые ip адреса сети cidr ограничить доступ firewall allowlist whitelist", net_trust: "ip адрес клиента прокси waf x-forwarded-for reverse proxy доверенные заголовок cloudflare", auth_security: "2fa totp двухфакторная аутентификация код приложение qr резервные коды", login_access: "группы вход доступ ldap", access: "администратор права роли", storages: "smb cifs сетевая папка каталог nas", storage_sync: "сверка целостность хранилище",
   mail: "smtp почта письма сервер", mail_policy: "рассылка вложения получатели", llm: "модель языковая api ключ openai подключение", asr: "whisper распознавание речи транскрибация", anon: "обезличивание персональные данные пароли секреты словари профили лаборатория",
-  public_api: "ключи токены интеграции rest webhook scopes права swagger openapi", video: "видеозапись egress mp4 запись видео экран качество 720p 1080p квота", sip: "телефония asterisk звонок атс инструкция порты rtp журнал вызовов", sip_policy: "телефония политика лимит звонков запрещённые направления перебор", bitrix24: "битрикс портал должность подразделение фото аватарка сотрудники профиль webhook", journal: "события ошибки лог", audit: "аудит действия", privacy: "cookie данные политика", site: "название логотип favicon цвет тема оформление брендинг организация контакты поддержка документы политика согласие соглашение персональные данные", screen: "показ экрана трансляция", users: "учётные записи сотрудники", rooms: "переговорки комнаты ссылки",
+  public_api: "ключи токены интеграции rest webhook scopes права swagger openapi", video: "видеозапись egress mp4 запись видео экран качество 720p 1080p квота", sip: "телефония asterisk звонок атс инструкция порты rtp журнал вызовов", sip_policy: "телефония политика лимит звонков запрещённые направления перебор", bitrix24: "битрикс портал должность подразделение фото аватарка сотрудники профиль webhook", journal: "события ошибки лог", audit: "аудит действия", privacy: "cookie данные политика", site: "название логотип favicon цвет тема оформление брендинг организация контакты поддержка документы политика согласие соглашение персональные данные", screen: "показ экрана трансляция", users: "учётные записи сотрудники", rooms: "переговорки комнаты ссылки", room_groups: "группы комнат подразделения отделы департаменты владельцы операторы папки главная",
 };
 
 const normalize = (text: string) => text.toLowerCase().replace(/ё/g, "е");

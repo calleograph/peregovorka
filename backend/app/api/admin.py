@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin
 from ..services.live import new_access, new_token
-from ..models import AuditLog, GuestParticipant, Meeting, MeetingParticipant, Room, RoomAcl, RoomModerator
+from ..models import AuditLog, GuestParticipant, Meeting, MeetingParticipant, Room, RoomAcl, RoomGroup, RoomModerator
 from ..services.livekit import list_present_identities
 from ..security.passwords import hash_room_password
 from ..services import audit as audit_svc
@@ -31,7 +31,7 @@ _PATCHABLE = ("name", "description", "is_enabled", "max_participants", "transcri
               "camera_allowed", "camera_quality", "screen_share_allowed", "text_retention_days", "audio_retention_days", "video_retention_days",
               "text_retention_custom", "audio_retention_custom", "video_retention_custom", "protocol_instructions", "history_access",
               "anonymize_mode", "llm_profile_id", "anonymize_profile", "mute_on_join", "mask_profanity", "idle_end_minutes", "welcome_message",
-              "guest_access_enabled", "room_type", "auto_record", "board_allowed", "board_access", "encrypt_storage", "e2ee_mode")
+              "guest_access_enabled", "room_type", "auto_record", "board_allowed", "board_access", "encrypt_storage", "e2ee_mode", "group_id")
 
 
 def _retention_fields(body) -> dict:
@@ -51,6 +51,11 @@ async def room_template(request: Request, su: SessionUser = Depends(require_admi
     from .room_manage import template_extra  # noqa: PLC0415
 
     return await template_extra(request, db)
+
+
+async def _check_group(db: AsyncSession, group_id: uuid.UUID | None) -> None:
+    if group_id is not None and await db.get(RoomGroup, group_id) is None:
+        raise HTTPException(status_code=422, detail="Такой группы комнат нет")
 
 
 def new_guest_token() -> str:
@@ -85,7 +90,7 @@ def _mod_rows(entries: list[AclEntryIn]) -> list[RoomModerator]:
 async def _out(db: AsyncSession, room: Room) -> RoomAdminOut:
     active = (await db.execute(select(Meeting.id).where(Meeting.room_id == room.id, Meeting.ended_at.is_(None)))).scalar_one_or_none()
     return RoomAdminOut(
-        icon=icon_out(room),
+        icon=icon_out(room), group_id=room.group_id,
         id=room.id, slug=room.slug, name=room.name, description=room.description, is_enabled=room.is_enabled,
         max_participants=room.max_participants, has_password=bool(room.password_hash),
         transcription_enabled=room.transcription_enabled, record_audio=room.record_audio,
@@ -133,7 +138,9 @@ async def create_room(body: RoomCreateIn, request: Request, su: SessionUser = De
     settings = request.app.state.settings
     if await slug_taken(db, body.slug):
         raise HTTPException(status_code=409, detail="Адрес комнаты уже занят (текущим или прежним адресом другой комнаты)")
+    await _check_group(db, body.group_id)
     room = Room(
+        group_id=body.group_id,
         slug=body.slug, name=body.name, description=body.description, is_enabled=body.is_enabled,
         max_participants=body.max_participants,
         password_hash=hash_room_password(body.password) if body.password else None,
@@ -190,6 +197,7 @@ async def patch_room(room_id: uuid.UUID, body: RoomPatchIn, request: Request, su
     if room is None:
         raise HTTPException(status_code=404, detail="Комната не найдена")
     fields = body.model_dump(exclude_unset=True)
+    await _check_group(db, fields.get("group_id"))
     if fields.get("e2ee_mode") not in (None, "off") and room.sip_mode != "off":
         raise HTTPException(status_code=409, detail="Телефонные участники (SIP) не поддерживают сквозное шифрование: отключите телефонию в этой комнате или оставьте E2EE выключенным.")
     if fields.get("encrypt_storage") and not room.encrypt_storage and not await se.ensure_ready(request.app):
@@ -272,6 +280,11 @@ async def delete_room(room_id: uuid.UUID, request: Request, su: SessionUser = De
     room = await db.get(Room, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Комната не найдена")
+    await remove_room(request, db, room, su)
+
+
+async def remove_room(request: Request, db: AsyncSession, room: Room, su: SessionUser) -> None:
+    """Удаление комнаты с её встречами, записями и файлами чата; права проверяет вызывающий (администратор или владелец группы)."""
     active = (await db.execute(select(Meeting.id).where(Meeting.room_id == room.id, Meeting.ended_at.is_(None)))).first()
     if active:
         raise HTTPException(status_code=409, detail="В комнате идёт встреча — сначала завершите её")

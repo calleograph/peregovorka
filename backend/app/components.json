@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.90.2",
- "reviewed_at": "2026-12-20",
+ "release": "0.91.0",
+ "reviewed_at": "2026-12-21",
  "components": [
   {
    "key": "livekit_server",
@@ -1661,7 +1661,7 @@
    "group": "Frontend",
    "pinned": "v32.5.5",
    "tested": "v32.5.5",
-   "reviewed_latest": "v33.0.3",
+   "reviewed_latest": "v33.0.6",
    "source": {
     "type": "github-release",
     "repo": "jgraph/drawio"
@@ -1684,7 +1684,7 @@
     "regex": "v(\\d+\\.\\d+\\.\\d+)"
    },
    "deferred": {
-    "version": "v33.0.3",
+    "version": "v33.0.6",
     "reason": "Перед обновлением встроенного редактора требуется проверить совместное редактирование и открытие ранее сохранённых схем.",
     "issue": "DEP-8",
     "recheck": "2027-01-15",
@@ -1914,7 +1914,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-20",
+  "checked_at": "2026-12-21",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [

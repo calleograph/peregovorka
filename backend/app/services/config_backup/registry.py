@@ -110,8 +110,12 @@ TABLES: dict[str, TablePolicy] = {
                               "llm_mode", "llm_summary_mode", "llm_summary_profile_id", "sip_mode", "sip_profile_id", "sip_extension",
                               "sip_allow_inbound", "sip_allow_outbound", "sip_contacts", "welcome_message", "auto_map_mode", "memory_mode", "memory_keep", "slug_history", "lifetime", "lifecycle",
                               "created_by_name", "created_at", "updated_at", "icon_kind", "icon_key", "icon_hue", "mask_profanity", "idle_end_minutes", "live_enabled", "live_start", "live_quality", "live_record", "live_own_hls", "live_cdn", "live_replay", "live_title", "live_starts_at", "live_password_enabled", "live_download", "live_link_days",
-                              "video_retention_days", "text_retention_custom", "audio_retention_custom", "video_retention_custom"],      # значок из библиотеки переносится; загруженное изображение — файл в каталоге данных, в копию настроек не входит
+                              "video_retention_days", "text_retention_custom", "audio_retention_custom", "video_retention_custom", "group_id"],      # значок из библиотеки переносится; загруженное изображение — файл в каталоге данных, в копию настроек не входит
                        HASH: ["password_hash", "live_password_hash"], RESET: ["live_token", "live_view_access", "live_stream_access", "icon_rev", "sip_dispatch_rule_id", "closed_at", "auto_close_at", "outlook_organizer", "outlook_ews_id", "outlook_rest_id", "outlook_series_id", "outlook_recurrence", "outlook_exceptions", "outlook_tz", "outlook_synced_at", "outlook_sync_state", "outlook_sync_error"], USER_REF: ["created_by_user_id"]}), bound={"sip_dispatch_rule_id": BOUND_LIVEKIT}),
+    "room_groups": TablePolicy(True, "группы комнат на главной: название, описание, порядок, значок из библиотеки и цвет (загруженное изображение — файл, в копию не входит)", "Группы комнат", order=19,
+        columns=_cols({DATA: ["id", "name", "description", "sort_order", "icon_kind", "icon_key", "icon_hue", "created_at", "updated_at"], RESET: ["icon_rev"]})),
+    "room_group_members": TablePolicy(True, "владельцы и операторы групп комнат (группы и пользователи каталога)", "Люди групп комнат", order=21,
+        columns=_cols({DATA: ["id", "group_id", "role", "subject_type", "subject_ref", "display_name"]})),
     "room_acl": TablePolicy(True, "кому доступна переговорка (группы и пользователи каталога)", "Доступ к переговоркам", order=21,
         columns=_cols({DATA: ["id", "room_id", "subject_type", "subject_ref", "display_name"]})),
     "room_moderators": TablePolicy(True, "руководители переговорок", "Руководители переговорок", order=21,

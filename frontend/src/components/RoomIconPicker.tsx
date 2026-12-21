@@ -16,6 +16,13 @@ export async function applyPendingIcon(roomId: string, p: PendingIcon): Promise<
   if (p.hue != null) await api.roomIcon.color(roomId, p.hue);
 }
 
+/** Куда сохранять значок: комната (по умолчанию) или группа комнат — те же действия по своим адресам API. */
+export interface IconTarget {
+  library: (key: string) => Promise<{ icon: RoomIconInfo | null }>; upload: (blob: Blob) => Promise<{ icon: RoomIconInfo | null }>;
+  reset: () => Promise<{ icon: RoomIconInfo | null }>; color: (hue: number | null) => Promise<{ icon: RoomIconInfo | null }>;
+}
+const roomTarget = (id: string): IconTarget => ({ library: (k) => api.roomIcon.library(id, k), upload: (b) => api.roomIcon.upload(id, b), reset: () => api.roomIcon.reset(id), color: (h) => api.roomIcon.color(id, h) });
+
 /** Оттенки плитки (hsl): десять различимых цветов; «По названию» — прежний цвет, выводимый из названия. */
 const HUES: [number, string][] = [[0, "Красный"], [25, "Оранжевый"], [45, "Янтарный"], [95, "Салатовый"], [145, "Зелёный"], [175, "Бирюзовый"],
   [200, "Голубой"], [220, "Синий"], [265, "Фиолетовый"], [320, "Малиновый"]];
@@ -28,10 +35,11 @@ const MAX_FILE = 12 * 1024 * 1024;       // выбранный файл до к�
  * У существующей комнаты изменения применяются сразу (права проверяет сервер: администратор и руководитель комнаты). У создаваемой (`roomId` не задан) выбор сохраняется в `pending`
  * и применяется после создания. Исходный большой файл остаётся в браузере: на сервер отправляется только результат кадрирования.
  */
-export default function RoomIconPicker({ roomId, name, icon, onChange, pending, onPending }: {
-  roomId?: string; name: string; icon?: RoomIconInfo | null; onChange?: (i: RoomIconInfo | null) => void;
+export default function RoomIconPicker({ roomId, target: given, legend = "Значок комнаты", name, icon, onChange, pending, onPending }: {
+  roomId?: string; target?: IconTarget; legend?: string; name: string; icon?: RoomIconInfo | null; onChange?: (i: RoomIconInfo | null) => void;
   pending?: PendingIcon; onPending?: (p: PendingIcon) => void;
 }) {
+  const target = given ?? (roomId ? roomTarget(roomId) : undefined);
   const [lib, setLib] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [err, setErr] = useState("");
@@ -39,7 +47,7 @@ export default function RoomIconPicker({ roomId, name, icon, onChange, pending, 
   const input = useRef<HTMLInputElement>(null);
   const [localUrl, setLocalUrl] = useState<string | null>(null);
 
-  const shown: RoomIconInfo | null | undefined = !roomId && pending
+  const shown: RoomIconInfo | null | undefined = !target && pending
     ? (pending.key ? { kind: "library", key: pending.key, url: null, hue: pending.hue } : pending.blob && localUrl ? { kind: "image", key: null, url: localUrl }
       : pending.hue != null ? { kind: "std", key: null, url: null, hue: pending.hue } : null)
     : icon;
@@ -51,10 +59,10 @@ export default function RoomIconPicker({ roomId, name, icon, onChange, pending, 
   };
   const pickLib = async (key: string) => {
     setLib(false);
-    if (roomId) await run(() => api.roomIcon.library(roomId, key)); else { onPending?.({ key, hue: pending?.hue }); }
+    if (target) await run(() => target.library(key)); else { onPending?.({ key, hue: pending?.hue }); }
   };
   const pickHue = async (h: number | null) => {
-    if (roomId) await run(() => api.roomIcon.color(roomId, h)); else { onPending?.(pending?.blob ? pending : { key: pending?.key, hue: h }); }
+    if (target) await run(() => target.color(h)); else { onPending?.(pending?.blob ? pending : { key: pending?.key, hue: h }); }
   };
   const onFile = (f: File | undefined) => {
     setErr("");
@@ -64,22 +72,22 @@ export default function RoomIconPicker({ roomId, name, icon, onChange, pending, 
     setFile(f);
   };
   const saveCropped = async (blob: Blob) => {
-    if (roomId) { await api.roomIcon.upload(roomId, blob).then((r) => onChange?.(r.icon)); setFile(null); return; }
+    if (target) { await target.upload(blob).then((r) => onChange?.(r.icon)); setFile(null); return; }
     if (localUrl) URL.revokeObjectURL(localUrl);
     setLocalUrl(URL.createObjectURL(blob)); onPending?.({ blob }); setFile(null);
   };
   const reset = async () => {
-    if (roomId) await run(() => api.roomIcon.reset(roomId));
+    if (target) await run(() => target.reset());
     else { if (localUrl) URL.revokeObjectURL(localUrl); setLocalUrl(null); onPending?.(null); }
   };
 
   return (
     <fieldset className="group ricon-pick">
-      <legend>Значок комнаты</legend>
+      <legend>{legend}</legend>
       <div className="ricon-now">
         <RoomIcon name={name || "Комната"} icon={shown} size={64} />
         <div className="muted small">{shown?.kind === "library" ? "Значок из библиотеки" : shown?.kind === "image" ? "Своё изображение" : "Стандартный значок: цветной квадрат с буквами названия"}
-          {!roomId && " · будет применён после создания комнаты"}</div>
+          {!target && " · будет применён после создания комнаты"}</div>
       </div>
       <div className="row">
         <button type="button" className="btn" disabled={busy} onClick={() => setLib(true)}>Выбрать из библиотеки</button>
@@ -96,7 +104,7 @@ export default function RoomIconPicker({ roomId, name, icon, onChange, pending, 
       <span className="help">PNG, JPG или WEBP. После выбора откроется окно кадрирования: квадрат, перемещение и масштаб. Сохраняется небольшое изображение 256×256, исходный файл на сервер не отправляется.</span>
       {err && <div className="alert error" role="alert">{err}</div>}
       {lib && <LibraryDialog name={name} current={shown?.kind === "library" ? shown.key : null} onPick={(k) => void pickLib(k)} onClose={() => setLib(false)} />}
-      {file && <ImageCropper file={file} onCancel={() => setFile(null)} onDone={saveCropped} title="Значок комнаты" out={512} maxBytes={400 * 1024} shape="rounded"
+      {file && <ImageCropper file={file} onCancel={() => setFile(null)} onDone={saveCropped} title={legend} out={512} maxBytes={400 * 1024} shape="rounded"
                               hint="Перетащите картинку и подберите масштаб. Значок показывается квадратом со скруглёнными углами." />}
     </fieldset>
   );

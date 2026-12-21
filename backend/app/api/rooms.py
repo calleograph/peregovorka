@@ -29,7 +29,7 @@ router = APIRouter(prefix="/rooms", tags=["rooms"])
 async def room_out(db: AsyncSession, room: Room, active: Meeting | None = None, participants: int = 0, su: SessionUser | None = None, live: tuple[bool, int] = (False, 0)) -> RoomOut:
     manage = bool(su and roles.can_manage_room(room, su))
     return RoomOut(
-        can_manage=manage, mute_on_join=room.mute_on_join, guest_token=room.guest_token if (manage and room.guest_access_enabled and room.guest_token) else None,
+        can_manage=manage, group_id=room.group_id, mute_on_join=room.mute_on_join, guest_token=room.guest_token if (manage and room.guest_access_enabled and room.guest_token) else None,
         id=room.id, slug=room.slug, name=room.name, description=room.description,
         max_participants=room.max_participants, has_password=bool(room.password_hash),
         transcription_enabled=room.transcription_enabled, record_audio=room.record_audio,

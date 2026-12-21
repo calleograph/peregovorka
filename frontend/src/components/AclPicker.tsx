@@ -4,14 +4,14 @@ import type { AclEntry, ApiError, DirHit } from "../api";
 export const entryLabel = (e: AclEntry) => e.display_name || (e.subject_type === "group" ? e.subject_ref.split(",")[0].replace(/^cn=/i, "") : e.subject_ref);
 
 /** Список «групп и людей» с кнопкой удаления у каждого. */
-export function Chips({ items, onRemove, empty }: { items: AclEntry[]; onRemove: (i: number) => void; empty: string }) {
+export function Chips({ items, onRemove, empty }: { items: AclEntry[]; onRemove?: (i: number) => void; empty: string }) {
   if (!items.length) return <div className="muted small">{empty}</div>;
   return (
     <ul className="chips-list">
       {items.map((e, i) => (
         <li key={`${e.subject_type}:${e.subject_ref}`} title={e.subject_ref}>
           <span className="chip-kind">{e.subject_type === "group" ? "группа" : "человек"}</span> {entryLabel(e)}
-          <button type="button" className="chip-x" onClick={() => onRemove(i)} aria-label={`Убрать ${entryLabel(e)}`}>✕</button>
+          {onRemove && <button type="button" className="chip-x" onClick={() => onRemove(i)} aria-label={`Убрать ${entryLabel(e)}`}>✕</button>}
         </li>
       ))}
     </ul>
@@ -29,10 +29,21 @@ interface Props {
   /** Тексты зависят от того, кто редактирует. */
   leaderHelp?: string;
   leaderEmpty?: string;
+  /** Другие два списка (например, владельцы и операторы группы комнат): заголовок, пояснение, текст пустого списка, кнопка добавления. */
+  texts?: { left: ListText; right: ListText };
+  /** Левый список только для просмотра (например, владельцев группы назначает администратор). */
+  lockLeft?: boolean;
 }
+type ListText = { title: string; help: string; empty: string; add: string };
+const ROOM_TEXTS = (leaderHelp?: string, leaderEmpty?: string): { left: ListText; right: ListText } => ({
+  left: { title: "Кто может заходить", help: "Группы и люди из каталога. Если список пуст — заходят только администраторы сервера (и руководители).", empty: "Пока никого — вход только у администраторов.", add: "＋ В доступ" },
+  right: { title: "Руководители комнаты", help: leaderHelp ?? "Полностью управляют своей комнатой: настройки, доступ, гости, слово, запись и транскрибация, доска. Руководителей может быть несколько; вход в комнату им разрешён всегда. Администраторы сервера — руководители всех комнат автоматически.",
+           empty: leaderEmpty ?? "Руководители не назначены — комнатой управляют только администраторы сервера.", add: "＋ Руководителем" },
+});
 
 /** Доступ и руководители комнаты: два списка и один поиск по каталогу — «＋ В доступ» / «＋ Руководителем». */
-export default function AclPicker({ acl, moderators, onChange, search, leaderHelp, leaderEmpty }: Props) {
+export default function AclPicker({ acl, moderators, onChange, search, leaderHelp, leaderEmpty, texts, lockLeft }: Props) {
+  const t = texts ?? ROOM_TEXTS(leaderHelp, leaderEmpty);
   const [hits, setHits] = useState<DirHit[]>([]);
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<"group" | "user">("group");
@@ -63,14 +74,14 @@ export default function AclPicker({ acl, moderators, onChange, search, leaderHel
     <>
       <div className="cols two">
         <div>
-          <h4>Кто может заходить</h4>
-          <p className="help">Группы и люди из каталога. Если список пуст — заходят только администраторы сервера (и руководители).</p>
-          <Chips items={acl} empty="Пока никого — вход только у администраторов." onRemove={(i) => removeFrom("acl", i)} />
+          <h4>{t.left.title}</h4>
+          <p className="help">{t.left.help}</p>
+          <Chips items={acl} empty={t.left.empty} onRemove={lockLeft ? undefined : (i) => removeFrom("acl", i)} />
         </div>
         <div>
-          <h4>Руководители комнаты</h4>
-          <p className="help">{leaderHelp ?? "Полностью управляют своей комнатой: настройки, доступ, гости, слово, запись и транскрибация, доска. Руководителей может быть несколько; вход в комнату им разрешён всегда. Администраторы сервера — руководители всех комнат автоматически."}</p>
-          <Chips items={moderators} empty={leaderEmpty ?? "Руководители не назначены — комнатой управляют только администраторы сервера."} onRemove={(i) => removeFrom("moderators", i)} />
+          <h4>{t.right.title}</h4>
+          <p className="help">{t.right.help}</p>
+          <Chips items={moderators} empty={t.right.empty} onRemove={(i) => removeFrom("moderators", i)} />
         </div>
       </div>
       <div className="picker">
@@ -82,13 +93,13 @@ export default function AclPicker({ acl, moderators, onChange, search, leaderHel
         {msg && <div className="muted small">{msg}</div>}
         {hits.map((h) => (
           <div key={h.ref} className="hit"><span>{h.name}{h.sam ? ` (${h.sam})` : ""} <span className="muted small">{h.kind === "group" ? h.ref : h.email}</span></span>
-            <span className="row tight"><button type="button" className="btn mini" onClick={() => addTo("acl", hitEntry(h))}>＋ В доступ</button>
-              <button type="button" className="btn mini primary" onClick={() => addTo("moderators", hitEntry(h))}>＋ Руководителем</button></span></div>
+            <span className="row tight">{!lockLeft && <button type="button" className="btn mini" onClick={() => addTo("acl", hitEntry(h))}>{t.left.add}</button>}
+              <button type="button" className="btn mini primary" onClick={() => addTo("moderators", hitEntry(h))}>{t.right.add}</button></span></div>
         ))}
         <div className="row">
           <input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Или вручную: DN группы (CN=…) либо objectGUID пользователя" aria-label="Добавить вручную" />
-          <button type="button" className="btn mini" disabled={!manual.trim()} onClick={() => addManual("acl")}>＋ В доступ</button>
-          <button type="button" className="btn mini" disabled={!manual.trim()} onClick={() => addManual("moderators")}>＋ Руководителем</button>
+          {!lockLeft && <button type="button" className="btn mini" disabled={!manual.trim()} onClick={() => addManual("acl")}>{t.left.add}</button>}
+          <button type="button" className="btn mini" disabled={!manual.trim()} onClick={() => addManual("moderators")}>{t.right.add}</button>
         </div>
         <span className="example">Пример группы: <code>CN=Отдел кадров,OU=Группы,DC=corp,DC=local</code></span>
       </div>

@@ -68,6 +68,7 @@ class RoomOut(BaseModel):
     auto_close_at: datetime | None = None
     created_by_name: str | None = None
     can_manage: bool = False                  # вошедший — руководитель комнаты или администратор (только список комнат)
+    group_id: uuid.UUID | None = None         # группа комнат на главной (см. /room-groups)
     mute_on_join: bool = False                # участники входят с выключенным микрофоном (экран входа показывает это руководителю презентации)
     guest_token: str | None = None            # секрет гостевой ссылки: отдаётся ТОЛЬКО руководителям и администраторам, и только если гостевой вход включён
     active_meeting: ActiveMeetingOut | None = None
@@ -200,6 +201,7 @@ class RoomAdminOut(BaseModel):
     slug: str
     name: str
     description: str | None
+    group_id: uuid.UUID | None = None
     icon: RoomIconOut | None = None
     is_enabled: bool
     max_participants: int
@@ -281,6 +283,7 @@ class RoomCreateIn(BaseModel):
     guest_access_enabled: bool = False
     acl: list[AclEntryIn] = Field(default_factory=list)
     moderators: list[AclEntryIn] = Field(default_factory=list)
+    group_id: uuid.UUID | None = None            # группа комнат на главной
 
     @field_validator("slug")
     @classmethod
@@ -297,6 +300,7 @@ class RoomPatchIn(BaseModel):
     slug: str | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
+    group_id: uuid.UUID | None = None            # null — убрать из группы
     is_enabled: bool | None = None
     max_participants: int | None = Field(default=None, ge=1, le=MAX_ROOM_PARTICIPANTS)
     password: str | None = Field(default=None, max_length=256, repr=False)
