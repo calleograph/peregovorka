@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.91.0",
+ "release": "0.91.1",
  "reviewed_at": "2026-12-21",
  "components": [
   {
@@ -164,7 +164,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "1.21.3",
    "tested": "1.21.3",
-   "reviewed_latest": "1.22.1",
+   "reviewed_latest": "1.23.0",
    "source": {
     "type": "docker",
     "registry": "hub",
@@ -643,7 +643,7 @@
    "group": "Backend",
    "pinned": "0.149.0",
    "tested": "0.149.0",
-   "reviewed_latest": "0.168.3",
+   "reviewed_latest": "0.168.4",
    "source": {
     "type": "pypi",
     "name": "fastapi"
@@ -1457,7 +1457,7 @@
    "group": "Frontend",
    "pinned": "8.4.4",
    "tested": "8.4.4",
-   "reviewed_latest": "8.4.4",
+   "reviewed_latest": "8.4.5",
    "source": {
     "type": "npm",
     "name": "vite"

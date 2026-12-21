@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin
-from ..auth.directory import DirectoryError
+from ..auth.directory import DIAG_NEXT, DirectoryError
 from ..services import local_admin as la
 from ..services import setup_check
 from ..services.audit import write_audit
@@ -20,6 +20,7 @@ from ..services.legacy_ldap import LegacyImportError
 from ..services.settings import SettingsError
 
 router = APIRouter(prefix="/admin", tags=["admin-access"])
+LDAP_TEST_BUDGET_S = 40   # меньше 60 с — тайм-аута nginx по умолчанию перед приложением
 
 
 async def _reload_directory(request: Request, db: AsyncSession) -> None:
@@ -119,7 +120,15 @@ async def ldap_test(pid: str, request: Request, su: SessionUser = Depends(requir
     except SettingsError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     await request.app.state.ca.rebuild(db)
-    res = await asyncio.to_thread(svc.diagnose, row)
+    stages: list[dict] = []
+    try:   # общий срок: ответ приходит раньше тайм-аута nginx, даже если отдельные этапы ждут до своего предела
+        res = await asyncio.wait_for(asyncio.to_thread(svc.diagnose, row, stages), LDAP_TEST_BUDGET_S)
+    except TimeoutError:
+        stages = list(stages)
+        stage = DIAG_NEXT.get(stages[-1]["stage"] if stages else "", "bind")
+        stages.append({"stage": stage, "ok": False, "ms": LDAP_TEST_BUDGET_S * 1000,
+                       "message": f"Нет ответа за {LDAP_TEST_BUDGET_S} с — проверка остановлена на этом этапе. Проверьте доступность сервера и межсетевой экран; таймаут подключения — {row.timeout_s} с."})
+        res = {"ok": False, "stages": stages}
     request.app.state.journal.emit("auth", "ldap_test", level="info" if res["ok"] else "warn", user=su.display_name, ip=client_ip(request),
                                    message=f"{row.name}: {'OK' if res['ok'] else 'ошибка'}", data={"stages": [(s["stage"], s["ok"]) for s in res["stages"]]})
     return res

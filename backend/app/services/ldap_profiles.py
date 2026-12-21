@@ -197,9 +197,9 @@ class LdapService:
             starttls=r.protocol == "starttls", name=r.name, netbios_domain=r.netbios_domain, upn_suffix=r.upn_suffix,
             use_for_users=r.use_for_users, use_for_admins=r.use_for_admins)
 
-    def diagnose(self, r: LdapProfile) -> dict:
-        """Блокирующая проверка (вызывать в потоке)."""
-        return diagnose_ldap(self.config(r))
+    def diagnose(self, r: LdapProfile, stages: list[dict] | None = None) -> dict:
+        """Блокирующая проверка (вызывать в потоке). Этапы дописываются в `stages` по мере прохождения."""
+        return diagnose_ldap(self.config(r), stages)
 
 
 class ProfileDirectory:

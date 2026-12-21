@@ -168,8 +168,9 @@ class LdapDirectory:
     def _server_pool(self):
         from urllib.parse import urlsplit
 
-        from ldap3 import ROUND_ROBIN, Server, ServerPool, Tls
+        from ldap3 import ROUND_ROBIN, Server, ServerPool, Tls, set_config_parameter
 
+        set_config_parameter("POOLING_LOOP_TIMEOUT", 0)  # после одного круга по серверам — сразу ошибка, без паузы 10 с
         tls = Tls(validate=ssl.CERT_REQUIRED, version=ssl.PROTOCOL_TLS_CLIENT, ca_certs_file=self._s.ldap_ca_file)
         servers = []
         for uri in self._s.ldap_uri_list:
@@ -178,7 +179,8 @@ class LdapDirectory:
                 Server(parts.hostname, port=parts.port or (389 if self._s.starttls else 636), use_ssl=not self._s.starttls, tls=tls,
                        connect_timeout=self._s.ldap_timeout_seconds, get_info=None)
             )
-        return ServerPool(servers, ROUND_ROBIN, active=True, exhaust=True)
+        # active=1 — один круг проверки доступности: при active=True ldap3 перебирает недоступные серверы бесконечно, и вход/проверка зависают
+        return ServerPool(servers, ROUND_ROBIN, active=1, exhaust=True)
 
     def _connection(self, user: str, password: str):
         from ldap3 import SIMPLE, Connection
@@ -443,14 +445,18 @@ class LdapDirectory:
                 pass
 
 
-def diagnose_ldap(cfg: LdapConfig) -> dict:
+# этап, который идёт после последнего записанного: его называет обработчик, если проверка не уложилась в общий срок
+DIAG_NEXT = {"": "config", "config": "dns", "dns": "tcp", "tcp": "tls", "tls": "bind", "certificate": "bind", "bind": "base_dn"}
+
+
+def diagnose_ldap(cfg: LdapConfig, stages: list[dict] | None = None) -> dict:
     """Пошаговая проверка подключения: DNS → TCP → TLS (цепочка и имя узла) → вход сервисной учётной записи → чтение Base DN.
     Каждый этап — с понятной причиной; секреты в ответ не попадают. Реальная проверка сертификата выполняется по набору CA."""
     import socket  # noqa: PLC0415
     import time  # noqa: PLC0415
     from urllib.parse import urlsplit  # noqa: PLC0415
 
-    stages: list[dict] = []
+    stages = [] if stages is None else stages
 
     def add(name: str, ok: bool | None, message: str, ms: int = 0) -> bool:
         stages.append({"stage": name, "ok": ok, "message": message, "ms": ms})
@@ -469,7 +475,7 @@ def diagnose_ldap(cfg: LdapConfig) -> dict:
     t = time.monotonic()
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        add("dns", True, f"{host} → {infos[0][4][0]}", int((time.monotonic() - t) * 1000))
+        add("dns", True, f"{host} → {', '.join(dict.fromkeys(i[4][0] for i in infos))}", int((time.monotonic() - t) * 1000))
     except OSError as exc:
         add("dns", False, f"DNS: имя «{host}» не найдено ({exc.strerror or type(exc).__name__}). Проверьте имя сервера и DNS на сервере приложения.")
         return {"ok": False, "stages": stages}
@@ -477,7 +483,7 @@ def diagnose_ldap(cfg: LdapConfig) -> dict:
     t = time.monotonic()
     try:
         sock = socket.create_connection((host, port), timeout=cfg.ldap_timeout_seconds)
-        add("tcp", True, f"Соединение с {host}:{port} установлено.", int((time.monotonic() - t) * 1000))
+        add("tcp", True, f"Соединение с {host}:{port} установлено (адрес {sock.getpeername()[0]}).", int((time.monotonic() - t) * 1000))
     except OSError as exc:
         add("tcp", False, f"TCP: нет соединения с {host}:{port} ({exc.strerror or type(exc).__name__}). Проверьте порт, межсетевой экран и маршрут.")
         return {"ok": False, "stages": stages}
@@ -501,7 +507,8 @@ def diagnose_ldap(cfg: LdapConfig) -> dict:
             add("tls", False, f"Проверка сертификата не пройдена: {hint}.")
             return {"ok": False, "stages": stages}
         except (ssl.SSLError, OSError) as exc:
-            add("tls", False, f"TLS: не удалось установить защищённое соединение ({type(exc).__name__}). Убедитесь, что на порту {port} работает LDAPS.")
+            why = f"нет ответа за {cfg.ldap_timeout_seconds} с" if isinstance(exc, TimeoutError) else type(exc).__name__
+            add("tls", False, f"TLS: не удалось установить защищённое соединение ({why}). Убедитесь, что на порту {port} работает LDAPS.")
             return {"ok": False, "stages": stages}
     else:
         sock.close()
@@ -514,8 +521,8 @@ def diagnose_ldap(cfg: LdapConfig) -> dict:
         add("bind", True, "Сервисная учётная запись вошла успешно.", int((time.monotonic() - t) * 1000))
     except DirectoryError as exc:
         msg = {"service_account_error": "Вход сервисной учётной записи отклонён: проверьте DN/логин и пароль.",
-               "tls_error": "TLS/сертификат не принят при входе (проверьте CA и имя узла).",
-               "server_unavailable": "Сервер каталога не отвечает на запрос входа."}.get(exc.code, f"Ошибка входа ({exc.code}).")
+               "tls_error": f"TLS/сертификат не принят при входе ({exc.detail}): проверьте CA и имя узла.",
+               "server_unavailable": f"Сервер каталога не ответил на вход за {cfg.ldap_timeout_seconds} с или недоступен ({exc.detail})."}.get(exc.code, f"Ошибка входа ({exc.code}).")
         add("bind", False, msg)
         return {"ok": False, "stages": stages}
 
@@ -529,7 +536,7 @@ def diagnose_ldap(cfg: LdapConfig) -> dict:
         else:
             add("base_dn", False, f"Base DN недоступен: {conn.result.get('description', 'ошибка поиска')}. Проверьте значение и права сервисной учётной записи.")
     except Exception as exc:  # noqa: BLE001
-        add("base_dn", False, f"Чтение Base DN не удалось ({type(exc).__name__}).")
+        add("base_dn", False, f"Чтение Base DN не удалось ({type(exc).__name__}): сервер не ответил за {cfg.ldap_timeout_seconds} с или разорвал соединение.")
     finally:
         try:
             conn.unbind()

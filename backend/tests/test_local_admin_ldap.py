@@ -310,3 +310,43 @@ def test_no_profiles_means_not_configured_not_a_crash(client, settings):
     with pytest.raises(DirectoryError) as e:
         d.authenticate("user1", "x")
     assert e.value.code == "not_configured"
+
+
+def test_unreachable_directory_fails_fast_instead_of_retrying_forever(tmp_path):
+    """ldap3 с ServerPool(active=True) перебирал недоступный сервер бесконечно: вход и проверка подключения зависали до 504 у nginx."""
+    import socket
+    import time
+
+    from app.auth.directory import LdapConfig, LdapDirectory
+
+    with socket.socket() as s:   # свободный порт, на котором никто не слушает
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    ca = tmp_path / "ca.pem"
+    ca.write_bytes(cert_pem()[0])
+    cfg = LdapConfig(ldap_uri_list=[f"ldaps://127.0.0.1:{port}"], ldap_base_dn="dc=example,dc=org", ldap_bind_dn="cn=svc",
+                     ldap_bind_password="x", ldap_ca_file=str(ca), ldap_timeout_seconds=2)
+    t = time.monotonic()
+    with pytest.raises(DirectoryError) as exc:
+        LdapDirectory(cfg).check_service_account()
+    assert exc.value.code == "server_unavailable" and time.monotonic() - t < 5
+
+
+def test_ldap_test_answers_before_proxy_timeout_and_names_the_stuck_stage(client, monkeypatch):
+    import time
+
+    from app.api import admin_access
+
+    login(client, "root")
+    p = client.post("/api/v1/admin/ldap-profiles", json=ldap_body()).json()
+
+    def slow(row, stages):   # DNS, TCP и TLS прошли, вход сервисной записи не отвечает
+        stages += [{"stage": s, "ok": True, "message": "", "ms": 1} for s in ("config", "dns", "tcp", "tls")]
+        time.sleep(3)
+
+    monkeypatch.setattr(client.app.state.ldap, "diagnose", slow)
+    monkeypatch.setattr(admin_access, "LDAP_TEST_BUDGET_S", 1)
+    r = client.post(f"/api/v1/admin/ldap-profiles/{p['id']}/test")
+    res = r.json()
+    assert r.status_code == 200 and res["ok"] is False
+    assert res["stages"][-1]["stage"] == "bind" and res["stages"][-1]["ok"] is False and "Нет ответа за 1 с" in res["stages"][-1]["message"]
