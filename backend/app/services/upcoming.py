@@ -16,7 +16,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import Meeting, MeetingParticipant, Room, RoomAcl, RoomInvitee, RoomModerator, User
+from ..models import Meeting, MeetingParticipant, Room, RoomAcl, RoomDeny, RoomGroupAccess, RoomGroupMember, RoomInvitee, RoomModerator, User
 from . import outlook as ol
 from . import peer_rooms
 from . import recurrence as rc
@@ -24,7 +24,7 @@ from .rooms import RoomView, _listed, _matches, acl_allows
 
 PREVIEW = 3                                 # сколько имён приглашённых в карточке; остальные — «+N»
 _COLS = ("id", "slug", "name", "room_type", "lifetime", "lifecycle", "created_by_user_id", "created_by_name", "created_at", "peer_access", "password_hash", "guest_token", "guest_access_enabled",
-         "scheduled_start", "scheduled_end", "join_opens_at", "recurring", "cancelled_at", "outlook_sync_state", "outlook_synced_at", "outlook_recurrence", "outlook_exceptions", "outlook_tz")
+         "scheduled_start", "scheduled_end", "join_opens_at", "recurring", "cancelled_at", "outlook_sync_state", "outlook_synced_at", "outlook_recurrence", "outlook_exceptions", "outlook_tz", "group_id")
 
 
 async def _my_email(db: AsyncSession, su: SessionUser) -> str:
@@ -60,10 +60,17 @@ async def _views(db: AsyncSession, cond) -> list[RoomView]:
     ids = [r["id"] for r in rows]
     acl: dict = {}
     mods: dict = {}
-    for target, table in ((acl, RoomAcl.__table__), (mods, RoomModerator.__table__)):
+    deny: dict = {}
+    for target, table in ((acl, RoomAcl.__table__), (mods, RoomModerator.__table__), (deny, RoomDeny.__table__)):
         for e in (await db.execute(select(table).where(table.c.room_id.in_(ids)).order_by(table.c.id))).all():
             target.setdefault(e.room_id, []).append(e)
-    return [RoomView(r, acl.get(r["id"], []), mods.get(r["id"], [])) for r in rows]
+    gids = {r["group_id"] for r in rows} - {None}           # комнату может положить в группу администратор: её списки входа — часть правила
+    gm: dict = {}
+    ga: dict = {}
+    for target, table in ((gm, RoomGroupMember.__table__), (ga, RoomGroupAccess.__table__)):
+        for e in ((await db.execute(select(table).where(table.c.group_id.in_(gids)))).all() if gids else []):
+            target.setdefault(e.group_id, []).append(e)
+    return [RoomView(r, acl.get(r["id"], []), mods.get(r["id"], []), gm.get(r["group_id"]), deny=deny.get(r["id"]), group_access=ga.get(r["group_id"])) for r in rows]
 
 
 def _url(v) -> str:

@@ -19,7 +19,7 @@ from ..services import e2ee as e2ee_svc
 from ..services.audit import audit_now, write_audit
 from ..services.journal import parse_client
 from ..services.meetings import JoinError
-from ..services.rooms import accessible_room_views, acl_allows, find_by_ref
+from ..services.rooms import NO_ACCESS, accessible_room_views, acl_allows, find_by_ref
 from .clientcfg import build_client_config
 from .schemas import ActiveMeetingOut, E2EEOut, JoinIn, JoinOut, RoomOut
 
@@ -87,10 +87,12 @@ async def meeting_invitees(room_id: uuid.UUID, su: SessionUser = Depends(require
 @router.get("/resolve/{ref}")
 async def resolve_room(ref: str, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Комната по ссылке из адресной строки: технический идентификатор (адрес), прежний адрес или UUID из старых ссылок. `canonical=false` —
-    клиент заменяет адрес в строке браузера на нынешний. Недоступная и несуществующая комната неразличимы."""
+    клиент заменяет адрес в строке браузера на нынешний. Несуществующая и выключенная комнаты неразличимы; закрытой для человека — 403 с общей фразой."""
     room, canonical = await find_by_ref(db, ref)
-    if room is None or not room.is_enabled or not acl_allows(room, su):
+    if room is None or not room.is_enabled:
         raise HTTPException(status_code=404, detail="Комната не найдена или недоступна")
+    if not acl_allows(room, su):
+        raise HTTPException(status_code=403, detail=NO_ACCESS)
     active = (await db.execute(select(Meeting.id, Meeting.started_at).where(Meeting.room_id == room.id, Meeting.ended_at.is_(None)))).first()
     people = 0
     if active is not None:

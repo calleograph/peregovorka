@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin
 from ..services.live import new_access, new_token
-from ..models import AuditLog, GuestParticipant, Meeting, MeetingParticipant, Room, RoomAcl, RoomGroup, RoomModerator
+from ..models import AuditLog, GuestParticipant, Meeting, MeetingParticipant, Room, RoomAcl, RoomDeny, RoomGroup, RoomModerator
 from ..services.livekit import list_present_identities
 from ..security.passwords import hash_room_password
 from ..services import audit as audit_svc
@@ -62,29 +62,32 @@ def new_guest_token() -> str:
     return secrets.token_urlsafe(24)
 
 
-def _acl_rows(entries: list[AclEntryIn]) -> list[RoomAcl]:
-    seen: set[tuple[str, str]] = set()
-    rows = []
-    for e in entries:
-        ref = e.subject_ref.strip().lower()  # DN групп и GUID сравниваются без учёта регистра
-        key = (e.subject_type, ref)
-        if key in seen:
-            continue
-        seen.add(key)
-        rows.append(RoomAcl(subject_type=e.subject_type, subject_ref=ref, display_name=e.display_name))
-    return rows
-
-
-def _mod_rows(entries: list[AclEntryIn]) -> list[RoomModerator]:
+def subject_rows(model, entries: list[AclEntryIn]) -> list:
+    """Строки «группа или человек каталога» без повторов; DN групп и GUID сравниваются без учёта регистра."""
     seen: set[tuple[str, str]] = set()
     rows = []
     for e in entries:
         ref = e.subject_ref.strip().lower()
-        if (e.subject_type, ref) in seen:
-            continue
-        seen.add((e.subject_type, ref))
-        rows.append(RoomModerator(subject_type=e.subject_type, subject_ref=ref, display_name=e.display_name))
+        if (e.subject_type, ref) not in seen:
+            seen.add((e.subject_type, ref))
+            rows.append(model(subject_type=e.subject_type, subject_ref=ref, display_name=e.display_name))
     return rows
+
+
+def _acl_rows(entries: list[AclEntryIn]) -> list[RoomAcl]:
+    return subject_rows(RoomAcl, entries)
+
+
+def _mod_rows(entries: list[AclEntryIn]) -> list[RoomModerator]:
+    return subject_rows(RoomModerator, entries)
+
+
+def _deny_rows(entries: list[AclEntryIn]) -> list[RoomDeny]:
+    return subject_rows(RoomDeny, entries)
+
+
+def subjects_out(rows) -> list[dict]:
+    return [{"subject_type": a.subject_type, "subject_ref": a.subject_ref, "display_name": a.display_name} for a in rows]
 
 
 async def _out(db: AsyncSession, room: Room) -> RoomAdminOut:
@@ -103,8 +106,7 @@ async def _out(db: AsyncSession, room: Room) -> RoomAdminOut:
         guest_access_enabled=room.guest_access_enabled, guest_token=room.guest_token,
         room_type=room.room_type, auto_record=room.auto_record, board_allowed=room.board_allowed, board_access=room.board_access, encrypt_storage=room.encrypt_storage, e2ee_mode=room.e2ee_mode,
         slug_history=list(room.slug_history or []), lifetime=room.lifetime, lifecycle=room.lifecycle, closed_at=room.closed_at, created_by_name=room.created_by_name,
-        moderators=[{"subject_type": m.subject_type, "subject_ref": m.subject_ref, "display_name": m.display_name} for m in room.moderators],
-        acl=[{"subject_type": a.subject_type, "subject_ref": a.subject_ref, "display_name": a.display_name} for a in room.acl],
+        moderators=subjects_out(room.moderators), acl=subjects_out(room.acl), deny=subjects_out(room.deny),
         active_meeting_id=active,
     )
 
@@ -168,6 +170,7 @@ async def create_room(body: RoomCreateIn, request: Request, su: SessionUser = De
         room.live_token, room.live_view_access, room.live_stream_access = new_token(), new_access(), new_access()
     room.acl = _acl_rows(body.acl)
     room.moderators = _mod_rows(body.moderators)
+    room.deny = _deny_rows(body.deny)
     db.add(room)
     try:
         await db.flush()
@@ -244,6 +247,11 @@ async def patch_room(room_id: uuid.UUID, body: RoomPatchIn, request: Request, su
         await db.flush()
         room.moderators.extend(_mod_rows(body.moderators))
         changed["moderators"] = [{"type": m.subject_type, "ref": m.subject_ref} for m in room.moderators]
+    if body.deny is not None:
+        room.deny.clear()
+        await db.flush()
+        room.deny.extend(_deny_rows(body.deny))
+        changed["deny"] = [{"type": a.subject_type, "ref": a.subject_ref} for a in room.deny]
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="room.update", target_type="room",
                       target_id=str(room.id), ip=client_ip(request), details=changed)
     await db.commit()

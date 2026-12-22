@@ -60,7 +60,7 @@ def test_room_url_uses_the_technical_id_and_old_uuid_links_resolve(client):
     assert old["slug"] == "it-1" and old["canonical"] is False, "старая ссылка с UUID переадресуется на адрес"
     assert client.get(f"{API}/rooms/resolve/net-takoy").status_code == 404
     login(client, "carol")      # комната недоступна: неотличима от несуществующей
-    assert client.get(f"{API}/rooms/resolve/it-1").status_code == 404
+    assert client.get(f"{API}/rooms/resolve/it-1").status_code == 403, "существующая комната без доступа — «нет доступа», без причины"
 
 
 def test_slug_rules_normalization_and_uniqueness(client):
@@ -103,7 +103,7 @@ def test_authorized_user_creates_a_temporary_room_and_becomes_its_leader(client)
     assert client.get(f"{API}/rooms").json() == [], "в каталоге постоянных переговорок временных нет"
     assert client.get(f"{API}/rooms/resolve/{room['slug']}").json()["id"] == room["id"]
     login(client, "bob")
-    assert client.get(f"{API}/rooms/upcoming").json()["items"] == [] and client.get(f"{API}/rooms/resolve/{room['slug']}").status_code == 404, "чужие пользователи комнату не видят"
+    assert client.get(f"{API}/rooms/upcoming").json()["items"] == [] and client.get(f"{API}/rooms/resolve/{room['slug']}").status_code == 403, "чужие пользователи комнату не видят"
     assert room_row(client, room["id"])["lifetime"] == "temporary"
 
 

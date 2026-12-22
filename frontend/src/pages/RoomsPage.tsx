@@ -263,7 +263,9 @@ export default function RoomsPage({ isAdmin, userId }: { isAdmin: boolean; userI
 
   const groupList = useMemo(() => groups ?? [], [groups]);
   const current = openId ? groupList.find((g) => g.id === openId) ?? null : null;
-  useEffect(() => { if (openId && groups && !current) openGroup(null); }, [openId, groups, current]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {                         // ссылка на группу, которой нет в вашем списке: закрытая для вас или удалённая — спокойно, без причины
+    if (openId && groups && !current) { openGroup(null); showToast("Группа комнат недоступна или удалена."); }
+  }, [openId, groups, current]);  // eslint-disable-line react-hooks/exhaustive-deps
   const adminView = isAdmin && upcoming.some(m => !m.mine) && !current;
   const { shown: found, meetings, counts, withAgenda } = useMemo(
     () => roomDirectory(current ? (rooms ?? []).filter((r) => r.group_id === current.id) : rooms ?? [], current ? [] : upcoming, adminView && mineOnly, q, filter, pins),

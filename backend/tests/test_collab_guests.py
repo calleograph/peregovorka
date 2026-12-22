@@ -78,7 +78,7 @@ def test_guest_cannot_start_a_meeting_and_joins_only_an_active_one(client):
 
     claims = lkapi.TokenVerifier("devkey", "s" * 40).verify(body["token"])
     assert claims.identity == body["identity"] and claims.name == "Иван Иванов (гость)"
-    assert claims.video.can_publish_data is bool(claims.video.can_publish_sources)   # данные — только тем, кто может публиковать
+    assert claims.video.can_publish_sources and not claims.video.can_publish_data   # гость говорит, но без канала данных
     assert "screen_share" not in [str(s).lower() for s in claims.video.can_publish_sources]
 
 

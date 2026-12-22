@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, get_db, require_user
 from ..auth.throttle import within_limit
-from ..models import MEETING_LITE, Meeting, MeetingParticipant, User
+from ..models import MEETING_ACL, Meeting, MeetingParticipant, User
 from ..services import outlook, room_calls as calls
 from ..services.rooms import acl_allows
 from .chats import _people, _resolve_user
@@ -38,7 +38,7 @@ async def _present_in(db: AsyncSession, uid, mid: uuid.UUID | None = None) -> se
 
 
 async def _active(db: AsyncSession, mid: uuid.UUID, caller: SessionUser | None = None) -> Meeting:
-    meeting = await db.get(Meeting, mid, options=MEETING_LITE)
+    meeting = await db.get(Meeting, mid, options=MEETING_ACL)
     if meeting is None or (caller is not None and not _room_allows(meeting, caller)):
         raise calls.CallError("meeting_not_found", "Встреча не найдена или недоступна.", 404)
     if meeting.ended_at is not None:

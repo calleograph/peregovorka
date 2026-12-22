@@ -18,7 +18,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.orm import Mapped, joinedload, mapped_column, raiseload, relationship
+from sqlalchemy.orm import Mapped, joinedload, mapped_column, raiseload, relationship, selectinload
 
 from .base import Base, BigIntPK, JSONType, UTCDateTime, utcnow
 
@@ -222,6 +222,9 @@ class Room(Base):
     moderators: Mapped[list["RoomModerator"]] = relationship(back_populates="room", cascade="all, delete-orphan", lazy="selectin")
     # люди группы (владельцы и операторы) — только для проверки прав; правятся через RoomGroup.members
     group_managers: Mapped[list["RoomGroupMember"]] = relationship(primaryjoin="Room.group_id == foreign(RoomGroupMember.group_id)", viewonly=True, lazy="selectin")
+    # кому вход закрыт (сильнее разрешений) и списки входа группы — для правила rooms.acl_allows; список группы правится через RoomGroup.access
+    deny: Mapped[list["RoomDeny"]] = relationship(back_populates="room", cascade="all, delete-orphan", lazy="selectin")
+    group_access: Mapped[list["RoomGroupAccess"]] = relationship(primaryjoin="Room.group_id == foreign(RoomGroupAccess.group_id)", viewonly=True, lazy="selectin")
 
 
 class RoomAcl(Base):
@@ -237,6 +240,22 @@ class RoomAcl(Base):
     display_name: Mapped[str | None] = mapped_column(String(300))
 
     room: Mapped[Room] = relationship(back_populates="acl")
+
+
+class RoomDeny(Base):
+    """Кому вход в комнату закрыт: AD-группа (DN) или пользователь (objectGUID). Запрет сильнее разрешения; не действует на администраторов сервера
+    и руководителей комнаты — иначе комнату можно закрыть от тех, кто ею управляет."""
+
+    __tablename__ = "room_deny"
+    __table_args__ = (UniqueConstraint("room_id", "subject_type", "subject_ref", name="uq_room_deny_subject"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    room_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"), index=True, nullable=False)
+    subject_type: Mapped[str] = mapped_column(String(10), nullable=False)  # 'group' | 'user'
+    subject_ref: Mapped[str] = mapped_column(String(512), nullable=False)  # group DN (lower) | ad_guid (lower)
+    display_name: Mapped[str | None] = mapped_column(String(300))
+
+    room: Mapped[Room] = relationship(back_populates="deny")
 
 
 class RoomGroup(Base):
@@ -258,6 +277,7 @@ class RoomGroup(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
     members: Mapped[list["RoomGroupMember"]] = relationship(cascade="all, delete-orphan", lazy="selectin", order_by="RoomGroupMember.id")
+    access: Mapped[list["RoomGroupAccess"]] = relationship(cascade="all, delete-orphan", lazy="selectin", order_by="RoomGroupAccess.id")
 
 
 class RoomGroupMember(Base):
@@ -269,6 +289,21 @@ class RoomGroupMember(Base):
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("room_groups.id", ondelete="CASCADE"), index=True, nullable=False)
     role: Mapped[str] = mapped_column(String(10), nullable=False)          # owner | operator
+    subject_type: Mapped[str] = mapped_column(String(10), nullable=False)  # 'group' | 'user'
+    subject_ref: Mapped[str] = mapped_column(String(512), nullable=False)  # group DN (lower) | ad_guid (lower)
+    display_name: Mapped[str | None] = mapped_column(String(300))
+
+
+class RoomGroupAccess(Base):
+    """Вход в комнаты группы: allow — кто может входить (пустой список не ограничивает), deny — кому закрыто. Группа сильнее комнаты: кого не пускает группа,
+    того не пускает ни одна её комната; комната без своего списка «Кто может заходить» открыта всем, кого пускает группа (services/rooms.acl_allows)."""
+
+    __tablename__ = "room_group_access"
+    __table_args__ = (UniqueConstraint("group_id", "effect", "subject_type", "subject_ref", name="uq_room_group_access"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("room_groups.id", ondelete="CASCADE"), index=True, nullable=False)
+    effect: Mapped[str] = mapped_column(String(5), nullable=False)         # allow | deny
     subject_type: Mapped[str] = mapped_column(String(10), nullable=False)  # 'group' | 'user'
     subject_ref: Mapped[str] = mapped_column(String(512), nullable=False)  # group DN (lower) | ad_guid (lower)
     display_name: Mapped[str | None] = mapped_column(String(300))
@@ -1282,8 +1317,11 @@ class SipCall(Base):
 
 # Встреча для проверки доступа и частых запросов (чат, стенограмма, вход, выход, подписка на события): комната с ACL и руководителями — одним запросом
 # вместо трёх, список участников не загружается (их бывают сотни, а обращается каждый; обращение к нему при такой загрузке — ошибка, а не скрытый запрос).
-MEETING_LITE = (raiseload(Meeting.participants), joinedload(Meeting.room).joinedload(Room.acl), joinedload(Meeting.room).joinedload(Room.moderators),
-                joinedload(Meeting.room).joinedload(Room.group_managers))
+_MEETING_ROOM = (raiseload(Meeting.participants), joinedload(Meeting.room).joinedload(Room.acl), joinedload(Meeting.room).joinedload(Room.moderators),
+                 joinedload(Meeting.room).joinedload(Room.group_managers))
+# запреты и списки группы нужны только правилу входа (acl_allows) — на частых путях их не грузим; кому нужно правило — MEETING_ACL
+MEETING_LITE = (*_MEETING_ROOM, joinedload(Meeting.room).raiseload(Room.deny), joinedload(Meeting.room).raiseload(Room.group_access))
+MEETING_ACL = (*_MEETING_ROOM, joinedload(Meeting.room).selectinload(Room.deny), joinedload(Meeting.room).selectinload(Room.group_access))
 
 
 class CalendarLink(Base):

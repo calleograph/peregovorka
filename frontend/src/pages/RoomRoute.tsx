@@ -17,18 +17,20 @@ export default function RoomRoute({ selfName }: { selfName?: string }) {
   const [resolved, setRoom] = useState<{ ref: string; room: RoomRef } | null>(null);
   const room = resolved?.ref === ref ? resolved.room : null;
   const [error, setError] = useState("");
+  const [denied, setDenied] = useState("");
 
   useEffect(() => {
     let alive = true;
-    setError("");
+    setError(""); setDenied("");
     api.resolveRoom(ref).then((r) => {
       if (!alive) return;
       setRoom({ ref, room: r });
       if (!r.canonical) navigate(`/rooms/${r.slug}${search}`, { replace: true, state });
-    }).catch((e) => { if (alive) setError((e as ApiError).message); });
+    }).catch((e) => { if (alive) (e as ApiError).status === 403 ? setDenied((e as ApiError).message) : setError((e as ApiError).message); });
     return () => { alive = false; };
   }, [ref, navigate, search, state]);
 
+  if (denied) return <div className="card no-access" role="status"><h2>Нет доступа</h2><p>{denied}</p><Link className="btn" to="/">К списку переговорок</Link></div>;
   if (error) return <div className="alert error">{error} <Link to="/">К списку переговорок</Link></div>;
   if (!room) return <div className="muted">Загрузка…</div>;
   if (room.lifecycle === "closed") {

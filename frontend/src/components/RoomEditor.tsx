@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, type AclEntry, type AnonymizeMode, type ApiError, type HistoryAccess, type LlmChoice, type MailDeliverySpec, type RoomAdmin, type RoomGroup, type RoomManage, type RoomSip, type RoomType } from "../api";
 import { copyText } from "../util";
-import AclPicker from "./AclPicker";
+import AclPicker, { roomLists } from "./AclPicker";
 import LiveSettings from "./LiveSettings";
 import RoomIconPicker, { applyPendingIcon, type PendingIcon } from "./RoomIconPicker";
 import DeliveryEditor, { emptySpec } from "./DeliveryEditor";
@@ -35,7 +35,7 @@ export interface RoomForm {
   name: string; description: string; max_participants: number; password: string; clearPassword: boolean; welcome_message: string; mute_on_join: boolean; mask_profanity: boolean; idle_end_minutes: number;
   room_type: RoomType; encrypt_storage: boolean; e2ee_mode: "off" | "full" | "trusted"; record_audio: boolean; auto_record: boolean; recording_mode: "audio" | "audio_video" | "off";
   video_mode: "off" | "manual" | "auto"; video_quality: "720p" | "1080p"; camera_quality: CameraQuality; camera_allowed: boolean; screen_share_allowed: boolean; board_access: string;
-  guest_access_enabled: boolean; acl: AclEntry[]; moderators: AclEntry[]; mail_delivery: MailDeliverySpec;
+  guest_access_enabled: boolean; acl: AclEntry[]; deny: AclEntry[]; moderators: AclEntry[]; mail_delivery: MailDeliverySpec;
   protocol_instructions: string; llm: LlmChoice; llm_summary: LlmChoice; sip: RoomSip; auto_map_mode: "inherit" | "on" | "off";
   // только администратор сервера
   slug: string; group_id: string; is_enabled: boolean; history_access: HistoryAccess; text_retention_days: string; audio_retention_days: string; video_retention_days: string; retention_custom: Record<RetKind, boolean>; anonymize_mode: AnonymizeMode; anonymize_profile: string;
@@ -44,7 +44,7 @@ export interface RoomForm {
 export const newRoomForm = (): RoomForm => ({
   name: "", description: "", max_participants: 20, password: "", clearPassword: false, welcome_message: "", mute_on_join: false, mask_profanity: true, idle_end_minutes: 30,
   room_type: "regular", encrypt_storage: false, e2ee_mode: "off", record_audio: false, auto_record: false, recording_mode: "audio", video_mode: "off", video_quality: "720p", camera_quality: "low",
-  camera_allowed: true, screen_share_allowed: true, board_access: "auto", guest_access_enabled: false, acl: [], moderators: [], mail_delivery: emptySpec(),
+  camera_allowed: true, screen_share_allowed: true, board_access: "auto", guest_access_enabled: false, acl: [], deny: [], moderators: [], mail_delivery: emptySpec(),
   protocol_instructions: "", llm: emptyChoice(), llm_summary: emptyChoice(), sip: emptySip(), auto_map_mode: "inherit",
   slug: "", group_id: "", is_enabled: true, history_access: "admin", text_retention_days: "", audio_retention_days: "", video_retention_days: "", retention_custom: { text: false, audio: false, video: false }, anonymize_mode: "off", anonymize_profile: "",
 });
@@ -61,7 +61,7 @@ export const toRoomForm = (r: RoomManage, a?: RoomAdmin): RoomForm => ({
   room_type: r.room_type, encrypt_storage: !!r.encrypt_storage, e2ee_mode: r.e2ee_mode ?? "off", record_audio: r.record_audio, auto_record: r.auto_record, recording_mode: r.recording_mode ?? "audio",
   video_mode: r.video_mode ?? "off", video_quality: r.video_quality ?? "720p", camera_quality: (r.camera_quality as CameraQuality | undefined) ?? "low", camera_allowed: r.camera_allowed, screen_share_allowed: r.screen_share_allowed,
   board_access: r.board_access && r.board_access !== "auto" ? r.board_access : (r.board_allowed ? "auto" : "leaders"), guest_access_enabled: r.guest_access_enabled,
-  acl: r.acl, moderators: r.moderators, mail_delivery: r.mail_delivery && (r.mail_delivery.enabled || r.mail_delivery.materials.length) ? r.mail_delivery : emptySpec(),
+  acl: r.acl, deny: r.deny ?? [], moderators: r.moderators, mail_delivery: r.mail_delivery && (r.mail_delivery.enabled || r.mail_delivery.materials.length) ? r.mail_delivery : emptySpec(),
   protocol_instructions: r.protocol_instructions ?? "", llm: r.llm ?? emptyChoice(), llm_summary: r.llm_summary ?? emptyChoice(), sip: r.sip ?? emptySip(), auto_map_mode: r.auto_map_mode ?? "inherit",
   slug: r.slug, group_id: r.group_id ?? "", is_enabled: r.is_enabled, history_access: (a?.history_access ?? r.retention?.history_access ?? "admin") as HistoryAccess,
   text_retention_days: (a?.text_retention_days ?? r.retention?.text_days)?.toString() ?? "", audio_retention_days: (a?.audio_retention_days ?? r.retention?.audio_days)?.toString() ?? "",
@@ -76,7 +76,7 @@ export function managePayload(f: RoomForm): Record<string, unknown> {
     name: f.name.trim(), description: f.description.trim() || null, max_participants: f.max_participants, welcome_message: f.welcome_message.trim() || null, mute_on_join: f.mute_on_join,
     mask_profanity: f.mask_profanity, idle_end_minutes: f.idle_end_minutes, room_type: f.room_type, record_audio: f.record_audio || f.auto_record, auto_record: f.auto_record, recording_mode: f.recording_mode,
     video_mode: f.video_mode, video_quality: f.video_quality, camera_quality: f.camera_quality, encrypt_storage: f.encrypt_storage, e2ee_mode: f.e2ee_mode, camera_allowed: f.camera_allowed, screen_share_allowed: f.screen_share_allowed,
-    board_allowed: f.board_access !== "private" && f.board_access !== "leaders", board_access: f.board_access, guest_access_enabled: f.guest_access_enabled, acl: f.acl, moderators: f.moderators,
+    board_allowed: f.board_access !== "private" && f.board_access !== "leaders", board_access: f.board_access, guest_access_enabled: f.guest_access_enabled, acl: f.acl, deny: f.deny, moderators: f.moderators,
     mail_delivery: f.mail_delivery, protocol_instructions: f.protocol_instructions.trim() || null, llm: f.llm, llm_summary: f.llm_summary, sip: f.sip, auto_map_mode: f.auto_map_mode,
     anonymize_mode: f.anonymize_mode, anonymize_profile: f.anonymize_profile,
     ...(f.clearPassword ? { password: "" } : f.password ? { password: f.password } : {}),
@@ -270,9 +270,9 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
 
       {tab === "access" && (
         <div role="tabpanel">
-          <AclPicker acl={form.acl} moderators={form.moderators} onChange={(n) => setForm((f) => (f ? { ...f, ...n } : f))}
-                     search={(kind, q) => (roomId && !admin ? api.manage.search(roomId, kind, q) : api.admin.search(kind, q))}
-                     leaderEmpty="Руководителей нет — комнатой смогут управлять только администраторы сервера." />
+          <AclPicker lists={roomLists(form.acl, form.deny, form.moderators, "Руководителей нет — комнатой смогут управлять только администраторы сервера.")}
+                     onChange={(key, items) => setForm((f) => (f ? { ...f, [key]: items } : f))}
+                     search={(kind, q) => (roomId && !admin ? api.manage.search(roomId, kind, q) : api.admin.search(kind, q))} />
           {admin && (
             <F title="Кто видит встречу после завершения" tip="«Участники» оставляет им доступ к стенограмме и протоколам через «Историю». Отдельным людям доступ можно выдать на странице встречи.">
               <select value={form.history_access} onChange={(e) => set("history_access", e.target.value as HistoryAccess)}>

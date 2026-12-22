@@ -29,7 +29,7 @@ def test_cannot_join_foreign_room(client):
     foreign = make_room(client, name="Чужая", acl=[{"subject_type": "group", "subject_ref": OTHER_GROUP}])
     login(client, "alice")
     r = client.post(f"/api/v1/rooms/{foreign['id']}/join", json={})
-    assert r.status_code == 404  # неотличимо от несуществующей
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "no_access"  # ссылку уже дали: спокойная общая фраза без причины
     assert client.post(f"/api/v1/rooms/{uuid.uuid4()}/join", json={}).status_code == 404
 
 

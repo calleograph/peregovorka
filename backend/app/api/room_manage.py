@@ -32,7 +32,7 @@ from ..services import storage_encryption as se
 from ..services.audit import write_audit
 from ..services.mail_delivery import MATERIALS, Recipient, clean_spec, view_spec
 from ..services.rooms import acl_allows
-from .admin import _acl_rows, _mod_rows, new_guest_token
+from .admin import _acl_rows, _deny_rows, _mod_rows, new_guest_token, subjects_out
 from .schemas import AclEntryIn, AclEntryOut
 from ..auth.directory import ldap_call
 
@@ -82,6 +82,7 @@ class RoomManageOut(BaseModel):
     guest_token: str | None
     acl: list[AclEntryOut]
     moderators: list[AclEntryOut]
+    deny: list[AclEntryOut] = []           # кому вход закрыт
     active_meeting_id: uuid.UUID | None = None
     can_edit_system_fields: bool = False
     mail_delivery: dict | None = None      # «Уведомления и доставка материалов» — выбор «что и кому»; SMTP руководителю не показывается
@@ -127,6 +128,7 @@ class RoomManagePatch(BaseModel):
     auto_map_mode: str | None = Field(default=None, pattern="^(inherit|on|off)$")
     acl: list[AclEntryIn] | None = None
     moderators: list[AclEntryIn] | None = None
+    deny: list[AclEntryIn] | None = None
     mail_delivery: dict | None = None
     protocol_instructions: str | None = Field(default=None, max_length=20000)
     llm: dict | None = None
@@ -207,8 +209,7 @@ async def _out(db: AsyncSession, room: Room, su: SessionUser, request: Request |
         board_allowed=room.board_allowed, board_access=room.board_access, board_level=roles.board_level(room), room_type=room.room_type, auto_record=room.auto_record, encrypt_storage=room.encrypt_storage, e2ee_mode=room.e2ee_mode, record_audio=room.record_audio, recording_mode=room.recording_mode, video_mode=room.video_mode, video_quality=room.video_quality, camera_quality=room.camera_quality,
         transcription_enabled=room.transcription_enabled, mute_on_join=room.mute_on_join, mask_profanity=room.mask_profanity, idle_end_minutes=room.idle_end_minutes, welcome_message=room.welcome_message,
         guest_access_enabled=room.guest_access_enabled, auto_map_mode=room.auto_map_mode, guest_token=room.guest_token, lifetime=room.lifetime, lifecycle=room.lifecycle,
-        acl=[{"subject_type": a.subject_type, "subject_ref": a.subject_ref, "display_name": a.display_name} for a in room.acl],
-        moderators=[{"subject_type": m.subject_type, "subject_ref": m.subject_ref, "display_name": m.display_name} for m in room.moderators],
+        acl=subjects_out(room.acl), moderators=subjects_out(room.moderators), deny=subjects_out(room.deny),
         active_meeting_id=active, can_edit_system_fields=su.is_admin, mail_delivery=view_spec(_safe_spec(room.mail_delivery)))
 
 
@@ -390,6 +391,11 @@ async def patch_manage(room_id: uuid.UUID, body: RoomManagePatch, request: Reque
         await db.flush()
         room.acl.extend(_acl_rows(body.acl))
         changed["acl"] = [{"type": a.subject_type, "ref": a.subject_ref} for a in room.acl]
+    if body.deny is not None:
+        room.deny.clear()
+        await db.flush()
+        room.deny.extend(_deny_rows(body.deny))
+        changed["deny"] = [{"type": a.subject_type, "ref": a.subject_ref} for a in room.deny]
     if changed:
         await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="room.manage.update", target_type="room",
                           target_id=str(room.id), ip=client_ip(request), details={"room": room.slug, **changed})

@@ -241,6 +241,7 @@ class RoomAdminOut(BaseModel):
     guest_token: str | None = None     # секрет гостевой ссылки (виден только администраторам); None — ссылка не выпущена/отозвана
     acl: list[AclEntryOut]
     moderators: list[AclEntryOut] = Field(default_factory=list)
+    deny: list[AclEntryOut] = Field(default_factory=list)     # кому вход закрыт
     active_meeting_id: uuid.UUID | None = None
     active_people: int = 0                     # только в списке комнат: люди в идущей встрече
     active_connections: int | None = None      # подключения в LiveKit (несколько устройств одного человека — несколько); None — LiveKit не ответил
@@ -283,6 +284,7 @@ class RoomCreateIn(BaseModel):
     guest_access_enabled: bool = False
     acl: list[AclEntryIn] = Field(default_factory=list)
     moderators: list[AclEntryIn] = Field(default_factory=list)
+    deny: list[AclEntryIn] = Field(default_factory=list)
     group_id: uuid.UUID | None = None            # группа комнат на главной
 
     @field_validator("slug")
@@ -334,6 +336,7 @@ class RoomPatchIn(BaseModel):
     guest_access_enabled: bool | None = None
     acl: list[AclEntryIn] | None = None
     moderators: list[AclEntryIn] | None = None
+    deny: list[AclEntryIn] | None = None
 
     @field_validator("slug")
     @classmethod

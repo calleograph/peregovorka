@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..models import Meeting, MeetingGrant, MeetingParticipant, MeetingWhiteboard, Protocol, Recording, RestoreJob, Room, RoomAcl, RoomModerator, User, utcnow
+from ..models import Meeting, MeetingGrant, MeetingParticipant, MeetingWhiteboard, Protocol, Recording, RestoreJob, Room, RoomAcl, RoomDeny, RoomModerator, User, utcnow
 from . import manifest as mf
 from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound
 
@@ -503,6 +503,9 @@ class RestoreService:
             for a in acc.get("moderators") or []:
                 if _acl_ok(a):
                     db.add(RoomModerator(room_id=room.id, subject_type=a["type"], subject_ref=a["ref"], display_name=a["ref"][:200]))
+            for a in acc.get("deny") or []:
+                if _acl_ok(a):
+                    db.add(RoomDeny(room_id=room.id, subject_type=a["type"], subject_ref=a["ref"], display_name=a["ref"][:200]))
             lines.append(f"Комната «{room.name}» не найдена — создана выключенной, права комнаты взяты из подписанного паспорта. Включите её после проверки.")
         else:
             lines.append(f"Комната «{room.name}» найдена по идентификатору; её права не менялись.")

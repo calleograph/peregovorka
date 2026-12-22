@@ -131,6 +131,7 @@ export class RemoteControl {
     const m = parseRc(payload);
     if (!m) return;
     const id = who.identity;
+    if (id.startsWith("g-")) return;     // гость: только звонок, управление экраном ему не предлагается (сервер и так не даёт гостю канал данных)
     if (m.t === "ans" || (m.t === "stop" && this.state.target === id)) return this.fromHost(id, m);
     if (m.t === "cap") { if (this.probed.has(id)) this.set({ caps: { ...this.state.caps, [id]: m.ok } }); return; }
     if (m.t === "cap?") return void this.canHost().then((ok) => this.send(id, { t: "cap", ok }));

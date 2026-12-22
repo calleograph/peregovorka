@@ -149,7 +149,8 @@ def _issue_token(settings: Settings, *, identity: str, display_name: str, liveki
         room=livekit_room,
         can_subscribe=True,
         can_publish=bool(sources),   # слушатель презентационной комнаты: принимать можно, публиковать — нет (проверяет сам сервер звонков)
-        can_publish_data=bool(sources),   # канал данных — только адресные сообщения управления экраном (запрос, согласие, мышь и клавиатура); страница слушает одну тему
+        # канал данных — только адресные сообщения управления экраном (запрос, согласие, мышь и клавиатура); гостю он не нужен: у гостя только звонок
+        can_publish_data=bool(sources) and not identity.startswith(GUEST_IDENTITY_PREFIX),
         can_publish_sources=list(sources),
         can_update_own_metadata=False,
         hidden=hidden,
@@ -171,7 +172,7 @@ async def set_publish_permission(settings: Settings, room_name: str, identity: s
 
     smap = {"microphone": lkmodels.TrackSource.MICROPHONE, "camera": lkmodels.TrackSource.CAMERA,
             "screen_share": lkmodels.TrackSource.SCREEN_SHARE, "screen_share_audio": lkmodels.TrackSource.SCREEN_SHARE_AUDIO}
-    perm = lkmodels.ParticipantPermission(can_subscribe=True, can_publish=bool(sources), can_publish_data=bool(sources),
+    perm = lkmodels.ParticipantPermission(can_subscribe=True, can_publish=bool(sources), can_publish_data=bool(sources) and not identity.startswith(GUEST_IDENTITY_PREFIX),
                                           can_publish_sources=[smap[x] for x in sources if x in smap])
     try:
         async with lkapi.LiveKitAPI(settings.livekit_http_url, settings.livekit_api_key, settings.livekit_api_secret) as lk:

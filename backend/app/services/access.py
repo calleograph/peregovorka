@@ -14,13 +14,14 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 from redis.asyncio import Redis
 from sqlalchemy import and_, case, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
-from ..models import GuestParticipant, Meeting, MeetingGrant, MeetingParticipant, Room, RoomGroupMember, RoomModerator, User
+from ..models import GuestParticipant, Meeting, MeetingGrant, MeetingParticipant, Room, RoomGroupMember, RoomModerator, User, utcnow
 
 
 RELOAD_GRACE_S = 30      # столько живёт доступ после скрытия страницы: хватает, чтобы обновлённая страница успела вернуться
@@ -60,8 +61,18 @@ async def can_access_meeting_actor(db: AsyncSession, redis: Redis, meeting: Meet
     """Доступ «актора» (сотрудника или гостя). Гость — только к ИДУЩЕЙ встрече, с которой связана его сессия;
     история завершённых встреч ему недоступна."""
     if actor.is_guest:
-        return meeting.ended_at is None and str(meeting.id) == actor.guest.meeting_id
+        return meeting.ended_at is None and str(meeting.id) == actor.guest.meeting_id and await guest_present(db, actor.id)
     return await can_access_meeting(db, redis, meeting, actor.user)
+
+
+GUEST_GONE_GRACE = timedelta(minutes=2)
+
+
+async def guest_present(db: AsyncSession, guest_id: uuid.UUID) -> bool:
+    """Гость в звонке или только что выпал из него (обрыв сети, обновление страницы — «Переподключиться» вернёт его). Ушедший гость больше
+    не читает чат, доску и события встречи: у гостя есть только сам звонок."""
+    row = (await db.execute(select(GuestParticipant.left_at).where(GuestParticipant.id == guest_id))).first()
+    return row is not None and (row.left_at is None or row.left_at > utcnow() - GUEST_GONE_GRACE)
 
 
 async def can_access_meeting(db: AsyncSession, redis: Redis, meeting: Meeting, su: SessionUser) -> bool:

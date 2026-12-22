@@ -5,6 +5,7 @@
   * владелец группы — название, описание, значок и цвет, операторы группы; создать и удалить комнату группы;
   * оператор группы — создать комнату в группе.
 Владельцы и операторы руководят всеми комнатами группы (rooms.leads): «Настройки комнаты», доступ, руководители, встречи и их история.
+Вход в комнаты группы (администратор и владельцы): «Кто может входить» и «Кому вход закрыт» — группа сильнее своих комнат (rooms.acl_allows).
 Группу видит тот, кто видит хотя бы одну её комнату, и её люди. Невидимая и несуществующая группа неразличимы (404).
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ import asyncio
 import re
 import secrets
 import uuid
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -22,11 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin, require_user
 from ..auth.directory import DirectoryError
-from ..models import Room, RoomGroup, RoomGroupMember
+from ..models import Room, RoomGroup, RoomGroupAccess, RoomGroupMember
 from ..services import room_icons
 from ..services.audit import write_audit
 from ..services.rooms import _matches, accessible_room_views, slug_taken
-from .admin import create_room, remove_room
+from .admin import create_room, remove_room, subject_rows
 from .schemas import AclEntryIn, RoomCreateIn
 from ..auth.directory import ldap_call
 
@@ -50,6 +52,8 @@ class GroupPatch(BaseModel):
 class MembersIn(BaseModel):
     owners: list[AclEntryIn] | None = None        # только администратор
     operators: list[AclEntryIn] | None = None
+    allow: list[AclEntryIn] | None = None         # кто может входить в комнаты группы; пусто — группа вход не ограничивает
+    deny: list[AclEntryIn] | None = None          # кому вход в комнаты группы закрыт (сильнее разрешений комнат)
 
 
 class GroupRoomIn(BaseModel):
@@ -72,6 +76,7 @@ def _out(g: RoomGroup, su: SessionUser, *, members: bool = False) -> dict[str, A
            "role": role, "can_edit": edit, "can_create": su.is_admin or role is not None, "can_owners": su.is_admin}
     if members and edit:
         out["members"] = [{"role": m.role, "subject_type": m.subject_type, "subject_ref": m.subject_ref, "display_name": m.display_name} for m in g.members]
+        out["access"] = [{"effect": a.effect, "subject_type": a.subject_type, "subject_ref": a.subject_ref, "display_name": a.display_name} for a in g.access]
     return out
 
 
@@ -103,7 +108,7 @@ async def list_groups(su: SessionUser = Depends(require_user), db: AsyncSession 
 
 @router.post("", status_code=201)
 async def create_group(body: GroupIn, request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
-    g = RoomGroup(name=body.name.strip(), description=(body.description or "").strip() or None, sort_order=body.sort_order, members=[])
+    g = RoomGroup(name=body.name.strip(), description=(body.description or "").strip() or None, sort_order=body.sort_order, members=[], access=[])
     db.add(g)
     await db.flush()
     await _audit(request, db, su, "create", g)
@@ -146,32 +151,31 @@ async def delete_group(gid: uuid.UUID, request: Request, su: SessionUser = Depen
     await db.commit()
 
 
-def _rows(role: str, entries: list[AclEntryIn]) -> list[RoomGroupMember]:
-    seen: set[tuple[str, str]] = set()
-    out = []
-    for e in entries:
-        ref = e.subject_ref.strip().lower()           # DN групп и GUID сравниваются без учёта регистра
-        if (e.subject_type, ref) not in seen:
-            seen.add((e.subject_type, ref))
-            out.append(RoomGroupMember(role=role, subject_type=e.subject_type, subject_ref=ref, display_name=e.display_name))
-    return out
+def _copy(rows, model, **kw) -> list:
+    return [model(**kw, subject_type=m.subject_type, subject_ref=m.subject_ref, display_name=m.display_name) for m in rows]
 
 
 @router.put("/{gid}/members")
 async def set_members(gid: uuid.UUID, body: MembersIn, request: Request, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
-    """Владельцев назначает администратор, операторов — администратор и владельцы. Один человек — одна роль: владелец сильнее оператора."""
+    """Владельцев назначает администратор, операторов и вход в комнаты группы — администратор и владельцы. Один человек — одна роль: владелец сильнее оператора."""
     g = await _editable(db, gid, su)
     if body.owners is not None and not su.is_admin:
         raise HTTPException(status_code=403, detail="Владельцев группы назначает администратор")
-    owners = _rows("owner", body.owners) if body.owners is not None else [m for m in g.members if m.role == "owner"]
+    def role_rows(role: str, entries: list[AclEntryIn] | None) -> list[RoomGroupMember]:
+        return subject_rows(partial(RoomGroupMember, role=role), entries) if entries is not None else _copy([m for m in g.members if m.role == role], RoomGroupMember, role=role)
+    owners = role_rows("owner", body.owners)
     taken = {(m.subject_type, m.subject_ref) for m in owners}
-    operators = [m for m in (_rows("operator", body.operators) if body.operators is not None else [m for m in g.members if m.role == "operator"])
-                 if (m.subject_type, m.subject_ref) not in taken]
-    keep = [*owners, *operators]
+    keep = [*owners, *(m for m in role_rows("operator", body.operators) if (m.subject_type, m.subject_ref) not in taken)]
+    access = [subject_rows(partial(RoomGroupAccess, effect=effect), entries) if entries is not None
+              else _copy([a for a in g.access if a.effect == effect], RoomGroupAccess, effect=effect)
+              for effect, entries in (("allow", body.allow), ("deny", body.deny))]
     g.members.clear()
+    g.access.clear()
     await db.flush()                                   # сначала удалить прежние строки: уникальность (группа, субъект)
-    g.members.extend(RoomGroupMember(role=m.role, subject_type=m.subject_type, subject_ref=m.subject_ref, display_name=m.display_name) for m in keep)
-    await _audit(request, db, su, "members", g, owners=[m.subject_ref for m in owners], operators=[m.subject_ref for m in operators])
+    g.members.extend(keep)
+    g.access.extend(a for rows in access for a in rows)
+    await _audit(request, db, su, "members", g, owners=[m.subject_ref for m in owners], operators=[m.subject_ref for m in keep if m.role == "operator"],
+                 allow=[a.subject_ref for a in access[0]], deny=[a.subject_ref for a in access[1]])
     await db.commit()
     await db.refresh(g)
     return _out(g, su, members=True)

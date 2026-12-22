@@ -22,7 +22,7 @@ from ..config import origin_allowed
 from ..models import MEETING_LITE, Meeting, MeetingParticipant
 from ..models import User
 from ..services import chats, events, roles
-from ..services.access import can_access_meeting
+from ..services.access import can_access_meeting, guest_present
 
 router = APIRouter()
 log = logging.getLogger("app.ws")
@@ -41,7 +41,7 @@ async def _can_subscribe(app, su: SessionUser | None, guest, meeting_id: uuid.UU
         if meeting is None:
             return False, False
         if guest is not None:
-            return meeting.ended_at is None and str(meeting.id) == guest.meeting_id, False
+            return meeting.ended_at is None and str(meeting.id) == guest.meeting_id and await guest_present(db, uuid.UUID(guest.guest_id)), False
         ok = await can_access_meeting(db, app.state.redis, meeting, su)
         return ok, bool(ok and roles.is_leader_of(meeting.room, su))
 

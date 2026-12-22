@@ -50,7 +50,7 @@ from .livekit import (
     user_identity,
     screen_sharers,
 )
-from .rooms import RoomNotFound, acl_allows, get_accessible_room
+from .rooms import NO_ACCESS, RoomNoAccess, RoomNotFound, acl_allows, get_accessible_room
 
 log = logging.getLogger("app.meetings")
 
@@ -113,6 +113,8 @@ class MeetingService:
             raise JoinError("room_closed", "Временная переговорка закрыта. Материалы встречи — в «Истории».", 410)
         try:
             room = await get_accessible_room(db, room_id, su)
+        except RoomNoAccess:
+            raise JoinError("no_access", NO_ACCESS, 403) from None
         except RoomNotFound:
             raise JoinError("room_not_found", "Комната не найдена или недоступна.", 404) from None
         if outlook_svc.is_too_early(room):            # запланированная конференция из Outlook: вход открывается за N минут до начала
@@ -305,12 +307,14 @@ class MeetingService:
         meeting = await self._active_meeting(db, room_id)
         if meeting is None:
             return 0
-        guests = (await db.execute(select(GuestParticipant).where(
-            GuestParticipant.meeting_id == meeting.id, GuestParticipant.left_at.is_(None), GuestParticipant.participant_type == "guest"))).scalars().all()   # телефонные участники не гости
+        everyone = (await db.execute(select(GuestParticipant).where(
+            GuestParticipant.meeting_id == meeting.id, GuestParticipant.participant_type == "guest"))).scalars().all()   # телефонные участники не гости
         now = utcnow()
+        for g in everyone:                  # и выпавшие из звонка: их сессия жива, без отметки они вернулись бы через «Переподключиться»
+            await self._r.set(f"guest:revoked:{g.id}", "1", ex=GUEST_REVOKE_TTL)
+        guests = [g for g in everyone if g.left_at is None]
         for g in guests:
             g.left_at = now
-            await self._r.set(f"guest:revoked:{g.id}", "1", ex=GUEST_REVOKE_TTL)
         await db.commit()
         for g in guests:
             await remove_participant(self._s, meeting.livekit_room, guest_identity(g.id))
@@ -324,7 +328,11 @@ class MeetingService:
         guest = await db.get(GuestParticipant, guest_id)
         if meeting is None or meeting.ended_at is not None or guest is None or guest.meeting_id != meeting_id:
             return
+        if await self._r.exists(f"guest:revoked:{guest_id}"):   # ссылку отозвали, а выданный токен звонка ещё действует (до 5 минут)
+            await remove_participant(self._s, meeting.livekit_room, guest_identity(guest_id))
+            return
         guest.connected_at = guest.connected_at or utcnow()
+        guest.left_at = None                 # вернулся после долгого обрыва (переподключение SDK без /rejoin): иначе через 2 минуты потерял бы чат и события
         meeting.empty_since = None
         await db.commit()
         if self.video is not None:

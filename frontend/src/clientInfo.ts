@@ -6,6 +6,22 @@
 /** Страница открыта во встроенном браузере приложения (Windows, Linux): там «обновите или смените браузер» не помогает, и такой совет не даём. */
 export const inDesktopClient = (ua: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean => /PeregovorkaDesktop\//.test(ua);
 
+export type ClientPlatform = "windows" | "macos" | "linux" | "android" | "iphone";
+
+/** Система этого устройства — чтобы чуть выделить подходящее приложение в подвале. null — не определить, ChromeOS или уже в приложении. */
+export function clientPlatform(nav: { userAgent: string; maxTouchPoints?: number; userAgentData?: { platform?: string } } =
+  typeof navigator === "undefined" ? { userAgent: "" } : (navigator as Navigator & NavigatorExt)): ClientPlatform | null {
+  const ua = nav.userAgent || "";
+  const p = (nav.userAgentData?.platform || "").toLowerCase();
+  if (inDesktopClient(ua)) return null;
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && (nav.maxTouchPoints ?? 0) > 1)) return "iphone";   // iPadOS представляется компьютером Mac
+  if (p === "android" || /Android/.test(ua)) return "android";
+  if (p === "windows" || /Windows/.test(ua)) return "windows";
+  if (p === "macos" || /Macintosh|Mac OS X/.test(ua)) return "macos";
+  if (p === "linux" || (/Linux|X11/.test(ua) && !/CrOS/.test(ua))) return "linux";
+  return null;
+}
+
 export type Primitive = string | number | boolean | null;
 export type Info = Record<string, Primitive | string[]>;
 

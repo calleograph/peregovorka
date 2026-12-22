@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Recording, Room, RoomAcl, RoomModerator, User, utcnow
+from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Recording, Room, RoomAcl, RoomDeny, RoomModerator, User, utcnow
 from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound
 
 log = logging.getLogger("app.manifest")
@@ -131,6 +131,7 @@ async def meeting_context(db: AsyncSession, meeting: Meeting) -> dict:
     room = meeting.room
     acl = [{"type": a.subject_type, "ref": (a.subject_ref or "").lower()} for a in (await db.execute(select(RoomAcl).where(RoomAcl.room_id == room.id))).scalars()]
     mods = [{"type": m.subject_type, "ref": (m.subject_ref or "").lower()} for m in (await db.execute(select(RoomModerator).where(RoomModerator.room_id == room.id))).scalars()]
+    deny = [{"type": d.subject_type, "ref": (d.subject_ref or "").lower()} for d in (await db.execute(select(RoomDeny).where(RoomDeny.room_id == room.id))).scalars()]
     rows = (await db.execute(select(MeetingParticipant.user_id, User.ad_guid, User.auth_source, MeetingParticipant.joined_at, MeetingParticipant.left_at)
                              .join(User, User.id == MeetingParticipant.user_id).where(MeetingParticipant.meeting_id == meeting.id).order_by(MeetingParticipant.joined_at))).all()
     seen: set = set()
@@ -147,7 +148,7 @@ async def meeting_context(db: AsyncSession, meeting: Meeting) -> dict:
         "meeting": {"id": str(meeting.id), "started_at": iso(meeting.started_at), "ended_at": iso(meeting.ended_at), "end_reason": meeting.end_reason,
                     "transcription": bool(meeting.transcription_enabled), "record_audio": bool(meeting.record_audio)},
         "room": {"id": str(room.id), "slug": room.slug, "name": room.name, "lifetime": room.lifetime, "history_access": room.history_access},
-        "access": {"acl": acl, "moderators": mods, "grants": grants},
+        "access": {"acl": acl, "moderators": mods, "deny": deny, "grants": grants},
         "participants": people,
         "retention": {"text_days": room.text_retention_days, "audio_days": room.audio_retention_days},
     }

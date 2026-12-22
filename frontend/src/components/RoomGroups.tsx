@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { api, type AclEntry, type ApiError, type Room, type RoomGroup } from "../api";
-import AclPicker from "./AclPicker";
+import AclPicker, { DENY_HELP, type PickList } from "./AclPicker";
 import { ConfirmDialog, Modal } from "./Dialogs";
 import { Icon } from "./Icons";
 import RoomIcon from "./RoomIcon";
@@ -118,7 +118,7 @@ export function GroupRoomDialog({ g, onClose, onCreated }: { g: RoomGroup; onClo
         <label>Название<input autoFocus value={name} maxLength={200} onChange={(e) => setName(e.target.value)} placeholder="Например: Планёрка отдела" /></label>
         <label>Описание<input value={description} maxLength={2000} onChange={(e) => setDescription(e.target.value)} placeholder="Необязательно: для чего комната" /></label>
         <label>Тип комнаты<select value={type} onChange={(e) => setType(e.target.value)}>{TYPES.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
-          <span className="help">После создания откроются настройки комнаты: укажите, кто может заходить. Пока список пуст, комнату видят только люди группы и администраторы.</span></label>
+          <span className="help">После создания откроются настройки комнаты: укажите, кто может заходить. Пока список пуст, в комнату входят люди группы и администраторы, а если у группы задан список «Кто может входить» — все из него.</span></label>
         {err && <div className="alert error" role="alert">{err}</div>}
         <div className="row"><button className="btn primary" disabled={busy || !name.trim()}>{busy ? "Создание…" : "Создать"}</button>
           <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>Отмена</button></div>
@@ -127,10 +127,19 @@ export function GroupRoomDialog({ g, onClose, onCreated }: { g: RoomGroup; onClo
   );
 }
 
-const PEOPLE = {
-  left: { title: "Владельцы", help: "Меняют название, описание и значок группы, назначают операторов, создают и удаляют комнаты группы. Назначает администратор.", empty: "Владельцев нет — группой управляют администраторы.", add: "＋ Владельцем" },
-  right: { title: "Операторы", help: "Создают комнаты в группе и управляют всеми её комнатами: настройки, доступ, руководители, встречи и их история. Группу не меняют и комнаты не удаляют.", empty: "Операторов нет.", add: "＋ Оператором" },
-};
+type Lists = { owners: AclEntry[]; operators: AclEntry[]; allow: AclEntry[]; deny: AclEntry[] };
+const NO_LISTS: Lists = { owners: [], operators: [], allow: [], deny: [] };
+const peopleLists = (l: Lists, canOwners: boolean): PickList[] => [
+  { key: "owners", title: "Владельцы", help: "Меняют название, описание и значок группы, назначают операторов и вход в группу, создают и удаляют комнаты группы. Назначает администратор.",
+    empty: "Владельцев нет — группой управляют администраторы.", add: "＋ Владельцем", items: l.owners, locked: !canOwners },
+  { key: "operators", title: "Операторы", help: "Создают комнаты в группе и управляют всеми её комнатами: настройки, доступ, руководители, встречи и их история. Группу не меняют и комнаты не удаляют.",
+    empty: "Операторов нет.", add: "＋ Оператором", items: l.operators },
+];
+const accessLists = (l: Lists): PickList[] => [
+  { key: "allow", title: "Кто может входить", help: "Пустой список вход не ограничивает — решают списки комнат. Заполненный: в комнаты группы входят только эти люди, а комната без своего списка открыта им всем.",
+    empty: "Не ограничено — решают комнаты.", add: "＋ В доступ", items: l.allow },
+  { key: "deny", title: "Кому вход закрыт", help: DENY_HELP + " Закрывает все комнаты группы.", empty: "Никому.", add: "＋ Закрыть вход", items: l.deny },
+];
 
 /** «Настройки группы» (владелец и администратор) и создание группы (администратор, `id` = null): сначала название, затем значок и люди. */
 export function GroupSettingsDialog({ id, onClose, onChanged }: { id: string | null; onClose: () => void; onChanged: () => void }) {
@@ -138,8 +147,8 @@ export function GroupSettingsDialog({ id, onClose, onChanged }: { id: string | n
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [order, setOrder] = useState(0);
-  const [owners, setOwners] = useState<AclEntry[]>([]);
-  const [operators, setOperators] = useState<AclEntry[]>([]);
+  const [lists, setLists] = useState<Lists>(NO_LISTS);
+  const change = (key: string, items: AclEntry[]) => setLists((l) => ({ ...l, [key]: items }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -147,8 +156,10 @@ export function GroupSettingsDialog({ id, onClose, onChanged }: { id: string | n
   const fill = (x: RoomGroup) => {
     setG(x); setName(x.name); setDescription(x.description ?? ""); setOrder(x.sort_order);
     const m = x.members ?? [];
+    const a = x.access ?? [];
     const strip = ({ subject_type, subject_ref, display_name }: AclEntry) => ({ subject_type, subject_ref, display_name });
-    setOwners(m.filter((e) => e.role === "owner").map(strip)); setOperators(m.filter((e) => e.role === "operator").map(strip));
+    setLists({ owners: m.filter((e) => e.role === "owner").map(strip), operators: m.filter((e) => e.role === "operator").map(strip),
+               allow: a.filter((e) => e.effect === "allow").map(strip), deny: a.filter((e) => e.effect === "deny").map(strip) });
   };
   useEffect(() => { if (id) api.groups.get(id).then(fill).catch((e) => setErr((e as ApiError).message)); }, [id]);
 
@@ -157,7 +168,8 @@ export function GroupSettingsDialog({ id, onClose, onChanged }: { id: string | n
     try {
       if (!g) { fill(await api.groups.create({ name: name.trim(), description: description.trim() || null })); setNote("Группа создана. Выберите значок и назначьте людей."); onChanged(); return; }
       await api.groups.patch(g.id, { name: name.trim(), description: description.trim() || null, ...(g.can_owners ? { sort_order: order } : {}) });
-      fill(await api.groups.members(g.id, g.can_owners ? { owners, operators } : { operators }));
+      const { owners, ...rest } = lists;
+      fill(await api.groups.members(g.id, g.can_owners ? { owners, ...rest } : rest));
       setNote("Сохранено."); onChanged();
     } catch (x) { setErr((x as ApiError).message); } finally { setBusy(false); }
   };
@@ -174,8 +186,12 @@ export function GroupSettingsDialog({ id, onClose, onChanged }: { id: string | n
         {g && (
           <fieldset className="group">
             <legend>Люди группы</legend>
-            <AclPicker acl={owners} moderators={operators} onChange={(n) => { setOwners(n.acl); setOperators(n.moderators); }} search={(k, q) => api.groups.search(g.id, k, q)}
-                       texts={PEOPLE} lockLeft={!g.can_owners} />
+            <AclPicker lists={peopleLists(lists, g.can_owners)} onChange={change} search={(k, q) => api.groups.search(g.id, k, q)} />
+          </fieldset>)}
+        {g && (
+          <fieldset className="group">
+            <legend>Вход в комнаты группы</legend>
+            <AclPicker lists={accessLists(lists)} onChange={change} search={(k, q) => api.groups.search(g.id, k, q)} />
           </fieldset>)}
         {err && <div className="alert error" role="alert">{err}</div>}
         {note && <div className="alert ok" role="status">{note}</div>}

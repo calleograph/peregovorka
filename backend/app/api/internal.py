@@ -84,7 +84,7 @@ async def livekit_webhook(request: Request):
                 if event.event == "participant_joined":
                     await svc.on_guest_joined(db, meeting_id, guest_id)
                     await svc.sync_rights_on_join(db, meeting_id, ident, event.participant.permission)
-                else:
+                elif int(event.participant.disconnect_reason) != 2:   # DUPLICATE_IDENTITY: старое подключение вытеснено новым того же гостя — он на месте
                     await svc.on_guest_left(db, meeting_id, guest_id)
             elif event.event == "participant_joined":
                 await svc.on_participant_joined(db, meeting_id, user_id)

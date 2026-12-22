@@ -7,6 +7,7 @@ import { Icon } from "./Icons";
 import { ANDROID_RELEASE_URL, ANDROID_VERSION } from "../androidDist";
 import { DESKTOP_LINUX_URL, DESKTOP_MAC_URL, DESKTOP_SETUP_URL, DESKTOP_VERSION } from "../desktopDist";
 import { PROJECT_URL, WIKI_URL } from "../projectUrl";
+import { clientPlatform, type ClientPlatform } from "../clientInfo";
 
 export { PROJECT_URL };
 export const CHANGELOG_URL = `${PROJECT_URL}/blob/main/CHANGELOG.md`;
@@ -70,6 +71,11 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
   const [iphone, setIphone] = useState(false);
   const [help, setHelp] = useState(false);
   const site = useSite();
+  const [mine] = useState(() => clientPlatform());
+  // приложение для этого устройства — чуть заметнее остальных, без навязчивости
+  const yours = (p: ClientPlatform) => ({ className: mine === p ? "app-foot-platform is-yours" : "app-foot-platform" });
+  const sr = (p: ClientPlatform) => mine === p && <span className="sr-only"> — подходит для этого устройства</span>;
+  const hint = (p: ClientPlatform, title: string) => mine === p ? `${title} — подходит для этого устройства` : title;
   return (
     <>
       <footer className="app-foot">
@@ -84,21 +90,21 @@ export function AppFooter({ info }: { info: BuildInfo | null }) {
           <div className="app-foot-tools">
             <div className="app-foot-downloads" role="group" aria-label="Приложения Peregovorka">
               <span>Скачать для</span>
-              <a className="app-foot-platform" href={DESKTOP_SETUP_URL} title={`Скачать установщик Windows ${DESKTOP_VERSION}`}>
-                <Icon name="windows" size={16} /> Windows
+              <a {...yours("windows")} href={DESKTOP_SETUP_URL} title={hint("windows", `Скачать установщик Windows ${DESKTOP_VERSION}`)}>
+                <Icon name="windows" size={16} /> Windows{sr("windows")}
               </a>
-              <a className="app-foot-platform" href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title="Установка в Ubuntu и Debian">
-                <Icon name="linux" size={18} /> Linux
+              <a {...yours("linux")} href={DESKTOP_LINUX_URL} target="_blank" rel="noopener noreferrer" title={hint("linux", "Установка в Ubuntu и Debian")}>
+                <Icon name="linux" size={18} /> Linux{sr("linux")}
               </a>
-              <a className="app-foot-platform" href={DESKTOP_MAC_URL} target="_blank" rel="noopener noreferrer" title="Приложение для macOS: установка и разрешения">
-                <Icon name="apple" size={17} /> macOS
+              <a {...yours("macos")} href={DESKTOP_MAC_URL} target="_blank" rel="noopener noreferrer" title={hint("macos", "Приложение для macOS: установка и разрешения")}>
+                <Icon name="apple" size={17} /> macOS{sr("macos")}
               </a>
-              <a className="app-foot-platform" href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={`Выпуск Android ${ANDROID_VERSION} с файлом APK`}>
-                <Icon name="android" size={18} /> Android
+              <a {...yours("android")} href={ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" title={hint("android", `Выпуск Android ${ANDROID_VERSION} с файлом APK`)}>
+                <Icon name="android" size={18} /> Android{sr("android")}
               </a>
             </div>
-            <button type="button" className="app-foot-platform" aria-haspopup="dialog" title="Добавить Peregovorka на экран «Домой»" onClick={() => setIphone(true)}>
-              <Icon name="smartphone" size={17} /> iPhone
+            <button type="button" {...yours("iphone")} aria-haspopup="dialog" title={hint("iphone", "Добавить Peregovorka на экран «Домой»")} onClick={() => setIphone(true)}>
+              <Icon name="smartphone" size={17} /> iPhone{sr("iphone")}
             </button>
             <div className="app-foot-links">
               <a href={WIKI_URL} target="_blank" rel="noopener noreferrer" title="Подробные инструкции: вход и второй фактор, встречи, приложения">Помощь и инструкции</a>

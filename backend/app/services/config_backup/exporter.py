@@ -109,7 +109,7 @@ async def build_payload(db: AsyncSession, settings_svc: SettingsService, *, app_
         rows = (await db.execute(stmt)).scalars().all()
         out: list[dict] = []
         for obj in rows:
-            if name in ("room_acl", "room_moderators") and obj.room_id not in rooms_ok:
+            if name in ("room_acl", "room_moderators", "room_deny") and obj.room_id not in rooms_ok:
                 continue
             row: dict[str, Any] = {}
             for col, policy in pol.columns.items():
@@ -190,7 +190,7 @@ async def describe(db: AsyncSession) -> dict:
         if cond is not None:
             stmt = stmt.where(cond)
         rows = (await db.execute(stmt)).scalars().all()
-        if name in ("room_acl", "room_moderators"):
+        if name in ("room_acl", "room_moderators", "room_deny"):
             rows = [r for r in rows if r.room_id in room_ids]
         included.append({"name": name, "title": pol.title or name, "count": len(rows), "note": pol.reason})
         if pol.hashes and rows:

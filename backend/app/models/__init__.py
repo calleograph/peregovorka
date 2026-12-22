@@ -1,6 +1,7 @@
 from .base import Base, utcnow
 from .security import AllowedNetwork, SecurityEvent
 from .entities import (
+    MEETING_ACL,
     MEETING_LITE,
     ApiClient,
     ApiIdempotency,
@@ -64,6 +65,8 @@ from .entities import (
     RoomModerator,
     RoomGroup,
     RoomGroupMember,
+    RoomGroupAccess,
+    RoomDeny,
     TranscriptSegment,
     User,
 )
@@ -74,7 +77,7 @@ __all__ = [
     "AllowedNetwork",
     "SecurityEvent",
     "Base", "utcnow", "LiveDiagEvent", "LiveDiagSample", "LegalConsent", "LegalDocument", "LegalRevision", "CaCertificate", "ConversationMap", "RoomMemory", "RoomThread", "RoomThreadEvent", "LdapProfile", "MailMessage", "MailTemplate", "MailProfile", "StorageSyncRun", "StorageMaterialArchive", "ConfigBackupRun", "UserBackupCode", "StorageKey", "StorageMigration", "StorageMigrationItem", "StorageTransfer", "StorageTransferItem", "ApiProfile", "ApiIdempotency", "ApiJob", "WebhookDelivery", "WebhookEndpoint", "ApiClient", "ApiKey", "ApiRequestLog", "ChatAttachment", "StorageProfile", "AppSetting", "AuditLog", "EventLog", "GuestParticipant", "Meeting", "MeetingChatMessage", "MeetingGrant", "MeetingParticipant", "MeetingWhiteboard", "Protocol", "ProtocolTemplate", "Recording", "Broadcast", "LiveDestination", "CdnNode", "LiveQuestion", "LiveViewer",
-    "Room", "RoomAcl", "RoomInvitee", "RoomModerator", "RoomGroup", "RoomGroupMember", "SipProfile", "SipCall", "TranscriptSegment", "User",
+    "Room", "RoomAcl", "RoomInvitee", "RoomModerator", "RoomGroup", "RoomGroupMember", "RoomGroupAccess", "RoomDeny", "SipProfile", "SipCall", "TranscriptSegment", "User",
     "Chat", "ChatFile", "ChatFolder", "ChatMember", "ChatMessage", "ChatReaction", "MeetingChatReaction",
     "SigningAgent", "SigningCert", "SigningJob", "CalendarCreateRequest", "CalendarLink", "RestoreJob",
 ]

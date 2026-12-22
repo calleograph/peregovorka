@@ -465,6 +465,22 @@ class LdapDirectory:
 DIAG_NEXT = {"": "config", "config": "dns", "dns": "tcp", "tcp": "tls", "tls": "bind", "certificate": "bind", "bind": "base_dn"}
 
 
+def is_rodc(conn) -> bool:
+    """Контроллер, к которому подключились, — только для чтения (rootDSE → объект NTDS Settings → msDS-isRODC). Не AD или нет прав — False."""
+    from ldap3 import BASE  # noqa: PLC0415
+
+    def one(base: str, attr: str):
+        if not conn.search(base, "(objectClass=*)", search_scope=BASE, attributes=[attr]) or not conn.response:
+            return None
+        v = (conn.response[0].get("attributes") or {}).get(attr)
+        return (v[0] if v else None) if isinstance(v, list) else v
+    try:
+        ntds = one("", "dsServiceName")
+        return bool(ntds) and str(one(str(ntds), "msDS-isRODC")).upper() == "TRUE"
+    except Exception:  # noqa: BLE001  — сведения для подсказки, не условие проверки
+        return False
+
+
 def diagnose_ldap(cfg: LdapConfig, stages: list[dict] | None = None) -> dict:
     """Пошаговая проверка подключения: DNS → TCP → TLS (цепочка и имя узла) → вход сервисной учётной записи → чтение Base DN.
     Каждый этап — с понятной причиной; секреты в ответ не попадают. Реальная проверка сертификата выполняется по набору CA."""
@@ -549,6 +565,10 @@ def diagnose_ldap(cfg: LdapConfig, stages: list[dict] | None = None) -> dict:
         ok = conn.search(cfg.ldap_base_dn, "(objectClass=*)", search_scope=BASE, attributes=["distinguishedName"], size_limit=1)
         if ok or conn.result.get("result") == 0:
             add("base_dn", True, "Base DN доступен для чтения.", int((time.monotonic() - t) * 1000))
+            if is_rodc(conn):
+                add("rodc", None, "Контроллер только для чтения (RODC). Он хранит копии паролей: после смены пароля в домене старый может ещё действовать, "
+                                  "а новый — нет, пока RODC не получит изменение от основного контроллера. Переговорка пароли не запоминает — "
+                                  "проверьте репликацию и связь RODC с основным контроллером.")
         else:
             add("base_dn", False, f"Base DN недоступен: {conn.result.get('description', 'ошибка поиска')}. Проверьте значение и права сервисной учётной записи.")
     except Exception as exc:  # noqa: BLE001

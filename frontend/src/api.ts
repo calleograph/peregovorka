@@ -400,6 +400,8 @@ export interface RoomGroup {
   id: string; name: string; description: string | null; sort_order: number; icon: RoomIconInfo | null;
   role: "owner" | "operator" | null; can_edit: boolean; can_create: boolean; can_owners: boolean;
   members?: (AclEntry & { role: "owner" | "operator" })[];
+  /** Вход в комнаты группы: allow — кто может входить (пусто — не ограничивает), deny — кому закрыто. */
+  access?: (AclEntry & { effect: "allow" | "deny" })[];
 }
 export type HistoryAccess = "admin" | "participants";
 /** inherit — как в общих настройках; on — всегда обезличивать; off — не обезличивать (текст идёт в LLM как есть). */
@@ -472,7 +474,7 @@ export interface RoomManage {
   camera_allowed: boolean; screen_share_allowed: boolean; camera_quality?: string; board_allowed: boolean; board_access?: string; board_level?: string; room_type: RoomType; auto_record: boolean; encrypt_storage?: boolean; e2ee_mode?: "off" | "full" | "trusted"; record_audio: boolean; recording_mode?: "audio" | "audio_video" | "off"; video_mode?: "off" | "manual" | "auto"; video_quality?: "720p" | "1080p"; video_enabled?: boolean;
   transcription_enabled: boolean; mute_on_join: boolean; mask_profanity?: boolean; idle_end_minutes?: number; welcome_message: string | null; guest_access_enabled: boolean; guest_token: string | null; auto_map_mode?: "inherit" | "on" | "off";
   lifetime?: "permanent" | "temporary"; lifecycle?: "active" | "grace_period" | "closed";
-  acl: AclEntry[]; moderators: AclEntry[]; active_meeting_id: string | null; can_edit_system_fields: boolean; needs_rejoin?: boolean;
+  acl: AclEntry[]; moderators: AclEntry[]; deny?: AclEntry[]; active_meeting_id: string | null; can_edit_system_fields: boolean; needs_rejoin?: boolean;
   mail_delivery?: MailDeliverySpec | null;
   protocol_instructions?: string | null;
   /** Сроки хранения задаёт администратор (руководителю — для сведения); обезличивание руководитель включает сам в пределах, заданных администратором. */
@@ -683,7 +685,7 @@ export interface RoomAdmin {
   has_password: boolean; transcription_enabled: boolean; record_audio: boolean; camera_allowed: boolean;
   screen_share_allowed: boolean; text_retention_days: number | null; audio_retention_days: number | null; video_retention_days?: number | null;
   text_retention_custom?: boolean; audio_retention_custom?: boolean; video_retention_custom?: boolean;
-  protocol_instructions: string | null; history_access: HistoryAccess; acl: AclEntry[]; active_meeting_id: string | null;
+  protocol_instructions: string | null; history_access: HistoryAccess; acl: AclEntry[]; deny?: AclEntry[]; active_meeting_id: string | null;
   /** Только в списке комнат: люди в идущей встрече и технические подключения (null — LiveKit не ответил). */
   active_people?: number; active_connections?: number | null;
   anonymize_mode: AnonymizeMode; llm_profile_id: string | null; anonymize_profile?: string;
@@ -1162,7 +1164,7 @@ export const api = {
     create: (b: { name: string; description?: string | null }) => request<RoomGroup>("POST", "/room-groups", b),
     patch: (id: string, b: { name?: string; description?: string | null; sort_order?: number }) => request<RoomGroup>("PATCH", `/room-groups/${id}`, b),
     remove: (id: string) => request<void>("DELETE", `/room-groups/${id}`),
-    members: (id: string, b: { owners?: AclEntry[]; operators?: AclEntry[] }) => request<RoomGroup>("PUT", `/room-groups/${id}/members`, b),
+    members: (id: string, b: { owners?: AclEntry[]; operators?: AclEntry[]; allow?: AclEntry[]; deny?: AclEntry[] }) => request<RoomGroup>("PUT", `/room-groups/${id}/members`, b),
     search: (id: string, kind: "group" | "user", q: string) => request<DirHit[]>("GET", `/room-groups/${id}/directory?kind=${kind}&q=${encodeURIComponent(q)}`),
     createRoom: (id: string, b: { name: string; description?: string | null; room_type?: string }) => request<{ id: string; slug: string; name: string }>("POST", `/room-groups/${id}/rooms`, b),
     deleteRoom: (id: string, roomId: string) => request<void>("DELETE", `/room-groups/${id}/rooms/${roomId}`),

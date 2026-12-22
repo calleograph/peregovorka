@@ -205,10 +205,10 @@ async def preview(payload: dict, db: AsyncSession, *, current_version: str, curr
     src = str(man.get("source_url") or "")
     if src and current_url and src.rstrip("/") != current_url.rstrip("/"):
         warn(R.BOUND_URL, "Адрес установки", src, f"архив создан на {src}, этот сервер — {current_url}. Приглашения, ссылки в письмах и гостевые ссылки строятся от адреса нового сервера")
-    users = sum(1 for t in ("room_acl", "room_moderators") for r in payload["tables"].get(t, []) if r.get("subject_type") == "user")
+    users = sum(1 for t in ("room_acl", "room_moderators", "room_deny", "room_group_access") for r in payload["tables"].get(t, []) if r.get("subject_type") == "user")
     notes: list[str] = []
     if users:
-        notes.append(f"{users} назначений отдельным пользователям (доступ и руководители переговорок): пользователи каталога появятся на новом сервере при первом входе, назначения сопоставятся по идентификатору каталога")
+        notes.append(f"{users} назначений отдельным пользователям (доступ, запреты и руководители переговорок и групп): пользователи каталога появятся на новом сервере при первом входе, назначения сопоставятся по идентификатору каталога")
     # --- что будет заменено на этом сервере
     conflicts: list[str] = []
     replace: dict[str, int] = {}
