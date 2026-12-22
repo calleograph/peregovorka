@@ -290,7 +290,7 @@ docker compose exec -T -e PG_LLM_TYPE=openai -e PG_LLM_MODEL=<модель> -e P
 - **Библиотеки** (закреплены в `backend/constraints.txt`):
   - slovnet 0.6.0 (NER), navec 0.10.0 (векторы слов), razdel 0.5.0 (токенизация) — проект Natasha, лицензия MIT;
   - pymorphy3 2.0.6 со словарями 2.4.417150 — морфология, MIT;
-  - pypdf 6.21.4 — текст из PDF, BSD.
+  - pypdf 7.4.2 — текст из PDF, BSD.
 - **Пакет natasha не ставится:** он тянет pymorphy2, несовместимый с Python 3.11+.
 - **Модели NER и векторов** (~50 МБ):
   - берутся из колеса `natasha-1.6.0` на PyPI;

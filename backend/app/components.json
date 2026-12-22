@@ -1006,9 +1006,9 @@
    "key": "smbprotocol",
    "title": "smbprotocol",
    "group": "Backend",
-   "pinned": "1.17.0",
-   "tested": "1.17.0",
-   "reviewed_latest": "1.17.0",
+   "pinned": "1.18.0",
+   "tested": "1.18.0",
+   "reviewed_latest": "1.18.0",
    "source": {
     "type": "pypi",
     "name": "smbprotocol"
@@ -1181,8 +1181,8 @@
    "key": "pypdf",
    "title": "pypdf",
    "group": "Backend",
-   "pinned": "6.21.4",
-   "tested": "6.21.4",
+   "pinned": "7.4.2",
+   "tested": "7.4.2",
    "reviewed_latest": "7.4.2",
    "source": {
     "type": "pypi",
@@ -1199,13 +1199,6 @@
    "runtime": {
     "service": "backend",
     "python_package": "pypdf"
-   },
-   "deferred": {
-    "version": "7.4.2",
-    "reason": "Основная версия 7 выходит за действующий диапазон. Требуется проверка импорта документов и обезличивания текста.",
-    "issue": "DEP-22",
-    "recheck": "2027-01-15",
-    "plan": "Прогнать существующие тесты вложений и образцы PDF с кириллицей, шифрованием и ошибками структуры."
    }
   },
   {
