@@ -21,7 +21,7 @@ def _can(client, who: str, room: dict) -> bool:
     join = client.post(f"{API}/rooms/{room['id']}/join", json={})
     assert listed == (resolve.status_code == 200) == (join.status_code == 200), (who, listed, resolve.status_code, join.status_code)
     if not listed:   # закрытая комната существует: спокойная общая фраза, без причины
-        assert resolve.status_code == 403 and "Доступа к этой комнате нет" in resolve.json()["detail"]
+        assert resolve.status_code == 403 and resolve.json()["detail"] == "Нет доступа к этой комнате."
         assert join.status_code == 403 and join.json()["detail"]["code"] == "no_access", join.text
     return listed
 

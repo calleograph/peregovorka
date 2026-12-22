@@ -18,7 +18,7 @@
 
 | Компонент | Версия | Где задаётся |
 | --- | --- | --- |
-| LiveKit Server | **v1.13.10** (закреплён; `latest` в production не используется) | `.env`: `LIVEKIT_IMAGE_TAG` (выставляет `update.sh` из `compat.env`) |
+| LiveKit Server | **v1.14.1** (закреплён; `latest` в production не используется) | `.env`: `LIVEKIT_IMAGE_TAG` (выставляет `update.sh` из `compat.env`) |
 | livekit-client (браузер) | 2.23.0 | `frontend/package.json` (точно), `package-lock.json` |
 | @sapphi-red/web-noise-suppressor (RNNoise, браузер) | 0.4.1 | `frontend/package.json` (точно), лицензия MIT; RNNoise — BSD-3-Clause |
 | livekit (Python SDK, ASR) | 1.1.21 | `asr-service/requirements.txt` (`==1.1.21`) |

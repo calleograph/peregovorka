@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 
-from app.models import LiveQuestion, Meeting, Protocol
+from app.models import GuestParticipant, LiveQuestion, Meeting, Protocol
 from app.services.chat_files import REJECT_TEXT
 from app.services.settings import ChatFilesSettings
 
@@ -147,14 +148,21 @@ def test_auto_delivery_follows_only_the_room_and_reaches_consenting_guests(clien
     room2 = guest_room(client, moderators=LEADERS)
     set_delivery(client, room2, {"per_material": {"protocol": {"mode": "all", "users": []}}})
     mid2 = _join(client, "alice", room2["id"])["meeting_id"]
-    guest_join(client, room2["guest_token"], "Анна Смирнова", email="anna@example.org", materials_consent=True)
+    anna = guest_join(client, room2["guest_token"], "Анна Смирнова", email="anna@example.org", materials_consent=True).json()
     guest_join(client, room2["guest_token"], "Пётр Петров", email="petr@example.org")
-    call(client, lambda db: _add_protocol(db, mid2))
+    guest_join(client, room2["guest_token"], "Ирина Мимо", email="irina@example.org", materials_consent=True)   # зашла и сразу вышла
+
+    async def stayed(db):   # Анна посидела и послушала полчаса
+        m = await db.get(Meeting, uuid.UUID(mid2))
+        m.started_at -= timedelta(minutes=30)
+        (await db.get(GuestParticipant, uuid.UUID(anna["guest_id"]))).present_seconds = 1800
+        await _add_protocol(db, mid2)
+    call(client, stayed)
     login(client, "root")
     client.post(f"/api/v1/meetings/{mid2}/end")
     _drain(client)
     got = sorted(r["recipient"] for r in messages(client))
-    assert got == ["alice@corp.test", "anna@example.org"], "гость с согласием получает материалы, без согласия — нет"
+    assert got == ["alice@corp.test", "anna@example.org"], "гость с согласием получает материалы, без согласия или заглянувший на минуту — нет"
 
 
 async def _add_protocol(db, mid):

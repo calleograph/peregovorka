@@ -1,14 +1,14 @@
 {
  "schema": 1,
- "release": "0.93.0",
+ "release": "0.93.1",
  "reviewed_at": "2026-12-22",
  "components": [
   {
    "key": "livekit_server",
    "title": "LiveKit Server",
    "group": "Видеосвязь и телефония",
-   "pinned": "v1.13.10",
-   "tested": "v1.13.10",
+   "pinned": "v1.14.1",
+   "tested": "v1.14.1",
    "reviewed_latest": "v1.14.1",
    "source": {
     "type": "github-release",
@@ -18,7 +18,7 @@
     "registry": "hub",
     "repo": "livekit/livekit-server"
    },
-   "digest": "sha256:89ca9ce0791e18d6e03bf6e2c49ceb27e1c754eae8bd50c989386c1a5963791a",
+   "digest": "sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c",
    "locations": [
     {
      "type": "env",
@@ -59,14 +59,7 @@
     "regex": "(\\d+\\.\\d+\\.\\d+)",
     "critical": true
    },
-   "bundle": "livekit",
-   "deferred": {
-    "version": "v1.14.1",
-    "reason": "Переход на ветку 1.14 требует совместной проверки сервера, браузерного SDK, Egress и телефонии. Сохраняем проверенный комплект для звонков.",
-    "issue": "DEP-9",
-    "recheck": "2027-01-15",
-    "plan": "На стенде проверить комплект Server, SIP и SDK: звук, видео, показ экрана, смену сети и E2EE. Сверить deployment/compat.env."
-   }
+   "bundle": "livekit"
   },
   {
    "key": "livekit_sip",
@@ -74,7 +67,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "v1.20.0",
    "tested": "v1.20.0",
-   "reviewed_latest": "1.29.0",
+   "reviewed_latest": "1.30.0",
    "source": {
     "type": "docker",
     "registry": "hub",
@@ -109,8 +102,8 @@
    "bundle": "livekit",
    "digest": "sha256:e675638b7678eadb19d48c7a8865149d1b7c23a95b2e3c6fae173684d70c62fc",
    "deferred": {
-    "version": "1.29.0",
-    "reason": "Проверки регистрации на АТС и двустороннего звука с новой версией SIP ещё не проведены.",
+    "version": "1.30.0",
+    "reason": "Звонков через АТС на стенде нет: регистрацию на АТС, входящие и исходящие вызовы и звук в обе стороны с новой версией SIP проверить нельзя. Текущая v1.20.0 проверена с LiveKit Server v1.14.1 (запуск, транки, правило, исходящий вызов до таймаута, OPTIONS).",
     "issue": "DEP-7",
     "recheck": "2027-01-15",
     "plan": "Проверить транк, OPTIONS, входящие и исходящие вызовы, URI tel:, перевод вызова и звук в обе стороны на стенде с АТС."
@@ -1419,8 +1412,8 @@
    "key": "hls_js",
    "title": "hls.js (воспроизведение HLS в браузерах без встроенной поддержки: страница зрителя трансляции)",
    "group": "Frontend",
-   "pinned": "1.7.3",
-   "tested": "1.7.3",
+   "pinned": "1.7.5",
+   "tested": "1.7.5",
    "reviewed_latest": "1.7.5",
    "source": {
     "type": "npm",
@@ -1442,13 +1435,6 @@
    "runtime": {
     "how": "web-version-json",
     "name": "hls.js"
-   },
-   "deferred": {
-    "version": "1.7.5",
-    "reason": "Плеер участвует в воспроизведении трансляций. Проверка истории в Chromium не покрывает переключение качества и восстановление потока в WebKit.",
-    "issue": "DEP-16",
-    "recheck": "2027-01-15",
-    "plan": "Повторить старт, смену качества и восстановление HLS и LL-HLS в Chromium и WebKit."
    }
   },
   {

@@ -242,14 +242,15 @@ class Recipient:
     email: str
     name: str
     source: str            # leader | owner | organizer | participant | guest | viewer | user | manual
-    problem: str | None = None   # no_email | no_consent | invalid_email | domain_not_allowed
+    problem: str | None = None   # no_email | no_consent | short_visit | invalid_email | domain_not_allowed
 
     def public(self) -> dict:
         return {"email": self.email, "name": self.name, "source": self.source, "problem": self.problem}
 
 
 PROBLEM_TEXT = {"no_email": "в каталоге не указан адрес электронной почты", "no_consent": "гость не дал согласия получать материалы", "invalid_email": "адрес в каталоге некорректен",
-                "domain_not_allowed": "домен адреса не разрешён политикой отправки"}
+                "domain_not_allowed": "домен адреса не разрешён политикой отправки", "short_visit": "гость пробыл во встрече меньше 5 минут"}
+GUEST_MIN_STAY_S = 300
 
 
 ATT_CACHE_S = 600
@@ -333,10 +334,22 @@ class DeliveryService:
             guests = select(GuestParticipant).where(GuestParticipant.meeting_id == meeting.id).order_by(GuestParticipant.joined_at)
             if not r.get("all_guests"):
                 guests = guests.where(GuestParticipant.materials_consent.is_(True), GuestParticipant.email.is_not(None))
-            for g in (await db.execute(guests)).scalars():
+            rows = (await db.execute(guests)).scalars().all()
+            end = meeting.ended_at or utcnow()
+            # посидел и послушал: 5 минут, а во встрече короче 10 минут — половина её длительности; подключения одного адреса складываются
+            need = min(GUEST_MIN_STAY_S, (end - meeting.started_at).total_seconds() / 2)
+            stay: dict[str, float] = {}
+            for g in rows:
+                if g.email:
+                    now_s = (end - g.connected_at).total_seconds() if g.left_at is None and g.connected_at is not None else 0
+                    stay[g.email.lower()] = stay.get(g.email.lower(), 0) + (g.present_seconds or 0) + max(0, now_s)
+            for g in rows:
                 name = f"{g.display_name} (гость)"
-                if g.email and g.materials_consent:
+                if g.email and g.materials_consent and stay[g.email.lower()] >= need:
                     add(g.email, name, "guest")
+                elif g.email and g.materials_consent:
+                    if g.email.lower() not in out:
+                        out.setdefault(f"!guest:{g.display_name}", Recipient("", name, "guest", "short_visit"))
                 else:                                # ручная отправка: организатор видит гостя и может указать адрес сам; адрес без согласия не показывается
                     out.setdefault(f"!guest:{g.display_name}", Recipient("", name, "guest", "no_consent" if g.email else "no_email"))
             for v in (await db.execute(select(LiveViewer).join(Broadcast, Broadcast.id == LiveViewer.broadcast_id).where(

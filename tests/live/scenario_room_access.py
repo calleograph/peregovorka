@@ -54,7 +54,7 @@ async def main():
         await A.shot("footer-yours")
         await A.goto(f"/rooms/{room['slug']}", 3)
         card = await A.js("(()=>{const c=document.querySelector('.card.no-access');return c?{t:c.innerText,red:!!document.querySelector('.alert.error')}:null})()")
-        S.check("по ссылке на комнату — карточка «Нет доступа», без красной ошибки", card is not None and "Нет доступа" in card["t"] and "руководителю комнаты" in card["t"] and not card["red"], card)
+        S.check("по ссылке на комнату — короткая карточка «Нет доступа», без красной ошибки", card is not None and " ".join(card["t"].split()) == "Нет доступа К списку переговорок" and not card["red"], card)
         S.check("комнату alice не показывают: ни названия, ни причины", card is not None and room["name"] not in card["t"] and "запрет" not in card["t"].lower(), card)
         await A.shot("no-access")
         await A.goto(f"/?g={gid}", 0.2)

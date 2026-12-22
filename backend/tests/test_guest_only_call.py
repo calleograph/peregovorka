@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from sqlalchemy import update
 
-from app.models import GuestParticipant, utcnow
+from app.models import MEETING_LITE, GuestParticipant, Meeting, utcnow
 
 from .conftest import login
 from .test_collab_guests import ghead, guest_join, guest_room, started
@@ -101,3 +101,28 @@ def test_a_guest_the_call_reconnected_by_itself_keeps_the_chat(client, settings,
     assert _run(client, left_at) is None
     _as_guest(client)
     assert client.get(chat, headers=ghead(g)).status_code == 200
+
+
+def test_guest_call_time_adds_up_over_reconnects_and_a_removed_guest_loses_materials(client):
+    room = guest_room(client)
+    a = started(client, room)
+    g = guest_join(client, room["guest_token"], email="anna@example.org", materials_consent=True).json()
+    mid, gid = uuid.UUID(a["meeting_id"]), uuid.UUID(g["guest_id"])
+
+    async def session(app, db, minutes):              # подключился, пробыл N минут, связь пропала
+        await app.state.meetings.on_guest_joined(db, mid, gid)
+        if minutes:
+            await db.execute(update(GuestParticipant).where(GuestParticipant.id == gid).values(connected_at=utcnow() - timedelta(minutes=minutes)))
+            await db.commit()
+        await app.state.meetings.leave_guest(db, mid, gid)
+        return (await db.get(GuestParticipant, gid, populate_existing=True)).present_seconds
+    assert 179 <= _run(client, lambda app, db: session(app, db, 3)) <= 181
+    assert 179 <= _run(client, lambda app, db: session(app, db, 0)) <= 182, "короткое повторное подключение не засчитывает прошлое ещё раз"
+    assert 419 <= _run(client, lambda app, db: session(app, db, 4)) <= 423, "второе подключение прибавилось к первому"
+
+    async def remove(app, db):
+        await app.state.meetings.on_guest_joined(db, mid, gid)
+        m = await db.get(Meeting, mid, options=MEETING_LITE)
+        await app.state.meetings.kick_participant(db, m, g["identity"])
+        return (await db.get(GuestParticipant, gid, populate_existing=True)).materials_consent
+    assert _run(client, remove) is False, "удалённому руководителем гостю материалы не уходят"

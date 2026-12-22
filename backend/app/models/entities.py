@@ -445,6 +445,8 @@ class GuestParticipant(Base):
     # только с согласием гостя (materials_consent) и если рассылка включена в настройках комнаты
     email: Mapped[str | None] = mapped_column(String(254))
     materials_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    # сколько гость пробыл в звонке за прошлые подключения (текущее — от connected_at): материалы уходят только тому, кто посидел и послушал
+    present_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
 
     @property
     def is_phone(self) -> bool:

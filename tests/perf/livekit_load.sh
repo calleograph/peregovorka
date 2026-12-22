@@ -7,7 +7,7 @@
 # Генератор нагрузки и LiveKit на одной машине: результат — нижняя оценка (генератор отнимает процессор у сервера).
 set -uo pipefail
 OUT="${1:?каталог результатов}"; PLAN="${2:-presentation:100}"
-LK="${LK:-lk}"; IMG="${LIVEKIT_IMAGE:-livekit/livekit-server:v1.13.10}"; DUR="${DURATION:-60s}"
+LK="${LK:-lk}"; IMG="${LIVEKIT_IMAGE:-livekit/livekit-server:v1.14.1}"; DUR="${DURATION:-60s}"
 KEY=loadkey; SECRET=loadsecret-loadsecret-loadsecret-0123456789; URL=ws://127.0.0.1:7980
 mkdir -p "$OUT"
 docker rm -f lk-load >/dev/null 2>&1

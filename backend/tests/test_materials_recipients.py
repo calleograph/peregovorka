@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import select
 
@@ -31,11 +32,12 @@ def _set(client, room_id, **fields):
     client.portal.call(go)
 
 
-def _guest(client, mid, name, email=None, consent=False):
+def _guest(client, mid, name, email=None, consent=False, stay=600):
     async def go():
         async with client.app_obj.state.session_maker() as db:
             m = await db.get(Meeting, uuid.UUID(mid))
-            db.add(GuestParticipant(meeting_id=m.id, room_id=m.room_id, display_name=name, email=email, materials_consent=consent))
+            m.started_at = m.ended_at - timedelta(minutes=30)
+            db.add(GuestParticipant(meeting_id=m.id, room_id=m.room_id, display_name=name, email=email, materials_consent=consent, present_seconds=stay))
             await db.commit()
     client.portal.call(go)
 
@@ -123,7 +125,12 @@ def test_guests_are_shown_but_only_those_who_agreed_get_an_address(client):
     _guest(client, mid, "Гость Согласен", "ok@example.org", True)
     _guest(client, mid, "Гость Против", "no@example.org", False)
     _guest(client, mid, "Гость Без почты")
+    _guest(client, mid, "Гость Заглянул", "peek@example.org", True, stay=4 * 60)
+    _guest(client, mid, "Гость Дважды", "twice@example.org", True, stay=3 * 60)
+    _guest(client, mid, "Гость Дважды", "Twice@example.org", True, stay=3 * 60)    # переподключился из другого браузера: время складывается
     rows = {r["name"]: r for r in preview(client, mid)["recipients"]}
+    assert rows["Гость Заглянул (гость)"]["problem"] == "short_visit" and rows["Гость Заглянул (гость)"]["email"] == "", "меньше 5 минут — материалы не уходят"
+    assert rows["Гость Дважды (гость)"]["problem"] is None
     assert rows["Гость Согласен (гость)"]["email"] == "ok@example.org" and rows["Гость Согласен (гость)"]["problem"] is None
     assert rows["Гость Против (гость)"]["problem"] == "no_consent" and rows["Гость Против (гость)"]["email"] == "", "адрес без согласия не показывается"
     assert rows["Гость Без почты (гость)"]["problem"] == "no_email"

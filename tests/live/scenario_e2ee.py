@@ -34,7 +34,7 @@ async def probe(room_name: str, key: str | None, seconds: float = 8.0) -> tuple[
     def _sub(track, pub, part):
         if track.kind == rtc.TrackKind.KIND_AUDIO:
             tasks.append(asyncio.create_task(read(track)))
-    await room.connect("ws://127.0.0.1:7880", token, options=opts)
+    await room.connect(f"ws://127.0.0.1:{os.environ.get('LIVE_LK_PORT', '7880')}", token, options=opts)
     await asyncio.sleep(seconds)
     for t in tasks:
         t.cancel()
@@ -62,8 +62,8 @@ async def main():
         for c in (A, B):
             S.check(f"{c.label}: вошёл", await c.join())
         await asyncio.gather(*[c.wait_for("document.querySelectorAll('.tile').length>=2", 40) for c in (A, B)])
-        badge = await A.wait_for("(() => { const b = document.querySelector('.prot-badge'); return !!b && b.textContent.includes('Шифрование включено'); })()", 20)
-        S.check("индикатор: «Шифрование включено»", badge, await A.js("document.querySelector('.prot-badge')?.textContent"))
+        badge = await A.wait_for("(() => { const b = document.querySelector('.prot-badge.prot-red'); return !!b && b.textContent.includes('Шифрование') && (b.title || '').includes('включено'); })()", 20)
+        S.check("индикатор: «Шифрование» (подсказка — сквозное шифрование включено)", badge, await A.js("document.querySelector('.prot-badge')?.outerHTML"))
         S.check("камера Боба включена", await B.click_btn("Камера выкл."))
         await asyncio.sleep(5)
         sa, sb = await A.js(S.STATS), await B.js(S.STATS)

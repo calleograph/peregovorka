@@ -55,7 +55,7 @@
 | Надстройка Outlook | кнопка «Добавить конференцию», панель | Outlook (Windows, Web) | `frontend/public/outlook/` |
 
 Версии сторонних компонентов выпуска закреплены в `backend/app/components.json` (виден в «Администрирование → Обзор → Версии компонентов»).
-Основные: LiveKit Server v1.13.10 (минимально совместимая v1.13.7), livekit-client 2.23.0, Python 3.12, FastAPI 0.149, SQLAlchemy 2.1,
+Основные: LiveKit Server v1.14.1 (минимально совместимая v1.13.7), livekit-client 2.23.0, Python 3.12, FastAPI 0.149, SQLAlchemy 2.1,
 PostgreSQL 16, Redis 7, PyTorch 2.14 (CPU), GigaAM (закреплённый коммит), slovnet/navec/pymorphy3 (обезличивание), React 19, nginx 1.30, Node.js 24 (сборка).
 
 ## 3. Архитектура и взаимодействие

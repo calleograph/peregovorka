@@ -79,6 +79,14 @@ class JoinResult:
     floor: bool = False                # ему дано слово (презентационная комната)
 
 
+def guest_gone(g: GuestParticipant, now) -> None:
+    """Гость вышел из звонка: время подключения копится в present_seconds (порог материалов — mail_delivery)."""
+    if g.left_at is None:
+        if g.connected_at is not None:
+            g.present_seconds = (g.present_seconds or 0) + max(0, int((now - g.connected_at).total_seconds()))
+        g.left_at = now
+
+
 class MeetingService:
     def __init__(self, settings: Settings, redis: Redis, bridge: AsrBridge):
         self._s = settings
@@ -295,7 +303,7 @@ class MeetingService:
         if guest is None or guest.meeting_id != meeting_id:
             return
         if guest.left_at is None:
-            guest.left_at = utcnow()
+            guest_gone(guest, utcnow())
             await db.commit()
             await leave_reasons.mark(self._r, meeting_id, guest_identity(guest_id), "left")
             if not await self._quiet_presence(db, meeting_id, guest_identity(guest_id)):
@@ -314,7 +322,7 @@ class MeetingService:
             await self._r.set(f"guest:revoked:{g.id}", "1", ex=GUEST_REVOKE_TTL)
         guests = [g for g in everyone if g.left_at is None]
         for g in guests:
-            g.left_at = now
+            guest_gone(g, now)
         await db.commit()
         for g in guests:
             await remove_participant(self._s, meeting.livekit_room, guest_identity(g.id))
@@ -331,7 +339,8 @@ class MeetingService:
         if await self._r.exists(f"guest:revoked:{guest_id}"):   # ссылку отозвали, а выданный токен звонка ещё действует (до 5 минут)
             await remove_participant(self._s, meeting.livekit_room, guest_identity(guest_id))
             return
-        guest.connected_at = guest.connected_at or utcnow()
+        if guest.connected_at is None or guest.left_at is not None:   # новое подключение: прошлое уже учтено в present_seconds
+            guest.connected_at = utcnow()
         guest.left_at = None                 # вернулся после долгого обрыва (переподключение SDK без /rejoin): иначе через 2 минуты потерял бы чат и события
         meeting.empty_since = None
         await db.commit()
@@ -449,7 +458,7 @@ class MeetingService:
                 p.left_at = now
         for g in (await db.execute(select(GuestParticipant).where(
                 GuestParticipant.meeting_id == meeting.id, GuestParticipant.left_at.is_(None)))).scalars().all():
-            g.left_at = now
+            guest_gone(g, now)
         await db.commit()
         if online:  # кто был в комнате в момент завершения, остаётся «на странице встречи» и может сформировать протокол
             minutes = 120
@@ -560,7 +569,7 @@ class MeetingService:
                 if g.livekit_identity in present:
                     g.connected_at = g.connected_at or now
                 elif g.connected_at is not None or now - g.joined_at > connect_deadline:
-                    g.left_at = now
+                    guest_gone(g, now)
             await db.commit()
             await self._update_emptiness(db, meeting.id)
             await db.refresh(meeting)
@@ -798,7 +807,8 @@ class MeetingService:
             g = await db.get(GuestParticipant, ref)
             await self._r.set(f"guest:revoked:{ref}", "1", ex=GUEST_REVOKE_TTL)
             if g is not None:
-                g.left_at = utcnow()
+                guest_gone(g, utcnow())
+                g.materials_consent = False     # удалённому руководителем гостю материалы встречи не уходят
                 await db.commit()
                 for mark in self._guest_marks(meeting.id, g.ip, g.display_name, await self._r.get(f"guest:device:{ref}") or ""):
                     await self._r.set(mark, "1", ex=GUEST_REVOKE_TTL)
