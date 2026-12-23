@@ -17,6 +17,11 @@
    (только для тестового браузера, открывающего локальный стенд).
 Между запусками состояние встречи остаётся в памяти backend — перезапускайте стенд для чистого прогона.
 
+## Снимки для README и вики
+`tests/live/shots.py` снимает три иллюстрации README (`docs/img`, 1600×900) и иллюстрации вики (`wiki/images`, не шире 1280 и не больше 300 КБ). Стенд — свежий, с `LIVE_SHOWCASE=1 LIVE_MOCK_LLM=1 LIVE_SEED_MEMORY=1 LIVE_FAKE_EGRESS=1 LIVE_APP_PUBLIC_URL=https://meet.example.org`:
+`LIVE_SHOWCASE` даёт людям в каталоге обычные имена и описания комнатам и убирает подставные «идущие встречи», а `LIVE_EGRESS_POSTER=<png>` — картинку для подставной видеозаписи и эфира (без неё — испытательная таблица ffmpeg).
+Камеры участников — силуэты, имена устройств — обычные, адрес в ссылках — `meet.example.org`. Запуск: `python tests/live/shots.py` (все снимки), `python tests/live/shots.py room-devices readme/room.png` — только названные; `SHOTS_OUT=<каталог>` — пробный прогон мимо репозитория.
+
 ## Хранилища и резервные копии
 `tests/live/storage/` на тестовом экземпляре рядом с настоящим Samba: `run_migration.py` (локальный том ↔ SMB, обрыв, перезапуск backend), `stream_load.py` (сотни открытых записей), `restore_clean.sh` (полный набор на чистом экземпляре), `run_backup_move.py` (копия настроек на новом хранилище). `tests/live/egress/run_two_broadcasts.py` — два эфира подряд на настоящем Egress. `tests/live/volumes/swap_race.sh` — подмена пути при монтировании.
 

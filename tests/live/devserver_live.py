@@ -42,16 +42,30 @@ if os.environ.get("LIVE_FAKE_EGRESS") == "1":        # вместо LiveKit Egre
     from livekit.protocol import egress as _eg
     os.environ["VIDEO_EGRESS_OUT"] = os.path.join(DATA, "recordings")
     class _FakeEgress:
-        def __init__(self): self.jobs = {}; self.n = 0
+        def __init__(self): self.jobs = {}; self.n = 0; self.hls = {}
         async def start(self, req):
-            self.n += 1; eid = f"EG_stand{self.n}"; self.jobs[eid] = req.outputs[0].file.filepath
+            self.n += 1; eid = f"EG_stand{self.n}"
+            self.jobs[eid] = next((o.file.filepath for o in req.outputs if o.HasField("file")), "")
+            seg = next((o.segments for o in req.outputs if o.HasField("segments")), None)
+            if seg is not None:                       # эфир: живой HLS из снимка встречи (страница зрителя играет его через /hls/ ниже)
+                d = str(app.state.live.live_dir()) + os.path.dirname(seg.live_playlist_name)[len(app.state.live.egress_dir()):]
+                os.makedirs(d, exist_ok=True)
+                poster = os.environ.get("LIVE_EGRESS_POSTER", "")
+                video = ["-re", "-loop", "1", "-framerate", "30", "-i", poster] if os.path.isfile(poster) else ["-re", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30"]
+                self.hls[eid] = _sp.Popen(["/usr/bin/ffmpeg", "-y", "-loglevel", "error", *video, "-f", "lavfi", "-i", "sine=frequency=440", "-vf", "scale=1280:720",
+                                           "-c:v", "libx264", "-preset", "veryfast", "-g", "60", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "hls", "-hls_time", "2",
+                                           "-hls_list_size", "6", "-hls_flags", "delete_segments", "-hls_segment_filename", f"{d}/seg%05d.ts", f"{d}/index.m3u8"])
             return _eg.EgressInfo(egress_id=eid, status=_eg.EgressStatus.EGRESS_ACTIVE)
         async def stop(self, egress_id):
+            if egress_id in self.hls:
+                self.hls.pop(egress_id).terminate()
             path = self.jobs.pop(egress_id, None)
             if path:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                _sp.run(["/usr/bin/ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440",
-                         "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", path], check=True)
+                poster = os.environ.get("LIVE_EGRESS_POSTER", "")          # снимок встречи вместо испытательной таблицы (tests/live/shots.py)
+                video = ["-loop", "1", "-framerate", "30", "-i", poster] if os.path.isfile(poster) else ["-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30"]
+                _sp.run(["/usr/bin/ffmpeg", "-y", "-loglevel", "error", *video, "-f", "lavfi", "-i", "sine=frequency=440",
+                         "-t", "6", "-vf", "scale=1280:720", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", path], check=True)
                 info = _eg.EgressInfo(egress_id=egress_id, status=_eg.EgressStatus.EGRESS_COMPLETE)
                 info.file_results.add(duration=6_000_000_000, size=os.path.getsize(path))
                 async def _later():
@@ -60,10 +74,23 @@ if os.environ.get("LIVE_FAKE_EGRESS") == "1":        # вместо LiveKit Egre
                         await app.state.video.on_egress_event(db, _types.SimpleNamespace(event="egress_ended", egress_info=info))
                 _aio.get_running_loop().create_task(_later())
             return _eg.EgressInfo(egress_id=egress_id, status=_eg.EgressStatus.EGRESS_ENDING)
-        async def get(self, egress_id): return None
+        async def get(self, egress_id):          # идущая запись — «активна»: иначе сверка (reconcile) через минуту закрывает её как потерянную
+            return _eg.EgressInfo(egress_id=egress_id, status=_eg.EgressStatus.EGRESS_ACTIVE) if egress_id in self.jobs else None
+        async def recorder_present(self, room_name, egress_id): return None
         async def probe(self): return None
+        async def probe_livekit(self): return None          # связь с сервером звонков: на стенде LiveKit свой, проверять нечего
     from app.services import video_rec as _vr
     _vr.EgressApi = lambda settings: _FakeEgress()        # VideoRecorder берёт EgressApi при создании (при запуске приложения)
+    from fastapi.responses import FileResponse as _File
+
+    @app.get("/hls/{acc}/{exp}/{sig}/{name}")
+    async def _dev_hls(acc: str, exp: str, sig: str, name: str):
+        """Только для стенда: вместо nginx контейнера web — файлы эфира по ссылке доступа acc/<доступ> (подпись не проверяется; vite: DEV_HLS_URL=адрес backend)."""
+        f = app.state.live.live_dir() / "acc" / acc / name
+        if "/" in name or ".." in name or not f.is_file():
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404)
+        return _File(f, media_type="application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t", headers={"Cache-Control": "no-store"})
 # Только для стенда: подсунуть реплику стенограммы (вместо ASR) — так проверяются стенограмма, история и протоколы без распознавания речи
 from fastapi import Body
 @app.post("/__dev/segment")
@@ -246,6 +273,11 @@ eng = sa.create_engine(f"sqlite:///{DATA}/dev.db")
 Base.metadata.create_all(eng)
 FAM = ["Иванов", "Петрова", "Сидоренко", "Морозов", "Соколова", "Кузнецов", "Лебедева", "Орлов", "Крылова", "Мартынов"]
 NAM = ["Алексей", "Ирина", "Дмитрий", "Екатерина", "Сергей", "Мария", "Андрей", "Ольга", "Павел", "Наталья"]
+# LIVE_SHOWCASE=1 — стенд для снимков README и вики (tests/live/shots.py): обычные имена без номеров, без «идущих» встреч без участников и без технических описаний комнат
+SHOW = os.environ.get("LIVE_SHOWCASE") == "1"
+SHOW_LAT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщыэюя", "a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch y e yu ya".split()))
+SHOW_NAMES = (["Алексей", "Дмитрий", "Сергей", "Андрей", "Павел", "Игорь", "Олег", "Михаил", "Роман", "Виктор"], ["Иванов", "Сидоренко", "Морозов", "Кузнецов", "Орлов", "Белов", "Захаров"],
+              ["Ирина", "Екатерина", "Мария", "Ольга", "Наталья", "Анна", "Елена", "Татьяна", "Юлия", "Светлана"], ["Петрова", "Соколова", "Лебедева", "Смирнова", "Волкова", "Зайцева", "Павлова"])
 if os.environ.get("LIVE_CLEAN") != "1":          # LIVE_CLEAN=1 — «чистая установка»: ни комнат, ни пользователей, ни встреч (проверка восстановления конфигурации)
     from PIL import Image
     import io
@@ -259,7 +291,11 @@ if os.environ.get("LIVE_CLEAN") != "1":          # LIVE_CLEAN=1 — «чиста
         people = []
         for i in range(130):
             name = f"{FAM[i % 10]} {NAM[(i // 10) % 10]} {i}" if i % 17 else f"Верещагина-Подгорная Александра Константиновна-Мария {i}"
-            u = User(ad_guid=str(uuid.uuid4()), sam_account_name=f"u{i}", display_name=name, is_active=True)
+            if SHOW:
+                first, last = SHOW_NAMES[2 * (i % 2)], SHOW_NAMES[2 * (i % 2) + 1]
+                name = f"{first[i // 2 % 10]} {last[i // 2 % 7]}"          # 10 и 7 взаимно просты: пары не повторяются до 140 человек
+            login = "".join(SHOW_LAT.get(ch, ch) for ch in name.replace(" ", ".").lower()) if SHOW else f"u{i}"
+            u = User(ad_guid=str(uuid.uuid4()), sam_account_name=login, display_name=name, is_active=True)
             db.add(u)
             people.append(u)
         db.flush()
@@ -277,6 +313,10 @@ if os.environ.get("LIVE_CLEAN") != "1":          # LIVE_CLEAN=1 — «чиста
             ("support", "Поддержка", "Разбор обращений", {}, 0), ("arch", "Архитектура", None, {}, 0), ("mkt", "Маркетинг", None, {}, 0),
         ]
         rooms = []
+        if SHOW:
+            about = {"stage": "Выступления руководства для всех сотрудников", "arch": "Архитектурный совет и разбор технических решений", "sales": "Встречи с клиентами и партнёрами",
+                     "legal": "Согласование договоров", "pm": "Статусы проектов и планирование", "mkt": "Кампании и исследования рынка"}
+            specs = [(s, {"hr": "HR и подбор персонала", "stage": "Обращение руководства"}.get(s, n), about.get(s, d), e, 0) for s, n, d, e, _ in specs]
         for slug, name, desc, extra, live_n in specs:
             r = Room(slug=slug, name=name, description=desc, **extra)
             r.acl = [RoomAcl(subject_type="group", subject_ref=STAFF_GROUP)]
