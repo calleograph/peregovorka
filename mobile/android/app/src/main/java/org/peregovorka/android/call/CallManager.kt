@@ -1,7 +1,9 @@
 package org.peregovorka.android.call
 
 import android.app.Application
+import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.e2ee.E2EEOptions
@@ -310,6 +312,9 @@ class CallManager(private val app: Application) {
                 adaptiveStream = true, dynacast = true,
                 e2eeOptions = join.e2ee?.takeIf { it.key.isNotEmpty() }?.let { E2EEOptions(keyProvider = BaseKeyProvider().also { kp -> kp.setSharedKey(it.key) }) },
             ),
+            // Без прогрева микрофона: прогретый поток записи отдаёт звук в WebRTC раньше, чем InitRecording запишет размер буфера, — процесс падает
+            // (SIGABRT «span index out of range» в AudioRecordJava, livekit/client-sdk-android#1056). Цена — звук после включения микрофона на доли секунды позже.
+            overrides = LiveKitOverrides(audioOptions = AudioOptions(disableAudioPrewarming = true)),
         )
         room = r
         roomJobs += scope.launch { r.events.events.collect { if (room === r) onEvent(it) } }
