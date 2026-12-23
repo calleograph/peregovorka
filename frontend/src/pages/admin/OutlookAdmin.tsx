@@ -7,6 +7,16 @@ import { fmtDate } from "./common";
 import InfoTip from "../../components/InfoTip";
 
 const mark = (ok: boolean | null) => (ok === true ? "✓" : ok === false ? "✗" : "•");
+
+/** Проверка внешнего адреса из браузера рабочего места — тем же путём, что у людей. Только со страницы того же адреса: иначе браузер не покажет код ответа. */
+export async function browserProbe(url: string, origin = window.location.origin): Promise<{ ok: boolean | null; text: string }> {
+  const target = new URL(url, origin).origin;
+  if (target !== origin) return { ok: null, text: `Из браузера не проверено: откройте администрирование по адресу ${target}.` };
+  try {
+    const r = await fetch(url, { cache: "no-store" });
+    return r.ok ? { ok: true, text: "Из этого браузера адрес открывается." } : { ok: false, text: `Из этого браузера: HTTP ${r.status}.` };
+  } catch { return { ok: false, text: "Из этого браузера адрес не открылся." }; }
+}
 const STATE: Record<string, string> = { waiting: "ждёт начала", open: "вход открыт", live: "идёт", ended: "завершена", cancelled: "отменена" };
 
 /**
@@ -30,10 +40,16 @@ export default function OutlookAdmin() {
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
   const [clientNote, setClientNote] = useState("");
+  const [browser, setBrowser] = useState<Record<string, { ok: boolean | null; text: string }>>({});
 
   const check = useCallback(async () => {
-    setChecking(true); setErr("");
-    try { setChecks((await api.admin.outlookStatus()).checks); } catch (e) { setErr((e as ApiError).message); }
+    setChecking(true); setErr(""); setBrowser({});
+    try {
+      const list = (await api.admin.outlookStatus()).checks;
+      setChecks(list);
+      const probes = list.filter((c) => c.client_check);
+      if (probes.length) setBrowser(Object.fromEntries(await Promise.all(probes.map(async (c) => [c.key, await browserProbe(c.client_check!)] as const))));
+    } catch (e) { setErr((e as ApiError).message); }
     setChecking(false);
   }, []);
   /** Проверка «с клиентской стороны»: браузер сам проверяет цепочку и имя сервера по системному доверию; сертификат при этом никуда не загружается и ничем не подменяется. */
@@ -83,16 +99,16 @@ export default function OutlookAdmin() {
           <button className="btn mini" disabled={checking} onClick={() => void check()}>{checking ? "Проверка…" : "Проверить заново"}</button></div>
         {!checks ? <p className="muted">Проверяем…</p> : (
           <ul className="stage-list" aria-label="Результаты проверок">
-            {checks.map((c) => (
-              <li key={c.key} className={c.ok === false ? "bad" : c.ok === null ? "skip" : "ok"}>
-                <span className="stage-mark" aria-hidden>{mark(c.ok)}</span>
-                <span><b>{c.title}.</b> {c.message}
+            {checks.map((c) => { const ok = browser[c.key]?.ok ?? c.ok; return (
+              <li key={c.key} className={ok === false ? "bad" : ok === null ? "skip" : "ok"}>
+                <span className="stage-mark" aria-hidden>{mark(ok)}</span>
+                <span><b>{c.title}.</b> {c.message}{browser[c.key] && <> <b>{browser[c.key].text}</b></>}
                   {c.tls && (
                     <div className="muted small">Адрес: {c.tls.host}:{c.tls.port}{c.tls.issuer ? ` · издатель: ${c.tls.issuer}` : ""}{c.tls.not_after ? ` · действует до ${fmtDate(c.tls.not_after)}` : ""}{c.tls.days_left != null ? ` (осталось дней: ${c.tls.days_left})` : ""}
                       {c.tls.chain_complete === false && <> · цепочка, отдаваемая устройством, неполная</>}
                       {c.tls.fix && <div><b>Где исправлять:</b> {c.tls.fix.text}</div>}
                       {c.tls.has_fullchain && <div><a href="/api/v1/outlook/tls/fullchain.pem" download>Скачать fullchain.pem</a> (сертификат сайта + найденные промежуточные, без корня) — установите его на устройстве, где завершается HTTPS</div>}
-                      {(c.ok !== true) && <> · <button className="btn mini" onClick={() => void clientCheck(c.tls!.client_check_url)}>Проверить с этого компьютера</button></>}</div>)}</span></li>))}
+                      {(c.ok !== true) && <> · <button className="btn mini" onClick={() => void clientCheck(c.tls!.client_check_url)}>Проверить с этого компьютера</button></>}</div>)}</span></li>); })}
           </ul>)}
         {clientNote && <div className="alert info" role="status">{clientNote}</div>}
       </div>

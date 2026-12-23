@@ -123,14 +123,20 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
         add("api_internal", "API внутри приложения", internal["ok"], internal["message"])
         if web["code"] not in ("dns", "skip", "network", "timeout", "refused"):
             add("api_web", "API через web-контейнер", web["ok"], "Маршрут web → backend внутри Docker: " + web["message"])
-        if pub["ok"] is not None or pub["code"] == "forbidden":
+        # WAF или прокси отклоняет обращения сервера к собственному внешнему адресу (HTTP 403), а приложение работает: решает проверка из браузера
+        self_blocked = pub["code"] == "forbidden" and internal["ok"] is True
+        if self_blocked:
+            add("api", "API надстройки (публичный адрес)", None, "С самого сервера запрос к внешнему адресу отклонён (HTTP 403): так WAF или прокси отвечает "
+                "на обращения сервера к самому себе, а приложение работает (см. «API внутри приложения»). Для рабочих мест решает проверка из браузера.")
+            checks[-1]["client_check"] = f"{base}/api/v1/outlook/config"
+        elif pub["ok"] is not None or pub["code"] == "forbidden":
             add("api", "API надстройки (публичный адрес)", pub["ok"], pub["message"])
         else:
             inside_ok = internal["ok"] is True
             add("api", "API надстройки (публичный адрес)", None, pub["message"] + (" Приложение при этом работает (см. «API внутри приложения») — это особенность внутренней маршрутизации, а не отказ надстройки: "
                 "доступность клиентам проверьте кнопкой «Проверить с этого компьютера»." if inside_ok else ""))
         bad: list[str] = []
-        unreachable_files = pub["code"] in ("dns", "refused", "timeout", "network", "tls_untrusted")
+        unreachable_files = self_blocked or pub["code"] in ("dns", "refused", "timeout", "network", "tls_untrusted")
         files_base = base if not unreachable_files else "http://web:8080"
         try:
             async with httpx.AsyncClient(transport=transport, verify=verify, timeout=httpx.Timeout(8.0, connect=5.0), follow_redirects=False) as c:
@@ -141,6 +147,8 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
                 local = await _officejs_local(c, files_base)
             add("files", "Файлы надстройки", not bad if not bad else False, ("Страницы и значки надстройки доступны" + (" (проверено внутри Docker: публичный адрес с сервера недоступен)." if unreachable_files else " по адресу сервера."))
                 if not bad else "Недоступны: " + "; ".join(bad) + ". Проверьте обратный прокси (путь /outlook/).")
+            if unreachable_files and not bad:
+                checks[-1]["client_check"] = f"{base}{ASSETS[0]}"
             add("officejs", "Библиотека Microsoft Office.js", *_officejs_verdict(cfg.officejs_source, local))
         except httpx.HTTPError as exc:
             code, text = od.connect_failure(exc)

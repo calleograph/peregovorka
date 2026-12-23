@@ -254,7 +254,7 @@ async def setup_run_check(request: Request, su: SessionUser = Depends(require_ad
     """Запустить проверку состояния заново (публичный адрес и TLS, звонки, порты, каталог, распознавание, языковая модель, диск, ключ) и сохранить результат."""
     setup = await request.app.state.settings_svc.get(db, "setup")
     steps = await setup_check.config_steps(request.app, db)
-    last = await setup_check.run_and_store(request.app, db)
+    last = await setup_check.run_and_store(request.app, db, request.headers.get("origin"))
     summary = setup_check.summarize(steps, last["checks"])
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="setup.check", target_type="system", target_id="setup",
                       ip=client_ip(request), details={k: summary[k] for k in ("ok", "warn", "fail", "todo", "total")})

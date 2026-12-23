@@ -88,3 +88,24 @@ def test_public_api_docs_open_without_login_and_do_not_list_admin_methods(tmp_pa
         assert not any("/admin/" in p for p in spec["paths"]) and "/api/v1/outlook/token" not in spec["paths"]
         # описание не даёт доступа: методы по-прежнему требуют ключ
         assert c.get("/api/public/v1/meetings").status_code in (401, 403, 503)
+
+
+def test_waf_blocking_the_server_from_its_own_address_is_not_a_failure(tmp_path, directory):
+    """WAF отвечает 403 на обращения сервера к собственному внешнему адресу, клиентов пускает. API и файлы надстройки — без «✗»: файлы
+    проверяются внутри Docker, а у обоих пунктов есть адрес для проверки из браузера рабочего места."""
+    from .conftest import make_settings, running_app
+
+    def net(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "meet.example.org":
+            return httpx.Response(403, text="Forbidden by policy")
+        return httpx.Response(200, json={}) if req.url.path.startswith("/api/") else httpx.Response(200, text="ok")
+
+    with running_app(make_settings(tmp_path, **PUB), directory, transports={"outlook": httpx.MockTransport(net)}) as c:
+        login(c, "root")
+        assert c.put("/api/v1/admin/settings/outlook", json={"enabled": True}).status_code == 200
+        checks = {x["key"]: x for x in c.get("/api/v1/admin/outlook/status").json()["checks"]}
+        assert checks["api_internal"]["ok"] is True
+        assert checks["api"]["ok"] is None and "WAF" in checks["api"]["message"]
+        assert checks["api"]["client_check"] == "https://meet.example.org/api/v1/outlook/config"
+        assert checks["files"]["ok"] is True and "внутри Docker" in checks["files"]["message"]
+        assert checks["files"]["client_check"] == "https://meet.example.org/outlook/taskpane.html"

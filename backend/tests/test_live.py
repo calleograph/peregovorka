@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -514,7 +515,8 @@ def test_wrong_viewer_passwords_are_throttled_and_logged_without_the_password(lv
     assert access(lv, token, password="zritel-2026").status_code == 429, "даже верный пароль — после блокировки адреса"
     login(lv, "root")
     rows = lv.get("/api/v1/admin/audit?limit=50").json() if lv.get("/api/v1/admin/audit?limit=1").status_code == 200 else []
-    assert "bad-" not in str(rows) and "zritel-2026" not in str(rows)
+    # «bad-N» не после шестнадцатеричной цифры: случайный UUID комнаты бывает вида «…fbad-45a0…»
+    assert not re.search(r"(?<![0-9a-f])bad-\d", str(rows)) and "zritel-2026" not in str(rows)
 
 
 def test_viewer_and_speaker_passwords_must_differ_in_both_directions(lv):

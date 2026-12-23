@@ -295,7 +295,7 @@ sudo scripts/backup.sh --full
 
 **Windows 10, 11 (x64).**
 
-1. Скачайте `Peregovorka-Setup-<версия>.exe` со страницы выпуска. Ссылка в [README](../README.md#windows-и-linux). Для компьютеров организации есть MSI: [Как развернуть приложение Windows в организации](https://github.com/calleograph/peregovorka/wiki/Как-развернуть-приложение-Windows-в-организации).
+1. Скачайте `Peregovorka-Setup-<версия>.exe` со страницы выпуска. Ссылка в [README](../README.md#windows-linux-и-macos). Для компьютеров организации есть MSI: [Как развернуть приложение Windows в организации](https://github.com/calleograph/peregovorka/wiki/Как-развернуть-приложение-Windows-в-организации).
 2. Запустите установщик. Он пока не подписан сертификатом издателя: если появится SmartScreen, нажмите **Подробнее → Выполнить в любом случае**.
 3. Введите адрес сервера и войдите.
 

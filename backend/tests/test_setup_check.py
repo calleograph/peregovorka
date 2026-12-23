@@ -114,6 +114,88 @@ def test_403_from_a_waf_in_front_of_the_public_address_is_named_as_such(monkeypa
     ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": {"ok": False, "status": 403, "stage": "ws", "hint": "доступ запрещён"}}}
     items = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}
     assert items["livekit"]["status"] == "ok"
-    assert items["livekit_public"]["status"] == "fail" and "WAF" in items["livekit_public"]["detail"]
+    assert items["livekit_public"]["status"] == "warn" and "WAF" in items["livekit_public"]["detail"] and "пробную встречу" in items["livekit_public"]["detail"]
     ctx["lk"]["rtc_ws_internal"]["ok"] = False                  # сам LiveKit не отвечает — причина не в WAF
-    assert "WAF" not in {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]["detail"]
+    pub = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]
+    assert pub["status"] == "fail" and "WAF" not in pub["detail"]
+
+
+def test_server_blocked_from_its_own_address_is_ok_when_people_reach_it(monkeypatch):
+    """WAF пускает к внешнему адресу всех, кроме самого сервера. Сбоя нет, если адрес работает у людей: администратор открыл проверку по этому адресу,
+    участники подключались к звонкам. Без таких доказательств — «внимание» с понятным следующим шагом, а не «сбой»."""
+    import datetime
+
+    import httpx
+    from types import SimpleNamespace
+
+    real = httpx.AsyncClient
+    app = SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(app_public_url="https://meet.example.org")))
+    def no_loop(req):                                         # как настоящий httpx: исходная причина — в __cause__
+        try:
+            raise TimeoutError("timed out")
+        except TimeoutError as exc:
+            raise httpx.ConnectTimeout("timed out", request=req) from exc
+
+    for answer in (lambda req: httpx.Response(403), no_loop):
+        monkeypatch.setattr(sc.httpx, "AsyncClient", lambda answer=answer, **kw: real(transport=httpx.MockTransport(answer), **kw))
+        (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://MEET.example.org:443"}))
+        assert r["status"] == "ok" and "в вашем браузере" in r["detail"], r
+        (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://192.0.2.10"}))      # открыто по IP: браузер этот адрес не проверял
+        assert r["status"] == "warn" and "Откройте администрирование по адресу https://meet.example.org" in r["detail"], r
+    monkeypatch.setattr(sc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda req: httpx.Response(502)), **kw))
+    (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://meet.example.org"}))
+    assert r["status"] == "warn", "502 от прокси — не особенность сети, а сбой: браузер администратора его не отменяет"
+
+    hour_ago = sc.utcnow() - datetime.timedelta(hours=3)
+    for pub in ({"ok": False, "status": 403, "stage": "auth"}, {"ok": False, "status": None, "stage": "tcp", "hint": "нет ответа"}):
+        ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": pub}, "last_call": hour_ago}
+        item = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]
+        assert item["status"] == "ok" and "3 ч назад" in item["detail"], item
+    ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": {"ok": False, "stage": "tls", "hint": "сертификат истёк"}}, "last_call": hour_ago}
+    assert {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]["status"] == "fail", "сертификат — не особенность сети"
+
+
+def test_the_check_counts_calls_of_the_last_week_and_the_page_address(client):
+    """Сквозь API: Origin запроса проверки доходит до проверок, подключение к звонку старше недели не засчитывается."""
+    import datetime
+
+    from app.models import Meeting, MeetingParticipant, Room, User
+
+    async def last():
+        async with client.app_obj.state.session_maker() as db:
+            return await sc.last_call(db)
+
+    async def add(days: float):
+        async with client.app_obj.state.session_maker() as db:
+            room = Room(slug=f"r-{days}", name="Переговорка")
+            db.add(room)
+            await db.flush()
+            m = Meeting(room_id=room.id, livekit_room=f"m-{room.id.hex}")
+            db.add(m)
+            user = (await db.execute(sc.select(User))).scalars().first()
+            await db.flush()
+            db.add(MeetingParticipant(meeting_id=m.id, user_id=user.id, connected_at=sc.utcnow() - datetime.timedelta(days=days)))
+            await db.commit()
+
+    login(client, "root")
+    assert client.portal.call(last) is None
+    client.portal.call(add, 9)
+    assert client.portal.call(last) is None, "подключение старше недели — не доказательство"
+    client.portal.call(add, 1)
+    got = client.portal.call(last)
+    assert got is not None and (sc.utcnow() - got).days == 1
+    seen = {}
+    real = sc.run_health
+
+    async def spy(app, db, origin=None):
+        seen["origin"] = origin
+        return await real(app, db, origin)
+
+    import pytest
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sc, "run_health", spy)
+    try:
+        assert client.post(f"{ADM}/setup/check", headers={"Origin": "http://testserver"}).status_code == 200
+    finally:
+        mp.undo()
+    assert seen["origin"] == "http://testserver"

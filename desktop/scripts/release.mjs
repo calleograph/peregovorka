@@ -37,7 +37,7 @@ const block = [
   `**Версия ${version}** · [страница выпуска](${repo}/releases/tag/${tag}) · [контрольные суммы](${rel}/SHA256SUMS.txt)`, "",
   `- **[Peregovorka-Setup-${version}.exe](${rel}/Peregovorka-Setup-${version}.exe)** — установка для себя, без прав администратора`,
   `- **[Peregovorka-${version}-x64.msi](${rel}/Peregovorka-${version}-x64.msi)** — для развёртывания в организации (групповые политики)`,
-  `- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — \`curl -fsSL https://calleograph.github.io/peregovorka-apt/install.sh | sudo sh\`, обновления через \`apt upgrade\`; или пакет [peregovorka_${version}_amd64.deb](${rel}/peregovorka_${version}_amd64.deb)`,
+  `- **Linux** (Ubuntu 22.04/24.04, Debian 12/13): [репозиторий APT](https://calleograph.github.io/peregovorka-apt/) — новые версии приходят вместе с обновлениями системы; или пакет [peregovorka_${version}_amd64.deb](${rel}/peregovorka_${version}_amd64.deb)`,
   `- **macOS**: [Peregovorka-${version}-mac-arm64.dmg](${rel}/Peregovorka-${version}-mac-arm64.dmg) — Mac с процессором Apple, [Peregovorka-${version}-mac-x64.dmg](${rel}/Peregovorka-${version}-mac-x64.dmg) — Mac с Intel; первый запуск и разрешения — [вики](${repo}/wiki/Как-установить-приложение-для-macOS)`, "",
 ].join("\n");
 const rm = readFileSync(readme, "utf8");

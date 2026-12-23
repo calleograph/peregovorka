@@ -550,7 +550,7 @@ export interface OutlookCenterInfo {
          chain?: { role: string; subject: string; issuer: string; not_after: string; sha256: string }[] } | null;
   downloads: { chain: boolean; fullchain: boolean };
 }
-export interface OutlookCheck { key: string; title: string; ok: boolean | null; message: string; tls?: OutlookTls & { chain_complete?: boolean | null; has_fullchain?: boolean; fix?: { where: string; text: string } | null } }
+export interface OutlookCheck { key: string; title: string; ok: boolean | null; message: string; /** адрес для проверки из браузера: с сервера внешний адрес недоступен */ client_check?: string; tls?: OutlookTls & { chain_complete?: boolean | null; has_fullchain?: boolean; fix?: { where: string; text: string } | null } }
 export interface OutlookConference {
   id: string; name: string; organizer: string | null; organizer_email: string | null; start: string; end: string; recurring: boolean; state: string; url: string;
   sync_state: string | null; sync_error: string | null; synced_at: string | null; tracked: boolean; created_at: string;
