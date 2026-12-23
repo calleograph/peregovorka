@@ -2,9 +2,10 @@
 
 Проверяется в настоящем Chromium с настоящим LiveKit: компьютер и «телефон» (подмена User-Agent) одной учётной записи входят в одну комнату и не вытесняют друг друга; у устройств разные подписи;
 показ экрана с компьютера виден и телефону; выход телефона не выводит компьютер из встречи; перезагрузка страницы компьютера не создаёт лишних подключений; при пяти сеансах шестой вход через
-интерфейс предлагает завершить один из них и не трогает остальные; «Активные устройства» в личном кабинете. Не проверяется: настоящий телефон (используется подмена UA и мышь вместо касаний).
+интерфейс предлагает завершить один из них и не трогает остальные; «Активные устройства» в личном кабинете; браузер, закрытый без выхода, не оставляет вход с другого устройства
+без микрофона. Не проверяется: настоящий телефон (используется подмена UA и мышь вместо касаний).
 """
-import asyncio, json, os, sys
+import asyncio, json, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smoke_room as S
 
@@ -17,6 +18,7 @@ navigator.mediaDevices.getDisplayMedia = async function () {
 };
 """
 PHONE = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+MIC_ON = "[...document.querySelectorAll('button')].some(b => b.getAttribute('aria-label') === 'Микрофон') && window.__pcs.some(pc => pc.getSenders().some(s => s.track && s.track.kind === 'audio' && s.track.readyState === 'live'))"
 TITLES = "[...document.querySelectorAll('.tile')].map(t => t.getAttribute('title') || '')"
 LOGIN = "(async () => { const r = await fetch('/api/v1/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({login: %r, password: %r})}); return r.status; })()"
 
@@ -30,6 +32,7 @@ async def main():
     PH = S.Client("phone", "alice", "alice-pass", 9496)
     BOB = S.Client("bob", "bob", "bob-pass", 9497)
     D3 = S.Client("sixth", "bob", "bob-pass", 9498)
+    GH = S.Client("ghost", "alice", "alice-pass", 9499)
     try:
         for c in (PC, PH, BOB):
             await c.start()
@@ -72,6 +75,20 @@ async def main():
         rows = await PC.js("[...document.querySelectorAll('.sess-list li')].map(x => x.innerText)")
         S.check("в списке есть телефон и эта вкладка отмечена", any("телефон" in r for r in rows) and any("это устройство" in r for r in rows), str(rows))
         await PC.shot("multidevice-profile")
+        # браузер закрыт без выхода (сбой, разряд): LiveKit ещё ~20 с держит это устройство во встрече с включённым микрофоном. Вход с другого
+        # устройства не должен остаться без микрофона: «призрак» без связи не считается, а если микрофон всё же выключен из-за него — включится сам.
+        await PC.goto("/", 2.0)
+        await GH.start()
+        S.check("третье устройство Алисы вошло, микрофон включён", await GH.join() and await GH.wait_for(MIC_ON, 20))
+        await asyncio.sleep(2)
+        GH.proc.kill()
+        t0 = time.time()
+        S.check("телефон снова вошёл в комнату сразу после сбоя третьего устройства", await PH.join())
+        S.check("микрофон телефона включается сам (не остаётся выключенным из-за закрытого браузера)", await PH.wait_for(MIC_ON, 40), f"{time.time() - t0:.1f} с")
+        print(f"микрофон телефона включён через {time.time() - t0:.1f} с после сбоя другого устройства")
+        a0 = (await BOB.js(S.STATS))["ain"]; o0 = (await PH.js(S.STATS))["aout"]; await asyncio.sleep(4)
+        a1 = (await BOB.js(S.STATS))["ain"]; o1 = (await PH.js(S.STATS))["aout"]
+        S.check("Боб слышит телефон Алисы (входящий звук идёт)", a1 > a0 + 20 and o1 > o0 + 20, f"Боб принял {a0}->{a1}, телефон отправил {o0}->{o1}")
         # шестой вход через интерфейс (Боб): пять сеансов, шестой предлагает завершить один
         await D3.start()
         for _ in range(4):
@@ -94,7 +111,7 @@ async def main():
         errs = [(await c.state())["errs"] for c in (PC, PH, BOB)]
         S.check("ошибок страниц нет", not any(errs), str(errs)[:300])
     finally:
-        for c in (PC, PH, BOB, D3):
+        for c in (PC, PH, BOB, D3, GH):
             if hasattr(c, "proc"):
                 await c.close()
     bad = [r for r in S.results if not r[1]]

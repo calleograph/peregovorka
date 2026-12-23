@@ -15,6 +15,9 @@ from lk_helpers import INIT_HOOKS, LK_KEY, LK_SECRET
 SET = """(async () => { const me = await (await fetch('/api/v1/auth/me')).json(); const h = {'Content-Type': 'application/json', 'X-CSRF-Token': me.csrf_token};
   const rooms = await (await fetch('/api/v1/admin/rooms')).json(); const room = rooms.find(r => r.slug === 'sales');
   const r = await fetch('/api/v1/admin/rooms/' + room.id, {method: 'PATCH', headers: h, body: JSON.stringify({e2ee_mode: 'trusted'})});
+  // ключ шифрования выдаётся при начале встречи: встреча, оставшаяся от предыдущего сценария (ещё не истёк срок пустой комнаты), завершается
+  const list = await (await fetch('/api/v1/rooms')).json(); const cur = (Array.isArray(list) ? list : list.items || []).find(x => x.slug === 'sales');
+  if (cur && cur.active_meeting) await fetch('/api/v1/admin/meetings/' + cur.active_meeting.id + '/end', {method: 'POST', headers: h});
   return r.status; })()"""
 
 
@@ -82,6 +85,9 @@ async def main():
         await A.shot("e2ee-room")
         S.check("ошибок страницы нет", not (await A.state())["errs"] and not (await B.state())["errs"], str((await A.state())["errs"][:2]))
     finally:
+        # убрать за собой: шифрованная встреча и режим E2EE комнаты иначе достаются следующему сценарию (у него другие идентификаторы и подписи участников)
+        try: await R.js(SET.replace("'trusted'", "'off'"))
+        except Exception: pass
         for c in (R, A, B):
             await c.close()
     bad_ = [r for r in S.results if not r[1]]

@@ -118,6 +118,11 @@ class Client:
           audio:[...document.querySelectorAll('audio[data-identity]')].map(a=>({id:a.dataset.identity.slice(0,6),muted:a.muted,live:!!(a.srcObject&&a.srcObject.getAudioTracks().some(t=>t.readyState==='live'))}))}))()""")
 
     async def close(self):
+        # Сначала уйти со страницы встречи, как человек (pagehide → выход из встречи): закрытый без выхода браузер LiveKit держит во встрече ещё ~20 с,
+        # и следующий сценарий того же пользователя входил «со второго устройства» — с выключенным микрофоном.
+        try:
+            await asyncio.wait_for(self.goto("/", 1.0), 8)
+        except Exception: pass
         # сеанс завершается: стенд общий, а число одновременных сеансов одной учётной записи ограничено (5) — без выхода сценарии упирались бы в лимит
         try:
             await asyncio.wait_for(self.js("(async () => { try { const me = await (await fetch('/api/v1/auth/me')).json(); await fetch('/api/v1/auth/sessions/end-others', {method: 'POST', headers: {'X-CSRF-Token': me.csrf_token}}); await fetch('/api/v1/auth/logout', {method: 'POST', headers: {'X-CSRF-Token': me.csrf_token}}); } catch (e) {} })()"), 5)

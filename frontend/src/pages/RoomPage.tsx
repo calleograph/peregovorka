@@ -2,7 +2,7 @@ import { InviteEmployee } from "../calls/InviteEmployee";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import MeetingClock from "../components/MeetingClock";
 import { useNavigate, useParams } from "react-router-dom";
-import { ConnectionState, DisconnectReason, ExternalE2EEKeyProvider, LogLevel, Participant, Room as LkRoom, RoomEvent, Track, TrackEvent, createLocalAudioTrack, isE2EESupported, setLogLevel, type LocalAudioTrack, type LocalVideoTrack } from "livekit-client";
+import { ConnectionQuality, ConnectionState, DisconnectReason, ExternalE2EEKeyProvider, LogLevel, Participant, Room as LkRoom, RoomEvent, Track, TrackEvent, createLocalAudioTrack, isE2EESupported, setLogLevel, type LocalAudioTrack, type LocalVideoTrack } from "livekit-client";
 import { describeConnection, describeProbe, failStage, probeSignal, redactSecrets, safeUrl, type FailStage, type SignalProbe } from "../lkDiag";
 import { LiveDialog, showLiveQuestions, useLive } from "../components/LiveControl";
 import { api, ApiError, leaveOnUnload, renewClientId, type GuestJoinInfo, type HandInfo, type JoinInfo, type Room, type VideoState } from "../api";
@@ -72,6 +72,12 @@ type CtlErrors = Partial<Record<CtlKey, string>>;
 const sharesFullText = (max: number) => max <= 1 ? "Сейчас экран уже показывает другой участник: администратор разрешил только один показ одновременно (Админ → Демонстрация экрана). Показать свой можно, когда он завершит показ."
   : `Сейчас экран показывают ${max} участников — это предел. Место освободится, как только кто-то завершит показ.`;
 setLogLevel(LogLevel.warn);
+
+const OWN_DEVICE_TEXT = "Вы уже во встрече с другого устройства, поэтому микрофон здесь выключен. Включите его кнопкой «Микрофон» — на другом устройстве он выключится сам.";
+/** Другие свои устройства во встрече с включённым микрофоном. */
+const ownMics = (room: LkRoom) => [...room.remoteParticipants.values()].filter((p) => sameUser(p.identity, room.localParticipant.identity) && p.isMicrophoneEnabled);
+/** Микрофон включён на другом своём устройстве, которое на связи: потерявшее связь (браузер закрыт без выхода — LiveKit держит его ещё ~20 с) не считается. */
+const ownMicElsewhere = (room: LkRoom): boolean => ownMics(room).some((p) => p.connectionQuality !== ConnectionQuality.Lost);
 
 const desktopSystemAudio = desktop?.platform === "win32";
 const ALL_SOURCES = ["microphone", "camera", "screen_share", "screen_share_audio"];
@@ -577,9 +583,11 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, []);
 
   const setupMicRef = useRef<(room: LkRoom) => Promise<void>>(async () => undefined);
+  const autoMicOff = useRef(false);
+  const ownDeviceGoneRef = useRef<(room: LkRoom, p: Participant) => void>(() => undefined);
   const followPreferredRef = useRef<(room: LkRoom) => Promise<void>>(async () => undefined);
   // Потеря микрофона посреди встречи (устройство отключили, его занял другой звонок): LiveKit пробует один раз и молча выключает микрофон — здесь повторные попытки и понятное сообщение
-  const SILENT_MIC_TEXT = "Звук с микрофона не поступает. Проверьте кнопку выключения на гарнитуре или клавише ноутбука и уровень входа в Windows; закройте программы, которые могли занять микрофон.";
+const SILENT_MIC_TEXT = "Звук с микрофона не поступает. Проверьте кнопку выключения на гарнитуре или клавише ноутбука и уровень входа в Windows; закройте программы, которые могли занять микрофон.";
   const micGuardUi = useRef<(s: MicGuardState) => void>(() => undefined);
   micGuardUi.current = (st) => {
     if (st.phase === "lost") {
@@ -691,13 +699,14 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     const room = roomRef.current;
     if (!room || !isCurrentRoom(room)) return;
     const lp = room.localParticipant;
-    const ownMicElsewhere = () => [...room.remoteParticipants.values()].some((p) => sameUser(p.identity, lp.identity) && p.isMicrophoneEnabled);
-    if (!manual && ownMicElsewhere()) {
+    if (!manual && ownMicElsewhere(room)) {
       setMicWanted(false);
-      setNotice({ kind: "info", text: "Вы уже во встрече с другого устройства, поэтому микрофон здесь выключен. Включите его кнопкой «Микрофон» — на другом устройстве он выключится сам." });
+      autoMicOff.current = true;
+      setNotice({ kind: "info", text: OWN_DEVICE_TEXT });
       sendJoinReport();
       return;
     }
+    autoMicOff.current = false;
     setMicWanted(true);
     const intent = micIntent.current;
     const wanted = () => isCurrentRoom(room) && micWantedRef.current && micIntent.current === intent;
@@ -712,7 +721,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         setErr("mic", undefined);
         setMicFail(null);
         refresh();
-        if (manual && ownMicElsewhere() && meetingRef.current)
+        // микрофон здесь, а на другом своём устройстве он тоже включён (или оно без связи и может вернуться) — то выключит свой сам
+        if (ownMics(room).length && meetingRef.current)
           void api.micOwner(meetingRef.current, lp.identity).catch(() => undefined);
         await setupMicRef.current(room);
       });
@@ -730,7 +740,17 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     if (isCurrentRoom(room)) sendJoinReport();
   }, [captureMic, fail, isCurrentRoom, refresh, sendJoinReport, setErr, setMicWanted]);
 
+  // Микрофон выключен при входе только потому, что он включён на другом своём устройстве. Это устройство вышло или потеряло связь (закрытый
+  // без выхода браузер LiveKit держит во встрече ещё ~20 с) — микрофон включается сам. Выбор человека (кнопка «Микрофон») не переопределяется.
+  ownDeviceGoneRef.current = (room, p) => {
+    if (!autoMicOff.current || !isCurrentRoom(room) || !sameUser(p.identity, room.localParticipant.identity) || ownMicElsewhere(room)) return;
+    autoMicOff.current = false;
+    setNotice((n) => (n?.text === OWN_DEVICE_TEXT ? { kind: "info", text: "Другое ваше устройство вышло из встречи — микрофон здесь включён." } : n));
+    void enableMic();
+  };
+
   const disableMic = useCallback(async () => {
+    autoMicOff.current = false;
     setMicWanted(false);
     const room = roomRef.current;
     if (!room) return;
@@ -784,7 +804,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     phase("CONNECT_START");
     let connectedOnce = false; // отказ ПЕРВОГО подключения обрабатывает вызывающий код; автоматический повторный вход — только после успешного
     room
-      .on(RoomEvent.ParticipantConnected, refresh).on(RoomEvent.ParticipantDisconnected, refresh)
+      .on(RoomEvent.ParticipantConnected, refresh).on(RoomEvent.ParticipantDisconnected, (p) => { refresh(); ownDeviceGoneRef.current(room, p); })
       .on(RoomEvent.TrackMuted, (pub, who) => {
         if (!isCurrentRoom(room)) return;
         // If the app socket missed a moderator event, LiveKit still delivers the mute.
@@ -851,7 +871,7 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
         if (!isCurrentRoom(room)) return;
         signalReachedRef.current = true; tl.mark("signalConnected"); setStage("media"); phase("SIGNALING_CONNECTED");
       })
-      .on(RoomEvent.ConnectionQualityChanged, () => refresh())            // оценку канала каждого участника рассылает сервер LiveKit — опроса нет
+      .on(RoomEvent.ConnectionQualityChanged, (q, p) => { refresh(); if (q === ConnectionQuality.Lost) ownDeviceGoneRef.current(room, p); })  // оценку канала каждого участника рассылает сервер LiveKit — опроса нет
       .on(RoomEvent.ConnectionStateChanged, (s) => { if (isCurrentRoom(room)) { setState(s); refresh(); } })
       .on(RoomEvent.Reconnecting, () => { phase("RECONNECTING"); reportEvent("reconnecting", { meetingId: meetingRef.current ?? undefined }); })
       .on(RoomEvent.Reconnected, () => {

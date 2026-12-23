@@ -693,6 +693,13 @@ cmd_sync_unit() { # после обновления проекта: привес
 cmd_note_stop() { # ExecStopPost службы: как именно она завершилась (для диагностики «установлена, но не запущена»)
   ensure_channel
   printf '{"ts":%s,"result":"%s","exit_code":"%s","exit_status":"%s","unit":"%s"}\n' "$(date +%s)" "$(jesc "$SD_RESULT")" "$(jesc "$SD_EXIT_CODE")" "$(jesc "$SD_EXIT_STATUS")" "$UNIT" | atomic_write "$UNITSTATE_FILE"
+  # Процесс мог завершиться, не записав «остановлен»: сигнал в первые миллисекунды после самоперезапуска (exec сбрасывает обработчики, а bash ещё
+  # не дошёл до trap), SIGKILL по таймауту, нехватка памяти. Тогда состояние записываем за него — иначе интерфейс 15 с считал бы его работающим.
+  local pid; pid="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$CH/status.json" 2>/dev/null)"
+  if [ -n "$pid" ] && [ ! -d "/proc/$pid" ] && ! grep -q '"state":"stopped"' "$CH/status.json"; then
+    sed -e 's/"state":"[a-z_]*"/"state":"stopped"/' -e "s/\"ts\":[0-9]*/\"ts\":$(date +%s)/" "$CH/status.json" | atomic_write "$CH/status.json"
+    [ -f "$HELPER_FILE" ] && sed 's/"stopped":false/"stopped":true/' "$HELPER_FILE" | atomic_write "$HELPER_FILE"
+  fi
   return 0
 }
 
