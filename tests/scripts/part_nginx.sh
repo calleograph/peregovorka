@@ -12,6 +12,9 @@ export -f mapcycle
 for f in frontend/nginx.conf deployment/nginx/site.http.conf.tpl deployment/nginx/site.tls.conf.tpl; do
   t "$f: map не ссылается на собственную переменную (цикл)" bash -c 'mapcycle "$1/$2"' _ "$ROOT" "$f"
 done
+for f in http tls; do
+  t "site.$f: ответ приложения не копируется во временный файл на системном диске" bash -c 'sed -n "/^    location \/ {/,/^    }/p" "$1" | grep -qx "        proxy_max_temp_file_size 0;"' _ "$ROOT/deployment/nginx/site.$f.conf.tpl"
+done
 t "mapcycle ловит прежнюю ошибку (default \$xfp внутри map … \$xfp)" bash -c 'printf "map \$http_x_forwarded_proto \$xfp {\n    default \$xfp;\n    \"\"      \$scheme;\n}\n" > "$1/bad.conf"; ! mapcycle "$1/bad.conf"' _ "$TMP"
 t "web nginx: схема из map — default берёт заголовок" grep -q 'default \$http_x_forwarded_proto;' "$ROOT/frontend/nginx.conf"
 t "verify: запрос через прокси со схемой https и nginx -t в web; update/rebuild проверяют конфигурацию нового образа" bash -c 'grep -q "X-Forwarded-Proto: https" "$1/scripts/lib/verifylib.sh" && grep -q "nginx -t" "$1/scripts/lib/verifylib.sh" && grep -q "check_web_image_config" "$1/scripts/update.sh" && grep -q "check_web_image_config" "$1/scripts/rebuild.sh"' _ "$ROOT"

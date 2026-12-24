@@ -8,6 +8,12 @@ on:
   pull_request:
     paths-ignore: ["desktop/**", "mobile/**", ".github/workflows/desktop.yml", ".github/workflows/android.yml", "docs/DESKTOP*.md", "tests/live/desktop_*.py", ".claude/**"]
 
+# Один прогон на ветку: новый push отменяет прежний, а push и pull request одной ветки не идут вдвоём (label — «владелец:ветка», поэтому main чужого форка нашему
+# main не мешает). Теги выпуска не отменяются; ручной запуск идёт сам по себе.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.head.label || format('{0}:{1}', github.repository_owner, github.ref_name) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   deps:
     # Ревизия сторонних компонентов (docs/DEPENDENCIES.md): закрепления в файлах = манифест релиза, у каждой отсрочки есть причина, задача и непросроченная дата.

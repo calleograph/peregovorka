@@ -21,8 +21,12 @@ jobs:
           for i in $(seq 1 120); do
             runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI --commit "$GITHUB_SHA" --json status,conclusion --jq '.[] | "\(.status):\(.conclusion)"')"
             echo "CI для ${GITHUB_SHA::7}: $(echo "$runs" | tr '\n' ' ')"
-            if echo "$runs" | grep -Eq ':(failure|cancelled|timed_out|startup_failure)$'; then echo "::error::CI красный — релиз не публикуется"; exit 1; fi
-            if [ -n "$runs" ] && ! echo "$runs" | grep -Eq '^(queued|in_progress|waiting|pending|requested):'; then echo "CI зелёный"; exit 0; fi
+            if echo "$runs" | grep -Eq ':(failure|timed_out|startup_failure)$'; then echo "::error::CI красный — релиз не публикуется"; exit 1; fi
+            if [ -n "$runs" ] && ! echo "$runs" | grep -Eq '^(queued|in_progress|waiting|pending|requested):'; then
+              # отменённый прогон — ещё не провал: его мог заменить другой прогон того же коммита (concurrency в ci.yml), но хотя бы один должен быть зелёным
+              if echo "$runs" | grep -q ':success$'; then echo "CI зелёный"; exit 0; fi
+              echo "::error::Все прогоны CI отменены — релиз не публикуется"; exit 1
+            fi
             sleep 30
           done
           echo "::error::CI не завершился за час"; exit 1

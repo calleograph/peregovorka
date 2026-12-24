@@ -106,17 +106,36 @@ t "исправление: исправить не удалось — объяс
 t "исправления: для каждого ID есть ручные шаги на случай неудачи" bash -c 'source "$1/scripts/lib/repairlib.sh"; for i in "${REPAIR_IDS[@]}"; do [ -n "$(repair_manual "$i")" ] || exit 1; done' _ "$ROOT"
 # Смена адреса сервера (переезд в другую сеть): помощник исправляет адреса медиа сам — после подтверждения второй проверкой и один раз на одну и ту же смену
 mkdir -p "$TMP/ar/state"
-ar() { bash -c 'eval "$(sed -n "/^auto_repair()/,/^}/p" "$1/scripts/updater.sh")"; REPAIR_AUTO=(media_address); DATA_ROOT="$2"; fresh_env() { :; }; info() { :; }
+ar() { bash -c 'eval "$(sed -n "/^auto_repair()/,/^}/p" "$1/scripts/updater.sh")"; REPAIR_AUTO=(media_address); DATA_ROOT="$2"; fresh_env() { :; }; info() { :; }; op_busy() { [ -e "$DATA_ROOT/busy" ]; }
   repair_detect_media_address() { [ -e "$DATA_ROOT/moved" ] || return 1; REPAIR_DETAIL="$(cat "$DATA_ROOT/moved")"; }
   do_repair() { echo "FIX $1"; }; auto_repair' _ "$ROOT" "$TMP/ar"; }
 t "смена адреса: без смены ничего не делается" eq "$(ar)" ""
 echo "192.0.2.10 → 198.51.100.7" > "$TMP/ar/moved"
 t "смена адреса: первое обнаружение только запоминается (адрес мог пропасть на миг)" eq "$(ar)" ""
+touch "$TMP/ar/busy"
+t "смена адреса: идёт обновление или восстановление — исправление откладывается, попытка не тратится" eq "$(ar)$(ls "$TMP/ar/state/" | grep done)" ""
+rm -f "$TMP/ar/busy"
 t "смена адреса: подтверждена второй проверкой — исправляется без нажатия" eq "$(ar)" "FIX media_address"
 t "смена адреса: та же смена второй раз не исправляется (неудача остаётся человеку)" eq "$(ar)" ""
 echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null
 t "смена адреса: следующая смена снова исправляется сама" eq "$(ar)" "FIX media_address"
+rm -f "$TMP/ar/moved"; ar >/dev/null; echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null
+t "смена адреса: проблема ушла и вернулась (сервер переехал обратно и снова сюда) — исправляется снова" eq "$(ar)" "FIX media_address"
+# настоящий medianet.sh: адрес сервера по ip — 203.0.113.9; код docker — DRC
+MA="$TMP/ma"; mkdir -p "$MA/bin"
+printf '#!/bin/sh\ncase "$*" in *addr*) echo "2: eth0    inet 203.0.113.9/24 brd 203.0.113.255" ;; *) echo "1.1.1.1 dev eth0 src 203.0.113.9" ;; esac\n' > "$MA/bin/ip"
+printf '#!/bin/sh\nexit "${DRC:-0}"\n' > "$MA/bin/docker"; printf '#!/bin/sh\n' > "$MA/bin/sleep"; chmod +x "$MA/bin/"*
+ma() { # ma КОД_DOCKER → код исправления и адрес в .env после него
+  printf 'COMPOSE_PROJECT_NAME=matest\nDATA_ROOT=%s/data\nLIVEKIT_NODE_IP=198.51.100.7\nLIVEKIT_PUBLIC_IP=off\n' "$MA" > "$MA/.env"
+  DRC="$1" PATH="$MA/bin:$PATH" bash -c 'source "$1/scripts/lib/common.sh"; ENV_FILE="$2"; repair_apply_media_address >/dev/null 2>&1; echo "$? $(upd_env_value "$2" LIVEKIT_NODE_IP)"' _ "$ROOT" "$MA/.env"
+}
+t "смена адреса: LiveKit не перезапустился — не «успешно», проблема остаётся в списке" eq "$(ma 1)" "1 198.51.100.7"
+t "смена адреса: перезапущен, но проверка нашла замечания (порты, проброс) — адрес исправлен" eq "$(ma 0)" "0 203.0.113.9"
 t "смена адреса: исправление разрешено помощнику и выполняется само" bash -c 'source "$1/scripts/lib/repairlib.sh"; printf "%s\n" "${REPAIR_IDS[@]}" | grep -qx media_address && printf "%s\n" "${REPAIR_AUTO[@]}" | grep -qx media_address && grep -q "auto_repair; last_scan" "$1/scripts/updater.sh"' _ "$ROOT"
+# помощник помнит код, с которым запущен: правка любого файла библиотеки (раньше — только шести из списка) перезапускает его новой версией
+export SS="$TMP/ss"; mkdir -p "$SS/scripts/lib"; cp "$ROOT"/scripts/lib/*.sh "$SS/scripts/lib/"
+ss() { bash -c 'eval "$(grep "^self_sum()" "$1/scripts/updater.sh")"; REPO_ROOT="$2"; self_sum' _ "$ROOT" "$SS"; }; export -f ss
+t "помощник: изменение любого scripts/lib/*.sh после обновления замечается" bash -c 'a="$(ss)"; [ -n "$a" ] || exit 1; for f in "$SS"/scripts/lib/*.sh; do echo "# правка" >> "$f"; b="$(ss)"; [ "$a" != "$b" ] || exit 1; a="$b"; done'
 # Плановая смена домена одной командой: .env, адрес LiveKit на том же имени, прежний адрес остаётся разрешённым, backend пересоздаётся без сборки
 RD="$TMP/rd"; mkdir -p "$RD/bin"; printf '#!/bin/sh\necho "docker $*" >> "%s/docker.log"\n' "$RD" > "$RD/bin/docker"; chmod +x "$RD/bin/docker"
 printf 'COMPOSE_PROJECT_NAME=pgtest\nAPP_PUBLIC_URL=https://meet.example.org\nLIVEKIT_PUBLIC_URL=wss://meet.example.org/livekit\nNGINX_SERVER_NAME=meet.example.org\nNGINX_MANAGE=no\nDATA_ROOT=%s/data\n' "$RD" > "$RD/.env"

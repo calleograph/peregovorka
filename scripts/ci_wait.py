@@ -11,7 +11,7 @@ import time
 import urllib.request
 
 WORKFLOW = "CI"
-BAD = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
+BAD = {"failure", "timed_out", "startup_failure", "action_required"}
 
 
 def verdict(runs: list[dict]) -> str | None:
@@ -21,7 +21,8 @@ def verdict(runs: list[dict]) -> str | None:
         return None
     if any(r.get("status") != "completed" for r in runs):
         return None
-    return "red" if any(r.get("conclusion") in BAD for r in runs) else "green"
+    # отменённый прогон — ещё не провал: его мог заменить другой прогон того же коммита (concurrency в ci.yml)
+    return "red" if any(r.get("conclusion") in BAD for r in runs) or all(r.get("conclusion") == "cancelled" for r in runs) else "green"
 
 
 def token() -> str:

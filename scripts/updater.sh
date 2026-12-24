@@ -241,7 +241,7 @@ do_component() { # do_component ID — одно действие с компон
   STATE="component"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_TOTAL=2; STEP_NAME="$(comp_text "$id")"; write_status
   reset_log
   printf '=== %s: запущено %s (запросил: %s) ===\n' "$(comp_text "$id")" "$(date '+%Y-%m-%d %H:%M:%S')" "${BY:-?}" >> "$LOG"
-  ( fresh_env; DRY_RUN=0; comp_apply "$id" 2>&1 ) | strip_ansi | mask_stream | pump_log
+  ( fresh_env; DRY_RUN=0; { op_lock "$(comp_text "$id")" && comp_apply "$id"; } 2>&1 ) | strip_ansi | mask_stream | pump_log
   rc="${PIPESTATUS[0]}"
   do_components        # сначала фактическое состояние (быстро): интерфейс видит его одновременно с итогом действия, а не через полминуты
   FINISHED="$(date +%s)"; EXIT_CODE="$rc"; STATE="idle"; STEP_NO=2
@@ -270,7 +270,7 @@ do_repair() { # do_repair ID — одно исправление из белог
   STATE="repairing"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_TOTAL=1; STEP_NAME="Исправление"; write_status
   reset_log
   printf '=== Исправление «%s» запущено %s (запросил: %s) ===\n' "$id" "$(date '+%Y-%m-%d %H:%M:%S')" "${BY:-?}" >> "$LOG"
-  ( fresh_env; DRY_RUN=0; repair_apply "$id" 2>&1 ) | strip_ansi | mask_stream | pump_log
+  ( fresh_env; DRY_RUN=0; { op_lock "исправление «$id»" && repair_apply "$id"; } 2>&1 ) | strip_ansi | mask_stream | pump_log
   rc="${PIPESTATUS[0]}"
   FINISHED="$(date +%s)"; EXIT_CODE="$rc"; STATE="idle"; STEP_NO=1
   if [ "$rc" -eq 0 ]; then RESULT="ok"; else RESULT="failed"; fi
@@ -284,15 +284,28 @@ do_repair() { # do_repair ID — одно исправление из белог
 # перезапуск сети, DHCP), а одна и та же проблема (тот же текст) исправляется один раз: неудача остаётся в списке для человека.
 auto_repair() {
   local id d f
+  ! op_busy || return 0       # идёт обновление или восстановление: проверим в следующий раз
   for id in "${REPAIR_AUTO[@]}"; do
     f="$DATA_ROOT/state/auto-repair-$id"
-    d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen"; continue; }
+    d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen" "$f.done"; continue; }      # проблема ушла: вернётся — исправим снова
     if [ "$(cat "$f.seen" 2>/dev/null)" != "$d" ]; then printf '%s' "$d" > "$f.seen"; continue; fi
     [ "$(cat "$f.done" 2>/dev/null)" = "$d" ] && continue
     printf '%s' "$d" > "$f.done"
     info "Автоматическое исправление «$id»: $d"
     BY="помощник (автоматически)" do_repair "$id" || true
   done
+}
+
+# Обновление прервалось при остановленном приложении (перезагрузка сервера, гибель процесса): остановленные вручную контейнеры Docker не поднимает, сайт и кнопка
+# недоступны. Помощник при запуске продолжает его сам — один раз на метку: попытка записывается в неё до начала. При сбое update.sh возвращает прежнюю версию.
+resume_update() {
+  local m; m="$(upd_marker_file)"
+  [ -f "$m" ] && [ ! -s "$m" ] && [ "$(upd_state_get app_stopped)" = 1 ] || return 0
+  [ "$(upd_state_get target_git_commit)" = "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)" ] || return 0
+  ! op_busy && timeout 15 docker version >/dev/null 2>&1 && ( fresh_env; [ "$(upd_svc_state web)" = missing ] ) || return 0
+  printf 'продолжено помощником %s\n' "$(date -Is)" > "$m" || return 0
+  info "Найдено обновление, прерванное на этапе «$(upd_state_get stage)» при остановленном приложении — продолжаю (одна попытка)"
+  BY="помощник (автоматически)" do_update 0 0 || warn "Продолжение обновления завершилось с кодом $? — см. $LOG"
 }
 
 do_docker_report() {
@@ -391,7 +404,7 @@ handle_request() {
 # После обновления файл этого скрипта мог измениться (git merge): запущенный процесс помнит старый код, поэтому перезапускаем себя новой версией
 # (иначе новые исправления и проверки заработали бы только после перезапуска службы). Блокировка снимается перед exec.
 SELF_SUM=""
-self_sum() { sha256sum "${BASH_SOURCE[0]}" "$REPO_ROOT/scripts/lib/repairlib.sh" "$REPO_ROOT/scripts/lib/prereqlib.sh" "$REPO_ROOT/scripts/lib/complib.sh" "$REPO_ROOT/scripts/lib/vollib.sh" "$REPO_ROOT/scripts/lib/dockerrecovery.sh" 2>/dev/null | cut -d' ' -f1 | tr -d '\n'; }
+self_sum() { cat "${BASH_SOURCE[0]}" "$REPO_ROOT"/scripts/lib/*.sh 2>/dev/null | sha256sum | cut -d' ' -f1; }      # одна сумма на всё: helper.json показывает её начало
 reload_if_changed() {
   [ -n "$SELF_SUM" ] || return 0
   [ "$(self_sum)" = "$SELF_SUM" ] && return 0
@@ -419,6 +432,7 @@ cmd_run() {
   local last_check=0 last_scan=0 last_vol=0 now
   start_pulse
   STATE="idle"; write_status
+  resume_update; reload_if_changed      # не удалось — код на диске снова прежний
   do_scan || true; auto_repair; last_scan="$(date +%s)"
   ( fresh_env; vol_reconcile ) || true; last_vol="$(date +%s)"             # после перезагрузки сервера: сетевой ресурс мог появиться позже, следующие проверки подхватят его
   while :; do

@@ -77,6 +77,9 @@ port_free() { ! port_busy "$1" "$2" && ! { command -v docker >/dev/null && docke
 find_port() { local p="$2"; while ! port_free "$1" "$p"; do p=$((p+1)); done; echo "$p"; }
 
 if [ ! -f "$ENV" ]; then
+  # .env появляется только готовым: остановка на полпути (занятый порт, Ctrl+C) не оставляет шаблон, который следующий запуск принял бы за настройки
+  ENV_READY="$ENV"; ENV="$(mktemp "$ENV_READY.XXXXXX")" || die "Не удалось создать файл рядом с $ENV_READY"; ENV_DRAFT="$ENV"
+  trap 'rm -f "$ENV_DRAFT"' EXIT
   cp "$REPO_ROOT/.env.example" "$ENV"; chmod 600 "$ENV"
   log "== Основные параметры =="
   existing="$(docker ps -a --format '{{.Names}}' 2>/dev/null | head -50 | tr '\n' ' ' || true)"
@@ -149,14 +152,14 @@ if [ ! -f "$ENV" ]; then
   for k in "${KEYS[@]}"; do
     err="$(mktemp)"
     got="$(env -i PATH="$PATH" bash -c 'set -a; . "$1"; printf "%s" "${!2}"' _ "$ENV" "$k" 2>"$err")" || true
-    [ ! -s "$err" ] && [ "$got" = "${EXPECT[$k]}" ] || { rm -f "$err"; die "Проверка .env: значение $k читается неверно (bash source). Файл: $ENV"; }
+    [ ! -s "$err" ] && [ "$got" = "${EXPECT[$k]}" ] || { rm -f "$err"; die "Проверка .env: значение $k читается неверно (bash source). $ENV_READY не создан."; }
     got="$(env -i PATH="$PATH" bash -c 'source "$1"; load_env "$2"; printf "%s" "${!3}"' _ "$REPO_ROOT/scripts/lib/common.sh" "$ENV" "$k" 2>"$err")" || true
-    [ ! -s "$err" ] && [ "$got" = "${EXPECT[$k]}" ] || { rm -f "$err"; die "Проверка .env: значение $k читается неверно (load_env). Файл: $ENV"; }
+    [ ! -s "$err" ] && [ "$got" = "${EXPECT[$k]}" ] || { rm -f "$err"; die "Проверка .env: значение $k читается неверно (load_env). $ENV_READY не создан."; }
     rm -f "$err"
   done
   ok ".env создан и проверен (секреты сгенерированы, права 600)."
   if [ "$AUTO" -eq 1 ]; then
-    warn "Сделайте копию файла $ENV и храните её отдельно и надёжно: в нём ключ шифрования (APP_MASTER_KEY) — без него сохранённые пароли подключений не восстановить."
+    warn "Сделайте копию файла $ENV_READY и храните её отдельно и надёжно: в нём ключ шифрования (APP_MASTER_KEY) — без него сохранённые пароли подключений не восстановить."
   else
     warn "СОХРАНИТЕ копию APP_MASTER_KEY отдельно (без него зашифрованные настройки не восстановить): $(grep '^APP_MASTER_KEY=' "$ENV")"
   fi
@@ -176,6 +179,8 @@ if [ ! -f "$ENV" ]; then
     ok "Создан самоподписанный сертификат HTTPS (браузер покажет предупреждение — это ожидаемо; позже его можно заменить своим)."
     warn "Звонки (wss://$HOSTN$SUFFIX/livekit) работают только на устройствах, которые доверяют этому сертификату: добавьте $DATA/tls/server.crt в доверенные на каждом устройстве либо замените его сертификатом доверенного центра и задайте доменное имя (NGINX_TLS_CERT/KEY, APP_PUBLIC_URL, LIVEKIT_PUBLIC_URL). Иначе у пользователей, не принявших сертификат, звонки не подключатся."
   elif [ -r "$CA" ]; then :; else warn "Файл CA $CA пока не найден — положите туда PEM цепочки CA, иначе preflight откажет."; fi
+  mv -fT "$ENV" "$ENV_READY" || die "Не удалось записать $ENV_READY"
+  ENV="$ENV_READY"
 fi
 
 # адреса медиасоединений (ICE): и при первой установке, и при повторном запуске — явные настройки администратора сохраняются

@@ -85,7 +85,11 @@ if [ -d "$DIR/.git" ] && [ -f "$DIR/.env" ]; then
 else
   DONE=0
 fi
-if [ "$DONE" -eq 0 ] && [ -d "$DIR/.git" ] && [ -f "$DIR/.env" ]; then RESUME=1; warn "Найдена прерванная установка в $DIR — продолжаю с того места, где остановились."; fi
+# .env создаёт setup.sh: после сбоя установки системных программ его ещё нет. Но база без .env — это потерянный .env, а не прерванная установка: новые пароли к ней не подойдут.
+if [ "$DONE" -eq 0 ] && [ -d "$DIR/.git" ] && [ ! -f "$DIR/.env" ] && [ -d "${DATA:-/srv/peregovorka-data}/postgres" ]; then
+  die "В ${DATA:-/srv/peregovorka-data} есть база прежней установки, а файла $DIR/.env нет. Верните .env из резервной копии (в нём пароли и ключ шифрования) или укажите другой каталог данных: --data /путь."
+fi
+if [ "$DONE" -eq 0 ] && [ -d "$DIR/.git" ] && [ -f "$DIR/scripts/setup.sh" ]; then RESUME=1; warn "Найдена прерванная установка в $DIR — продолжаю с того места, где остановились."; fi
 if [ "$DONE" -eq 1 ]; then
   ok "Peregovorka уже установлена в $DIR — повторная установка не нужна."
   say ""
@@ -94,7 +98,7 @@ if [ "$DONE" -eq 1 ]; then
   say "  Потерян пароль администратора: cd $DIR && sudo ./scripts/admin-reset.sh"
   exit 0
 fi
-if [ -e "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ] && [ ! -d "$DIR/.git" ]; then
+if [ "$RESUME" -eq 0 ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
   die "Каталог $DIR уже существует и не пуст. Укажите другой: --dir /путь, или освободите этот."
 fi
 

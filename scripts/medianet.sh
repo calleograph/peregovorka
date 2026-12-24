@@ -31,7 +31,8 @@ PY=(python3 -I "$REPO_ROOT/scripts/medianet.py")
 restart() {
   sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
   resolve_image_tag 2>/dev/null || true
-  dc up -d --no-build livekit backend || die "Не удалось перезапустить livekit и backend (журнал: docker compose logs livekit)"
+  # свой код: 1 возвращает и проверка ниже, если на маршрутизаторе не проброшены порты
+  dc up -d --no-build livekit backend || { fail "Не удалось перезапустить livekit и backend (журнал: docker compose logs livekit)"; exit 3; }
   ok "LiveKit и backend перезапущены с новыми настройками"
   sleep 5; "${PY[@]}" check --env "$ENV_FILE"
 }

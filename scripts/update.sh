@@ -24,6 +24,7 @@
 #
 # Весь рабочий код обёрнут в функции и читается целиком до выполнения: git merge может заменить этот файл на диске, не ломая запуск.
 set -uo pipefail
+trap '' HUP      # обрыв SSH не останавливает обновление на полпути, когда приложение выключено; дочерние процессы это наследуют
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 REF=""; PULL=0; YES=0; FORCE=0; NO_BACKUP=0; SKIP_SMOKE=0; SKIP_MODELS=0; SKIP_PREFLIGHT=0; NO_NGINX=0; STASH=0; WAIT=180; PHASE=1; SKIP_NETCHECK=0
@@ -86,9 +87,18 @@ upd_advice() {
 upd_autorecover() {
   local prev; prev="$(upd_state_get previous_git_commit)"
   [ -n "$prev" ] || return 0
-  # 1) схема БД уже изменена — вернуть базу ТОЧНО к копии, снятой при остановленном приложении (данные после неё не писались)
+  # 0) продолжение прерванного обновления остановилось раньше шага миграции, а схему сменил ещё прошлый запуск: спрашиваем саму базу
+  if [ "${SCHEMA_CHANGED:-0}" = 0 ]; then
+    local before cur; before="$(upd_state_get alembic_before)"; cur="$(_db_count "$POSTGRES_DB" "SELECT version_num FROM alembic_version" 2>/dev/null)"
+    [ -n "$cur" ] && [ -n "$before" ] && [ "$before" != unknown ] && [ "$cur" != "$before" ] && SCHEMA_CHANGED=1
+  fi
+  # 1) схема БД уже изменена — вернуть базу ТОЧНО к копии, снятой при остановленном приложении (данные после неё не писались).
+  #    Не поднялась только вспомогательная служба (asr), а web и backend работают — новой версией уже пользуются, и возврат базы стёр бы их записи
   if [ "${SCHEMA_CHANGED:-0}" = 1 ]; then
-    if [ "$(upd_state_get backup_after_stop)" = 1 ] && upd_db_restore_exact "$(upd_state_get db_backup)"; then
+    if [[ "$(upd_svc_state web)/$(upd_svc_state backend)" =~ ^(healthy|starting)/healthy$ ]]; then
+      warn "Автовосстановление: новая версия уже принимает пользователей — база к копии не возвращается, чтобы не потерять их данные"
+      upd_action "база не возвращалась к копии: новая версия уже принимала пользователей"
+    elif [ "$(upd_state_get backup_after_stop)" = 1 ] && upd_db_restore_exact "$(upd_state_get db_backup)"; then
       SCHEMA_CHANGED=0; alembic_verify run >/dev/null 2>&1; upd_state_set alembic_after "${ALEMBIC_CUR:-}"   # ревизия восстановленной базы — в отчёт
     else warn "Автовосстановление: схема БД изменена, а точной копии до миграции нет — прежний код поверх новой схемы не запускается (см. отчёт)"; fi
   fi
@@ -129,7 +139,7 @@ upd_autorecover() {
   elif [ "$(upd_state_get app_stopped)" = 1 ] || [ "$DEPLOY_STARTED" -ne 0 ]; then
     # 4) схема новая, вернуть её нельзя: прежний код не запускаем, но и сервер выключенным не оставляем
     warn "Автовосстановление: схема БД новая, поднимаю приложение на текущем коде"
-    upd_app_start_any || warn "Приложение не поднялось на текущем коде — см. отчёт и scripts/logs.sh backend"
+    upd_app_start_any || warn "На текущем коде поднялись не все службы: ${UPD_UNHEALTHY[*]:-?} — см. отчёт и scripts/logs.sh <сервис>"
   fi
 }
 
@@ -137,8 +147,9 @@ upd_autorecover() {
 phase1() {
   sanitize_project_env; load_env "$ENV_FILE"; validate_project_name; require_vars DATA_ROOT
   if ! pmsg="$(validate_env_paths)"; then printf '%s\n' "$pmsg" >&2; die "Некорректный путь в .env — обновление не начато, ничего не изменено."; fi
+  [ "$DRY_RUN" = "1" ] || op_lock "обновление" || exit 1
   [ "$DRY_RUN" = "1" ] || [ -f "$(upd_marker_file)" ] || { mkdir -p "$DATA_ROOT/state" 2>/dev/null; upd_actions_reset; rm -f "$DATA_ROOT/state/netcheck.txt" 2>/dev/null
-    for k in app_stopped backup_after_stop build_livekit build_backend build_asr build_web alembic_after db_backup local_changes_saved; do upd_state_set "$k" "" 2>/dev/null; done; }
+    for k in app_stopped backup_after_stop alembic_before build_livekit build_backend build_asr build_web alembic_after db_backup local_changes_saved; do upd_state_set "$k" "" 2>/dev/null; done; }
   step "Определение проекта и текущей версии"
   command -v git >/dev/null || die "git не найден"
   git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO_ROOT не является git-репозиторием"
@@ -268,7 +279,7 @@ phase1() {
   ok "Резервная копия: $ENVBK (содержит секреты — права 600)"
   : > "$(upd_marker_file)"
   upd_state_set started_at "$(date -Is)"; upd_state_set previous_git_commit "$OLD"; upd_state_set target_git_commit "$TARGET"
-  upd_state_set env_backup "$ENVBK"; upd_state_set migrations_changed "${MIG:-0}"; upd_state_set result "in_progress"  upd_state_set update_status in_progress; upd_state_set deploy_status ""; upd_state_set health_status ""; upd_state_set integration_status ""; upd_state_set integration_issues ""
+  upd_state_set env_backup "$ENVBK"; upd_state_set migrations_changed "${MIG:-0}"; upd_state_set result "in_progress"; upd_state_set update_status in_progress; upd_state_set deploy_status ""; upd_state_set health_status ""; upd_state_set integration_status ""; upd_state_set integration_issues ""
   host_version_info; OLD12="${OLD:0:12}"
   if [ "$(upd_svc_state backend)" != missing ]; then
     upd_save_prev_images "$OLD12"; ok "Образы работающей версии сохранены (теги prev-${OLD12}) — для отката без пересборки"
@@ -293,6 +304,7 @@ phase1() {
 # --------------------------------------------------------------------------------------------- фаза 2
 phase2() {
   sanitize_project_env; load_env "$ENV_FILE"; validate_project_name; require_vars DATA_ROOT
+  op_lock "обновление" || exit 1        # первая фаза прежней версии блокировку не брала
   upd_git_env
   OLD="$(upd_state_get previous_git_commit)"; TARGET="$(git -C "$REPO_ROOT" rev-parse HEAD)"; OLD12="${OLD:0:12}"
   STEP=7
@@ -382,7 +394,7 @@ phase2() {
   step "Миграции базы данных (Alembic)"
   if [ "$NEED_MIG" -eq 0 ]; then ok "Схема БД уже на ревизии ${ALEMBIC_CUR} — миграций нет"
   else
-    dc run --rm --no-deps backend alembic upgrade head || stop_update "alembic upgrade head не выполнен: PostgreSQL откатил миграцию целиком (одна транзакция), схема прежняя"
+    dc run --rm --no-deps -T backend alembic upgrade head </dev/null || stop_update "alembic upgrade head не выполнен: PostgreSQL откатил миграцию целиком (одна транзакция), схема прежняя"
     SCHEMA_CHANGED=1; upd_action "схема БД обновлена: ${ALEMBIC_CUR:-?} → head"
   fi
   alembic_verify run >/dev/null 2>&1 || stop_update "После миграции current (${ALEMBIC_CUR:-?}) != head (${ALEMBIC_HEAD:-?})"

@@ -66,6 +66,7 @@
 | `Host` сохраняется; `X-Forwarded-For` добавляется; **`X-Forwarded-Proto` передаётся как есть** (`https`), не подменяется на `http` | приложение определяет реальный публичный URL (Origin/CSRF, ссылки) | ошибки входа/CSRF, «смешанное содержимое» |
 | Путь `/livekit/` передаётся без изменений (до `web`) | сервер звонков ждёт `/rtc/v1` | 404 на `/rtc/v1` → медленный вход |
 | Для `/livekit/` и `/api/v1/ws`: **без буферизации** (`proxy_buffering off`, `proxy_request_buffering off`) и `tcp_nodelay on` | минимальная задержка сигналинга и событий (то же делает пример nginx Jitsi) | лишние десятки–сотни мс на каждое сообщение |
+| Большие ответы (записи встреч) не копируются во временные файлы: в nginx — `proxy_max_temp_file_size 0` для `/` (буферы в памяти остаются) | иначе на каждого медленного зрителя уходит до 1 ГБ в `/var/lib/nginx` | кончается место на системном диске |
 | Медиа **не** проксируется: клиенты ходят напрямую на `LIVEKIT_NODE_IP` по `LIVEKIT_TCP_PORT/tcp` и `LIVEKIT_UDP_PORT/udp` | WebRTC | нет звука и видео, хотя страница открывается |
 
 Примеры включения WebSocket: **nginx** — `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_read_timeout 3600s;`
@@ -284,7 +285,7 @@ scripts/smoke-test.sh
 контейнеров, `docker compose down` чужих проектов, изменение Apache, PHP,
 PHP-FPM, Moodle, `sites-available/projects`, системного файрвола.
 
-При нехватке места `update.sh` выполняет `docker builder prune` и `docker image prune -f`. Это глобальные операции: они затрагивают кэш сборки и образы без тега всего сервера.
+При нехватке места `update.sh` выполняет `docker builder prune`. Это глобальная операция: она затрагивает кэш сборки всего сервера. Образы, в том числе образы прежних версий, не удаляются.
 
 Мастер `scripts/setup.sh` без `--auto` требует данные каталога (LDAPS-серверы, Base DN, служебная запись, группа администраторов, CA). Если каталога нет, используйте ручной порядок выше. Проверка `scripts/prereq.sh --check --profile shared-host` Docker и nginx не проверяет, их проверяет `preflight.sh`.
 

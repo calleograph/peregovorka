@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
 done
 sanitize_project_env; load_env "$ENV_FILE"; validate_project_name; require_vars DATA_ROOT
 if ! pmsg="$(validate_env_paths)"; then printf '%s\n' "$pmsg" >&2; die "Некорректный путь в .env — сборка не начата."; fi
+op_lock "пересборка" || exit 1
 
 host_version_info
 [ "$APP_GIT_COMMIT" != unknown ] || die "Не удалось определить git commit (каталог не является git-репозиторием?) — сборка дала бы образ с «commit unknown»."

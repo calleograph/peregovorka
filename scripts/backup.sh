@@ -11,6 +11,7 @@
 # --full             всё для восстановления на чистом сервере: дамп, .env, файлы.
 # Дамп проверяется чтением (pg_restore --list); рядом пишется контрольная сумма <файл>.sha256 (копируется и в BACKUP_COPY_DIR).
 # --keep N           оставить N последних наборов этого проекта (N >= 1, по умолчанию 14).
+#                    Автоматическая копия перед обновлением (метка pre-…) вытесняет только такие же копии, обычные наборы не трогает.
 # --no-rotate        не удалять предыдущие наборы при создании страховочной копии.
 # --print-path       вывести в stdout только путь к готовому дампу, сообщения направить в stderr.
 set -euo pipefail
@@ -141,6 +142,8 @@ rotate() { # rotate КАТАЛОГ
     [ -f "$f" ] && [ "$f" != "$d/${OUT##*/}" ] || continue
     key="${f#"$d/${COMPOSE_PROJECT_NAME}-db-"}"; key="${key%.dump}"
     [[ "$key" =~ ^[0-9]{8}-[0-9]{6}(-.*)?$ ]] || continue
+    # копия перед обновлением идёт со своим числом по умолчанию: с ним она стёрла бы наборы, которые расписание хранит дольше (--keep 60)
+    [[ "$LABEL" != -pre-* || "$key" =~ ^[0-9-]+-pre- ]] || continue
     count=$((count+1)); (( count > 10#$KEEP )) || continue
     rm -f -- "$f" "$f.sha256" "$d/${COMPOSE_PROJECT_NAME}-env-$key.env" "$d/${COMPOSE_PROJECT_NAME}-env-$key.env.sha256" \
       "$d/${COMPOSE_PROJECT_NAME}-files-$key.tar.gz" "$d/${COMPOSE_PROJECT_NAME}-files-$key.tar.gz.sha256"
