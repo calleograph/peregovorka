@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import Meeting, MeetingGrant, MeetingParticipant, MeetingWhiteboard, Protocol, Recording, RestoreJob, Room, RoomAcl, RoomDeny, RoomModerator, User, utcnow
 from . import manifest as mf
-from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound
+from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.restore")
 LOCK = "lock:restore"
@@ -204,7 +204,7 @@ class RestoreService:
 
         by_dir: dict[str, dict[str, Any]] = {}
         for folder, storage in areas:
-            found = await asyncio.to_thread(self._walk, storage, sub, budget, on_dir)
+            found = await storage_call(self._walk, storage, sub, budget, on_dir)
             for d, names in found:
                 if isinstance(storage, LocalStorage):            # в каталоге записей рядом с видео лежат локальные копии аудио: их находит область Audio
                     names = [n for n in names if n == mf.FILENAME or (mf.classify(n) or ("",))[0] == "video_mix"]
@@ -268,12 +268,12 @@ class RestoreService:
             storage = areas.get(key[0])
             if mfile is not None and storage is not None:
                 try:
-                    size = await asyncio.to_thread(storage.size_of, f"{d}/{key[1]}")
+                    size = await storage_call(storage.size_of, f"{d}/{key[1]}")
                     if size != mfile.get("size"):
                         row["state"] = "mismatch"
                         problems.append(f"{key[1]}: размер не совпадает с паспортом")
                     elif deep:
-                        _, digest = await asyncio.to_thread(mf.hash_file, storage, f"{d}/{key[1]}", throttle=0.002)
+                        _, digest = await storage_call(mf.hash_file, storage, f"{d}/{key[1]}", throttle=0.002)
                         row["state"] = "ok" if digest == mfile.get("sha256") else "mismatch"
                         if row["state"] == "mismatch":
                             problems.append(f"{key[1]}: контрольная сумма не совпадает")
@@ -551,7 +551,7 @@ class RestoreService:
                 lines.append(f"{name}: хранилище «{area}» не настроено — пропущен.")
                 continue
             try:
-                size, digest = await asyncio.to_thread(mf.hash_file, storage, rel, throttle=0.002)
+                size, digest = await storage_call(mf.hash_file, storage, rel, throttle=0.002)
             except StorageNotFound:
                 lines.append(f"{name}: файл не найден — пропущен.")
                 continue
@@ -582,7 +582,7 @@ class RestoreService:
                 if size > MAX_TEXT:
                     lines.append(f"{name}: слишком большой текст ({size} байт) — пропущен.")
                     continue
-                text = (await asyncio.to_thread(storage.read_bytes, rel)).decode("utf-8", "replace")
+                text = (await storage_call(storage.read_bytes, rel)).decode("utf-8", "replace")
                 db.add(Protocol(meeting_id=meeting.id, kind=kind, status="ready", content=text, created_by="восстановление", title=(f"Восстановлено: {d}" if first_title else None),
                                 meta={"dir": d, "location": f"{area}/{rel}", "restored": str(job_id), "sha256": digest, "trusted": trusted}))
                 first_title = False
@@ -591,7 +591,7 @@ class RestoreService:
             elif kind == "board":
                 if await db.get(MeetingWhiteboard, meeting.id) is not None:
                     continue
-                xml = (await asyncio.to_thread(storage.read_bytes, rel)).decode("utf-8", "replace")
+                xml = (await storage_call(storage.read_bytes, rel)).decode("utf-8", "replace")
                 if size <= MAX_TEXT and xml.lstrip().startswith("<"):
                     db.add(MeetingWhiteboard(meeting_id=meeting.id, xml=xml, seq=0, shapes=max(1, xml.count("<mxCell") - 2), updated_by="восстановление"))
                     added.append(name)

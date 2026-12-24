@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import Recording, RecordingWaveform, utcnow
 from . import mixdown
-from .storage import StorageError
+from .storage import StorageError, storage_call
 
 log = logging.getLogger("app.waveforms")
 
@@ -137,7 +137,7 @@ class WaveformService:
                     raise StorageError("файл записи недоступен")
                 fd, tmp = tempfile.mkstemp(prefix="wave-", suffix=Path(path).suffix or ".bin")
                 os.close(fd)
-                await asyncio.to_thread(storage.copy_out, path, tmp)
+                await storage_call(storage.copy_out, path, tmp)
                 src = tmp
             async with self._ps.heavy("waveform"):
                 peaks = await asyncio.to_thread(compute_peaks, src)

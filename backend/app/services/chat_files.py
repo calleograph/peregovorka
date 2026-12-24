@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import re
@@ -23,7 +22,7 @@ from ..models import ChatAttachment, ChatFile, Meeting, utcnow
 from .filestore import FileStore
 from .settings import ChatFilesSettings
 from .reconcile import mark_missing
-from .storage import StorageError, StorageNotFound
+from .storage import StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.chat_files")
 
@@ -149,10 +148,10 @@ class ChatFilesService:
         key = key_for(aid, ext)
         try:
             backend, profile_id = await self._files.chat_backend(db)
-            await asyncio.to_thread(backend.write_bytes, key, data)
-            stored = await asyncio.to_thread(backend.size_of, key)
+            await storage_call(backend.write_bytes, key, data)
+            stored = await storage_call(backend.size_of, key)
             if stored != len(data):                                     # записано не всё (диск заполнен, обрыв сети до SMB): вложение не создаём
-                await asyncio.to_thread(backend.delete, key)
+                await storage_call(backend.delete, key)
                 raise StorageError(f"в хранилище {stored} байт из {len(data)}")
         except StorageError as exc:
             self._fail("chat_file_save_failed", exc, owner, {"name": name, "size": len(data)})
@@ -182,7 +181,7 @@ class ChatFilesService:
             raise AttachmentError("Файл удалён из хранилища и больше недоступен.", 410)
         try:
             backend = await self._files.chat_backend_for(db, att.profile_id)
-            return await asyncio.to_thread(backend.read_bytes, att.storage_key)
+            return await storage_call(backend.read_bytes, att.storage_key)
         except StorageNotFound:
             await mark_missing(db, att, self.journal, "вложение чата")
             raise AttachmentError("Файл не найден в хранилище — вероятно, его удалили вне приложения. Он больше не будет предлагаться.", 410) from None
@@ -199,7 +198,7 @@ class ChatFilesService:
                 continue
             try:
                 backend = await self._files.chat_backend_for(db, att.profile_id)
-                await asyncio.to_thread(backend.delete, att.storage_key)
+                await storage_call(backend.delete, att.storage_key)
             except StorageError as exc:
                 failed.add(att.id)
                 self._fail("chat_file_delete_failed", exc, getattr(att, "meeting_id", None) or getattr(att, "chat_id", None), {"attachment": str(att.id)})

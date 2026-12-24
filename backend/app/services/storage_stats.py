@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 
 from ..models import ChatAttachment, Recording, StorageSyncRun
-from .storage import StorageError
+from .storage import StorageError, storage_call
 
 log = logging.getLogger("app.storage_stats")
 
@@ -98,7 +98,7 @@ class StorageStats:
         local, external, external_video = await asyncio.to_thread(self._tally, rows, root, vsplit)
         legacy_ext = "" if getattr(cfg, "profile_id", "") else "audio"
         ext_scan = os.path.join(address, "Audio" if getattr(cfg, "profile_id", "") else legacy_ext) if enabled and kind == "local" and address else None
-        local_scan, ext_scan_res = await asyncio.gather(asyncio.to_thread(scan_dir, root), asyncio.to_thread(scan_dir, ext_scan) if ext_scan else _none())
+        local_scan, ext_scan_res = await asyncio.gather(asyncio.to_thread(scan_dir, root), storage_call(scan_dir, ext_scan) if ext_scan else _none())
         out = {"measured_at": _now(), "volumes": [], "sync": ({"at": last.finished_at.isoformat() if last and last.finished_at else None, "status": last.status, "orphans": last.orphans, "missing": last.missing} if last else None)}
         out["volumes"].append(await self._volume("local", "Локальный диск сервера", "local", root, local, None,
                                                  lambda: shutil.disk_usage(root if os.path.isdir(root) else os.path.dirname(root)), prev.get("local"), scan=local_scan))
@@ -163,7 +163,7 @@ class StorageStats:
         if probe is not None and not unavailable:
             try:
                 t0 = time.monotonic()
-                usage = await asyncio.wait_for(asyncio.to_thread(probe), VOLUME_TIMEOUT_S)
+                usage = await asyncio.wait_for(storage_call(probe), VOLUME_TIMEOUT_S)
                 total, free = (usage.total, usage.free) if hasattr(usage, "total") else usage
                 v.update(total=int(total), free=int(free), used_percent=round((total - free) * 100 / total, 1) if total else None, last_ok_at=v["measured_at"], probe_ms=round((time.monotonic() - t0) * 1000))
             except asyncio.TimeoutError:

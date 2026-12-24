@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import Meeting, Recording, StorageMigration, StorageTransfer, StorageTransferItem, utcnow
 from .recordings import delete_recording_file
-from .storage import CHUNK, LocalStorage, StorageError, StorageNotFound
+from .storage import CHUNK, LocalStorage, StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.transfer")
 
@@ -283,7 +283,7 @@ class TransferService:
         if isinstance(base, LocalStorage) and not getattr(base, "_marker", None):
             raise Unavailable("Хранилище-папка не отмечено как внешний том: отметьте «внешний том» в настройках хранилища и нажмите «Проверить» (ставится метка), иначе при отключении сетевой папки файлы попали бы на локальный диск.")
         try:
-            await asyncio.to_thread(storage.probe)
+            await storage_call(storage.probe)
         except StorageError as exc:
             raise Unavailable(f"Внешнее хранилище недоступно: {exc}") from None
         return storage
@@ -300,7 +300,7 @@ class TransferService:
             raise Unavailable("Для переноса выберите профиль внешнего хранилища записей.")
         size = st.st_size
         try:
-            _, free = await asyncio.to_thread(storage.volume)
+            _, free = await storage_call(storage.volume)
         except (StorageError, OSError, NotImplementedError):
             free = None                                                   # том не сообщает свободное место — не блокируем, ошибка записи всё равно будет поймана
         if free is not None and free < size + RESERVE:
@@ -308,12 +308,12 @@ class TransferService:
         digest = await asyncio.to_thread(sha256_file, src)
         copied = False
         try:
-            loc = await asyncio.to_thread(storage.copy_in, rec.path, str(src))
+            loc = await storage_call(storage.copy_in, rec.path, str(src))
             copied = True
-            got = await asyncio.to_thread(storage.size_of, rec.path)
+            got = await storage_call(storage.size_of, rec.path)
             if got != size:
                 raise TransferError(f"размер на назначении ({got}) не совпал с источником ({size})")
-            if await asyncio.to_thread(sha256_storage, storage, rec.path, size) != digest:
+            if await storage_call(sha256_storage, storage, rec.path, size) != digest:
                 raise TransferError("контрольная сумма на назначении не совпала с источником")
             if os.stat(src).st_size != size or await asyncio.to_thread(sha256_file, src) != digest:
                 raise TransferError("файл изменился во время копирования")
@@ -334,9 +334,9 @@ class TransferService:
     async def _to_local(self, db: AsyncSession, rec: Recording, item: StorageTransferItem) -> str | None:
         storage = await self._storage(db, rec)
         try:
-            size = await asyncio.to_thread(storage.size_of, rec.path)
+            size = await storage_call(storage.size_of, rec.path)
         except StorageError as exc:
-            if not await asyncio.to_thread(storage.exists, rec.path):
+            if not await storage_call(storage.exists, rec.path):
                 raise TransferError("файл не найден во внешнем хранилище") from None
             raise Unavailable(f"Внешнее хранилище недоступно: {exc}") from None
         root = self._root
@@ -347,11 +347,11 @@ class TransferService:
         tmp = dst.with_name(dst.name + ".transfer")
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
-            await asyncio.to_thread(storage.copy_out, rec.path, str(tmp))
+            await storage_call(storage.copy_out, rec.path, str(tmp))
             if tmp.stat().st_size != size:
                 raise TransferError(f"размер на назначении ({tmp.stat().st_size}) не совпал с источником ({size})")
             digest = await asyncio.to_thread(sha256_file, tmp)
-            want = rec.sha256 or await asyncio.to_thread(sha256_storage, storage, rec.path, size)
+            want = rec.sha256 or await storage_call(sha256_storage, storage, rec.path, size)
             if digest != want:
                 raise TransferError("контрольная сумма на назначении не совпала с источником")
             await asyncio.to_thread(os.replace, tmp, dst)
@@ -370,7 +370,7 @@ class TransferService:
     @staticmethod
     async def _drop(storage, rel: str) -> None:
         try:
-            await asyncio.to_thread(storage.delete, rel)
+            await storage_call(storage.delete, rel)
         except Exception:  # noqa: BLE001 — недописанную копию на назначении убираем, если получится; источник цел
             pass
 
@@ -421,8 +421,8 @@ class TransferService:
         except FileNotFoundError:
             local_ok = False
         try:
-            external_ok = (await asyncio.to_thread(storage.size_of, rec.path) == rec.size_bytes
-                           and await asyncio.to_thread(sha256_storage, storage, rec.path, rec.size_bytes) == rec.sha256)
+            external_ok = (await storage_call(storage.size_of, rec.path) == rec.size_bytes
+                           and await storage_call(sha256_storage, storage, rec.path, rec.size_bytes) == rec.sha256)
         except StorageNotFound:
             external_ok = False
         if not local_ok and not external_ok:
@@ -439,10 +439,10 @@ class TransferService:
         if local_ok and external_ok:
             if outward:
                 return await asyncio.to_thread(delete_recording_file, self._ps._s.recordings_path, rec.path)
-            await asyncio.to_thread(storage.delete, rec.path)
+            await storage_call(storage.delete, rec.path)
             rec.export_profile_id = None
             return True
-        source_exists = local.is_file() if outward else await asyncio.to_thread(storage.exists, rec.path)
+        source_exists = local.is_file() if outward else await storage_call(storage.exists, rec.path)
         if source_exists:
             self._emit("storage_transfer_source_changed", "После переноса содержимое исходного файла изменилось. Файл сохранён.", level="warn", rec=str(rec.id))
         if not outward:

@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import re
@@ -27,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Recording, Room, RoomAcl, RoomDeny, RoomModerator, User, utcnow
-from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound
+from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.manifest")
 FORMAT = "peregovorka-meeting-manifest"
@@ -233,7 +232,7 @@ class ManifestService:
         seen: set = set()
         for folder, directory, storage, group in targets:
             try:
-                n = await asyncio.to_thread(self._write_one, storage, folder, directory, ctx, inst, group, seen)
+                n = await storage_call(self._write_one, storage, folder, directory, ctx, inst, group, seen)
                 written += n
             except StorageError as exc:
                 log.warning("Паспорт встречи не записан", extra={"meeting_id": str(meeting_id), "folder": folder, "error": str(exc)[:200]})

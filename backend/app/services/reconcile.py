@@ -13,7 +13,6 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -30,7 +29,7 @@ from ..models import ChatAttachment, Meeting, MeetingChatMessage, MeetingWhitebo
 from . import manifest as mf
 from .filestore import AUDIO, BOARDS, CHAT, PROTOCOLS, TRANSCRIPTS, VIDEO, FileStore
 from .material_archive import archived_filter
-from .storage import StorageBackend, StorageError, StorageNotFound
+from .storage import StorageBackend, StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.reconcile")
 
@@ -174,7 +173,7 @@ class Reconciler:
             else:
                 b = None
             if b is not None:
-                await asyncio.to_thread(b.probe)
+                await storage_call(b.probe)
             cache[key] = b
             return b
         except StorageError as exc:
@@ -355,7 +354,7 @@ class Reconciler:
         ck = (o.backend_key, o.dir)
         if ck not in dir_cache:
             try:
-                dir_cache[ck] = await asyncio.to_thread(backend.list_dir, o.dir) if o.dir else []
+                dir_cache[ck] = await storage_call(backend.list_dir, o.dir) if o.dir else []
             except StorageError as exc:
                 dir_cache[ck] = None
                 fe = rep.folder_errors.setdefault(o.backend_key, {"count": 0, "error": str(exc)[:200]})
@@ -366,7 +365,7 @@ class Reconciler:
                     # старые настройки без профиля: все папки документов — один каталог, ожидаемые имена общие
                     known = set().union(*(expected.get((f"docs:{f}", o.dir), set()) for f in DOC_FOLDERS))
                 for name in dir_cache[ck] or []:
-                    if name == mf.FILENAME and o.model != "attachment" and await asyncio.to_thread(_own_manifest, backend, o.dir, str(o.row.meeting_id), self._key):
+                    if name == mf.FILENAME and o.model != "attachment" and await storage_call(_own_manifest, backend, o.dir, str(o.row.meeting_id), self._key):
                         continue
                     if name not in known and not _SERVICE_NAME.search(name):
                         rep.orphans += 1

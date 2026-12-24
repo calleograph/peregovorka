@@ -37,7 +37,7 @@ from ..models import ChatAttachment, ChatFile, Protocol, Recording, StorageMigra
 from .auto_backup import FOLDER as BACKUPS
 from .filestore import AUDIO, BOARDS, CHAT, FileStore, LOGS, PROTOCOLS, PrefixedStorage, TRANSCRIPTS, VIDEO
 from .settings import SettingsError
-from .storage import CHUNK, MARKER, StorageError, StorageNotFound, StreamStopped
+from .storage import CHUNK, MARKER, StorageError, StorageNotFound, StreamStopped, storage_call
 
 log = logging.getLogger("app.storage_migration")
 
@@ -330,8 +330,8 @@ class StorageMigrations:
         async with self._sm() as db:
             job = await self._job(db, job_id)
             try:
-                src = await asyncio.to_thread(self._files.build, await self._files.row(db, job.source_id))
-                dst = await asyncio.to_thread(self._files.build, await self._files.row(db, job.target_id))
+                src = await storage_call(self._files.build, await self._files.row(db, job.source_id))
+                dst = await storage_call(self._files.build, await self._files.row(db, job.target_id))
             except (SettingsError, StorageError) as exc:
                 raise Unavailable(str(exc)) from None
         return job, PrefixedStorage(src, ""), PrefixedStorage(dst, "")
@@ -339,7 +339,7 @@ class StorageMigrations:
     async def _probe(self, src, dst) -> None:
         for name, st in (("исходное", src), ("целевое", dst)):
             try:
-                await asyncio.to_thread(st.probe)
+                await storage_call(st.probe)
             except StorageError as exc:
                 raise Unavailable(f"{name} хранилище: {exc}") from None
 
@@ -348,7 +348,7 @@ class StorageMigrations:
         """Файлы источника порциями: обход сетевого ресурса с миллионом файлов не держит цикл событий и не копит всё в памяти."""
         it = iter(src.walk(""))
         while True:
-            batch = await asyncio.to_thread(lambda: list(itertools.islice(it, 500)))
+            batch = await storage_call(lambda: list(itertools.islice(it, 500)))
             if not batch:
                 return
             yield [(p, s, m) for p, s, m in batch if scanned(p) and GROUP_OF[category_of(p)] in groups]
@@ -379,10 +379,10 @@ class StorageMigrations:
         except StorageError as exc:
             raise Unavailable(str(exc)) from None
         try:
-            _all, free = await asyncio.to_thread(dst.volume)
+            _all, free = await storage_call(dst.volume)
         except StorageError:
             free = None
-        speed = await asyncio.to_thread(speed_sample, dst)
+        speed = await storage_call(speed_sample, dst)
         est = {"categories": [{"key": k, "title": CATEGORIES[k], **v} for k, v in sorted(by.items(), key=lambda kv: -kv[1]["bytes"])], "target_free": free, "speed_bps": int(speed) if speed else None,
                "seconds": int(size / speed) + total // 20 if speed else None, "not_in_profiles": "Сегменты идущего эфира и записи, ещё не выгруженные с диска сервера, в хранилищах не лежат и здесь не переносятся. Корзины и снимки сервера хранения не переносятся."}
         await self._set(job_id, state="ready", total=total, bytes_total=size, estimate=est, note=f"Оценка готова: {total} файлов, {size} байт")
@@ -430,7 +430,7 @@ class StorageMigrations:
     async def _copy_item(self, job_id: uuid.UUID, it: StorageMigrationItem, src, dst, stop: Event) -> None:
         state, sha, error, size = "done", None, None, it.size
         try:
-            sha, size = await asyncio.to_thread(copy_file, src, dst, it.path, it.mtime, overwrite=it.overwrite, stop=stop)
+            sha, size = await storage_call(copy_file, src, dst, it.path, it.mtime, overwrite=it.overwrite, stop=stop)
         except StorageNotFound:
             state, error = "gone", "Файл исчез с исходного хранилища (удалён по сроку хранения или вручную)"
         except Conflict as exc:
@@ -438,7 +438,7 @@ class StorageMigrations:
         except (StorageError, OSError) as exc:
             await self._probe(src, dst)                      # недоступное хранилище: файл не виноват, попытка не считается
             try:
-                _t, free = await asyncio.to_thread(dst.volume)
+                _t, free = await storage_call(dst.volume)
             except StorageError:
                 free = None
             if free is not None and free < it.size + (64 << 20):
@@ -500,7 +500,7 @@ class StorageMigrations:
         try:
             it = iter(dst.walk(""))
             while True:
-                batch = await asyncio.to_thread(lambda: list(itertools.islice(it, 2000)))
+                batch = await storage_call(lambda: list(itertools.islice(it, 2000)))
                 if not batch:
                     break
                 have.update((p, s) for p, s, _ in batch)
@@ -556,7 +556,7 @@ class StorageMigrations:
         await self._probe(src, dst)
         source, target = str(job.source_id), str(job.target_id)
         before: dict[str, dict] = {}
-        loc_src, loc_dst = await asyncio.to_thread(src.location), await asyncio.to_thread(dst.location)
+        loc_src, loc_dst = await storage_call(src.location), await storage_call(dst.location)
         async with self._sm() as db:
             try:
                 for g in job.groups:
@@ -648,7 +648,7 @@ class StorageMigrations:
                     sample = (await db.execute(select(Recording).where(Recording.export_status == "exported", Recording.file_state == "ok", Recording.export_profile_id == job.target_id).limit(1))).scalars().first()
                     if sample is not None:
                         size, reader = await self._ps.media_source(db, sample)
-                        await asyncio.to_thread(lambda: next(iter(reader(0, min(size, 1024) - 1)), None))
+                        await storage_call(lambda: next(iter(reader(0, min(size, 1024) - 1)), None))
             except (StorageError, SettingsError, OSError) as exc:
                 return str(exc)
             if "backups" in groups and self.verify_backup is not None:
@@ -662,15 +662,15 @@ class StorageMigrations:
         if st is None:
             raise StorageError(f"функция {folder} не видит хранилище после переключения")
         name = f".peregovorka-write-test-{uuid.uuid4().hex[:8]}"
-        await asyncio.to_thread(st.write_bytes, name, b"ok")
+        await storage_call(st.write_bytes, name, b"ok")
         try:
             async with self._sm() as db:
                 row = await self._files.row(db, job.target_id)
-                base = await asyncio.to_thread(self._files.build, row)
-            if not await asyncio.to_thread(PrefixedStorage(base, folder).exists, name):
+                base = await storage_call(self._files.build, row)
+            if not await storage_call(PrefixedStorage(base, folder).exists, name):
                 raise StorageError(f"новый файл функции {folder} попал не на целевое хранилище")
         finally:
-            await asyncio.to_thread(st.delete, name)
+            await storage_call(st.delete, name)
 
     # ---------------------------------------------------------------------------- очистка
     async def _clean(self, job_id: uuid.UUID) -> None:
@@ -687,7 +687,7 @@ class StorageMigrations:
             if not items:
                 break
             for it in items:
-                state, error = await asyncio.to_thread(self._clean_one, src, dst, it, stop)
+                state, error = await storage_call(self._clean_one, src, dst, it, stop)
                 if state == "cleaned":
                     freed += it.size
                     removed += 1
@@ -697,7 +697,7 @@ class StorageMigrations:
                     await db.execute(update(StorageMigrationItem).where(StorageMigrationItem.id == it.id).values(state=state, error=None if state == "cleaned" else error))
                     await db.commit()
         for top in (AUDIO, VIDEO, TRANSCRIPTS, PROTOCOLS, CHAT, BOARDS, LOGS, BACKUPS):
-            await asyncio.to_thread(self._prune, src, top)
+            await storage_call(self._prune, src, top)
         left: dict[str, int] = {}
         async with self._sm() as db:
             for state, n in (await db.execute(select(StorageMigrationItem.state, func.count()).where(StorageMigrationItem.migration_id == job_id).group_by(StorageMigrationItem.state))).all():

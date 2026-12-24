@@ -24,7 +24,7 @@ from ..logging_setup import request_id_var, scrub
 from ..models import AuditLog, EventLog, utcnow
 from .settings import JournalSettings, SettingsError, SettingsService
 from .filestore import LOGS, FileStore
-from .storage import StorageError, build_storage
+from .storage import StorageError, build_storage, storage_call
 
 log = logging.getLogger("app.journal")
 
@@ -168,7 +168,7 @@ class Journal:
             now = datetime.now(timezone.utc)
             body = "\n".join(json.dumps({**e, "at": e["at"].isoformat()}, ensure_ascii=False, default=str) for e in items) + "\n"
             rel = f"{EXT_DIR}/{now:%Y-%m-%d}/{now:%H%M%S}-{uuid.uuid4().hex[:4]}.ndjson"
-            await asyncio.to_thread(storage.write_bytes, rel, body.encode("utf-8"))
+            await storage_call(storage.write_bytes, rel, body.encode("utf-8"))
             self.last_external = {"ok": True, "at": now.isoformat(), "error": None, "files": self.last_external.get("files", 0) + 1}
         except (StorageError, OSError) as exc:
             self._ext = (items + self._ext)[-5000:]  # не теряем, попробуем в следующий раз (с ограничением памяти)
@@ -241,9 +241,9 @@ class Journal:
                 storage = await self._storage(cfg)
                 if storage is not None:
                     day_cut = cutoff.strftime("%Y-%m-%d")
-                    for name in await asyncio.to_thread(storage.list_dir, EXT_DIR):
+                    for name in await storage_call(storage.list_dir, EXT_DIR):
                         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", name) and name < day_cut:
-                            await asyncio.to_thread(storage.delete_dir, f"{EXT_DIR}/{name}")
+                            await storage_call(storage.delete_dir, f"{EXT_DIR}/{name}")
                             stats["external_days"] += 1
             except (StorageError, SettingsError, OSError) as exc:
                 log.error("Очистка журнала во внешнем хранилище не удалась", extra={"error": str(exc)})

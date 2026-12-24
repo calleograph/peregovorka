@@ -44,7 +44,7 @@ from .recordings import delete_recording_file, drop_pcm, finalize_pcm_files
 from .segments import author_name
 from .settings import SettingsError, SettingsService
 from .manifest import FILENAME as MANIFEST_FILE, classify
-from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, unique_meeting_dir
+from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, storage_call, unique_meeting_dir
 
 DELETE_BACKOFF_S = (60, 300, 900, 3600, 6 * 3600)        # пауза перед повтором удаления файла записи (по номеру попытки; дальше — раз в 6 часов)
 log = logging.getLogger("app.protocols")
@@ -599,7 +599,7 @@ class ProtocolService:
                     await db.flush()
                     try:
                         dir_rel = await unique_meeting_dir(storage, rel)
-                        loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
+                        loc = await storage_call(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
                         rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
                         await self._export_collab(db, meeting, dir_rel, tz)
                     except StorageError as exc:
@@ -645,11 +645,11 @@ class ProtocolService:
             msgs = await chat_messages(db, meeting.id)
             chat = await self._open(db, "storage", CHAT)
             if msgs and chat is not None:
-                await asyncio.to_thread(chat.write_bytes, f"{dir_rel}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
+                await storage_call(chat.write_bytes, f"{dir_rel}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
             board = await db.get(MeetingWhiteboard, meeting.id)
             boards = await self._open(db, "storage", BOARDS) if board is not None and board.xml and board.shapes > 0 else None
             if boards is not None and board is not None:
-                await asyncio.to_thread(boards.write_bytes, f"{dir_rel}/whiteboard.drawio", board.xml.encode("utf-8"))
+                await storage_call(boards.write_bytes, f"{dir_rel}/whiteboard.drawio", board.xml.encode("utf-8"))
         except StorageError as exc:
             log.error("Выгрузка чата/схемы не удалась", extra={"meeting_id": str(meeting.id), "error": str(exc)})
 
@@ -800,11 +800,11 @@ class ProtocolService:
                 raise StorageError("хранилище " + ("видеозаписей" if area == "video" else "записей") + " недоступно или настроено некорректно")
             size = (await asyncio.to_thread(src.stat)).st_size
             digest = await asyncio.to_thread(sha256_file, src)
-            loc = await asyncio.to_thread(storage.copy_in, rec.path, str(src))      # потоком: запись встречи может быть большой
-            got = await asyncio.to_thread(storage.size_of, rec.path)
+            loc = await storage_call(storage.copy_in, rec.path, str(src))      # потоком: запись встречи может быть большой
+            got = await storage_call(storage.size_of, rec.path)
             if got != size:
                 raise StorageError(f"размер копии в хранилище ({got}) не совпал с исходным ({size})")
-            if not keep_local and await asyncio.to_thread(sha256_storage, storage, rec.path, size) != digest:
+            if not keep_local and await storage_call(sha256_storage, storage, rec.path, size) != digest:
                 raise StorageError("контрольная сумма копии в хранилище не совпала с исходной")
             rec.export_status, rec.export_location, rec.export_error, rec.exported_at = "exported", loc, None, utcnow()
             rec.export_area, rec.sha256, rec.size_bytes = area, digest, size
@@ -849,7 +849,7 @@ class ProtocolService:
         storage = await self.storage_for(db, rec) if rec.export_status == "exported" else None
         if storage is None:
             raise StorageError("Файл записи недоступен")
-        return await asyncio.to_thread(storage.read_bytes, rec.path)
+        return await storage_call(storage.read_bytes, rec.path)
 
     async def media_source(self, db: AsyncSession, rec: Recording) -> tuple[int, "Callable[[int, int], Iterator[bytes]]"]:
         """Источник для воспроизведения: (размер, чтение диапазона). Локальный файл или внешнее хранилище; физические пути наружу не выдаются.
@@ -879,7 +879,7 @@ class ProtocolService:
             return full.stat().st_size, local
         if storage is None:
             raise StorageError("Файл записи недоступен")
-        size = await asyncio.to_thread(storage.size_of, rec.path)
+        size = await storage_call(storage.size_of, rec.path)
         return size, lambda s, e: storage.read_range(rec.path, s, e)
 
     async def delete_recording(self, db: AsyncSession, rec: Recording) -> bool:
@@ -904,8 +904,8 @@ class ProtocolService:
                 storage = await self.storage_for(db, rec)
                 if storage is None:
                     raise StorageError("внешнее хранилище этой записи не найдено в настройках — файл мог остаться в нём")
-                await asyncio.to_thread(storage.delete, rec.path)
-                if await asyncio.to_thread(storage.exists, rec.path):
+                await storage_call(storage.delete, rec.path)
+                if await storage_call(storage.exists, rec.path):
                     raise StorageError("файл остался во внешнем хранилище после удаления")
         except (StorageError, OSError) as exc:
             rec.delete_attempts += 1
@@ -1308,7 +1308,7 @@ class ProtocolService:
             return
         name = "official-protocol.md" if rec.kind == "protocol" else "summary.md"
         try:
-            loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
+            loc = await storage_call(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
             rec.meta = {**(rec.meta or {}), "dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
             rec.file_state = "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
             await db.commit()
@@ -1342,7 +1342,7 @@ class ProtocolService:
                 for folder, names in TEXT_COPIES:
                     if backends[folder] is None:
                         raise StorageError("хранилище документов выключено или недоступно — файлы могли остаться в нём")
-                    await asyncio.to_thread(self._drop_text_copies, backends[folder], directory, names)
+                    await storage_call(self._drop_text_copies, backends[folder], directory, names)
                 cleared += 1
             except (StorageError, OSError) as exc:
                 failed[(mid, directory)] = (str(exc) or type(exc).__name__)[:300]
