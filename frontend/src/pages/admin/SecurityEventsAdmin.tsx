@@ -83,16 +83,16 @@ function Events() {
       {err && <div className="alert error" role="alert">{err}</div>}
       <div style={{ overflowX: "auto" }}>
         <table className="table small">
-          <thead><tr><th>Дата и время</th><th>IP-адрес</th><th>Учётная запись</th><th>Событие</th><th>Результат</th><th>Причина</th><th>Правило</th><th>Блокировка до</th><th>Компонент</th></tr></thead>
+          <thead><tr><th>Дата и время</th><th>IP-адрес</th><th>Учётная запись</th><th>Событие</th><th>Результат</th><th>Причина</th><th>Правило</th></tr></thead>
           <tbody>
             {rows.map((e) => (
               <tr key={e.id}>
-                <td className="nowrap">{fmt(e.at)}</td><td><code>{e.ip ?? "—"}</code></td><td>{e.account ?? "—"}</td><td>{e.kind_title}</td>
-                <td><span className={`badge ${e.result === "blocked" || e.result === "denied" ? "warn" : e.result === "passed" || e.result === "ok" ? "ok" : ""}`}>{RESULT[e.result] ?? (e.result || "—")}</span></td>
-                <td>{e.reason ?? "—"}</td><td><code>{e.rule ?? "—"}</code></td><td className="nowrap">{e.until ? fmt(e.until) : "—"}</td><td>{e.component || "—"}</td>
+                <td className="nowrap">{fmt(e.at)}</td><td className={e.ip?.includes(":") ? undefined : "nowrap"}><code>{e.ip ?? "—"}</code></td><td>{e.account ?? "—"}</td><td>{e.kind_title}</td>
+                <td><span className={`badge ${e.result === "blocked" || e.result === "denied" ? "warn" : e.result === "passed" || e.result === "ok" ? "ok" : ""}`}>{RESULT[e.result] ?? (e.result || "—")}</span>{e.until && <div className="muted small">до {fmt(e.until)}</div>}</td>
+                <td className="long">{e.reason ?? "—"}</td><td>{e.rule && <code>{e.rule}</code>}{e.component && <div className="muted small">{e.component}</div>}</td>
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={9} className="muted">Событий за выбранный период нет.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={7} className="muted">Событий за выбранный период нет.</td></tr>}
           </tbody>
         </table>
       </div>
