@@ -149,8 +149,8 @@ export function AuditAdmin() {
       <div className="table-scroll"><table className="table">
         <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Подробности</th><th>Результат</th><th>IP</th></tr></thead>
         <tbody>{list.items.map((r) => (
-          <tr key={r.id}><td>{fmt(r.at)}</td><td>{r.actor}{r.actor_type && r.actor_type !== "user" ? <span className="muted small"> ({r.actor_type})</span> : null}</td><td><code>{r.action}</code></td><td>{r.target_type} <span className="muted small">{r.target_id.slice(0, 8)}</span></td>
-            <td className="small">{r.details ? JSON.stringify(r.details).slice(0, 200) : ""}</td><td>{r.result && r.result !== "success" ? <span className="badge warn">{r.result === "denied" ? "отказ" : "ошибка"}</span> : "успех"}</td><td className="small" title={r.user_agent ?? ""}>{r.ip ?? ""}</td></tr>))}</tbody>
+          <tr key={r.id}><td style={{ minWidth: 104 }}>{fmt(r.at)}</td><td>{r.actor}{r.actor_type && r.actor_type !== "user" ? <span className="muted small"> ({r.actor_type})</span> : null}</td><td><code>{r.action}</code></td><td>{r.target_type} <span className="muted small">{r.target_id.slice(0, 8)}</span></td>
+            <td className="small long">{r.details ? JSON.stringify(r.details).slice(0, 200) : ""}</td><td>{r.result && r.result !== "success" ? <span className="badge warn">{r.result === "denied" ? "отказ" : "ошибка"}</span> : "успех"}</td><td className="small nowrap" title={r.user_agent ?? ""}>{r.ip ?? ""}</td></tr>))}</tbody>
       </table></div>
       <ListFooter list={list} empty="Записей по этим условиям нет." />
     </section>

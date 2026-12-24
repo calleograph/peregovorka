@@ -889,6 +889,7 @@ details.group { margin: 8px 0; }
 /* длинные значения (идентификаторы, JSON подробностей) переносятся внутри ячейки, а не растягивают страницу */
 .table td, .table th { overflow-wrap: break-word; }   /* слова целиком: «anywhere» позволял сжимать столбец до «персон|ала» */
 .table td code, .table td .mono { overflow-wrap: anywhere; }
+.table td.long { overflow-wrap: anywhere; width: 34%; }   /* подробности одной строкой без пробелов (JSON, диагностика) не вытесняют соседние столбцы за край */
 @media (max-width: 700px) { .table input[type="checkbox"] { width: 24px; height: 24px; } }   /* мелкие цели нажатия в таблицах (журнал, списки): не меньше 24 px, WCAG 2.2 / 2.5.8 */
 .btn.mini { min-width: 24px; }
 
