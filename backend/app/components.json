@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.93.3",
- "reviewed_at": "2026-12-23",
+ "release": "0.94.0",
+ "reviewed_at": "2026-12-24",
  "components": [
   {
    "key": "livekit_server",
@@ -115,7 +115,7 @@
    "group": "Видеосвязь и телефония",
    "pinned": "v1.15.0",
    "tested": "v1.15.0",
-   "reviewed_latest": "1.15.0",
+   "reviewed_latest": "1.16.0",
    "source": {
     "type": "docker",
     "registry": "hub",
@@ -149,7 +149,14 @@
    },
    "bundle": "livekit",
    "digest": "sha256:ac244a40268ce1dd1510fbff6eb529609ec68aceff1602343f79be8ca08c355b",
-   "note": "Необязательная служба видеозаписи. Образ закреплён, но на стенде разработчика не запускался (нет места под образ ≈ 3,8 ГБ): «проверено с» относится к логике приложения на подставной реализации."
+   "note": "Необязательная служба видеозаписи. Образ закреплён, но на стенде разработчика не запускался (нет места под образ ≈ 3,8 ГБ): «проверено с» относится к логике приложения на подставной реализации.",
+   "deferred": {
+    "version": "1.16.0",
+    "reason": "Вышел накануне выпуска и меняет основу записи и эфира: GStreamer 1.24 → 1.28, Chrome 154 → 159, постоянный битрейт AAC, новый ответ проверки здоровья. Наш рекордер открывает только собственную страницу сервера, исправления для чужих страниц и чужих хранилищ S3 его не касаются.",
+    "issue": "DEP-41",
+    "recheck": "2027-01-15",
+    "plan": "Запустить образ на стенде tests/live/egress: запись встречи, эфир HLS и RTMP дольше часа, задержка и расход процессора против 1.15.0, панель диагностики эфира, проверка здоровья после суток работы."
+   }
   },
   {
    "key": "mediamtx",
@@ -621,7 +628,7 @@
     "repo": "library/python",
     "suffix": "-slim"
    },
-   "digest": "sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+   "digest": "sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
    "deferred": {
     "version": "3.15",
     "reason": "Для torch 2.14.1 нет колёс под Python 3.15 (в PyPI только cp310–cp314): ASR на 3.15 не соберётся, а образы backend и ASR держим на одной версии.",
@@ -1306,7 +1313,7 @@
     "repo": "library/python",
     "suffix": "-slim"
    },
-   "digest": "sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+   "digest": "sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
    "deferred": {
     "version": "3.15",
     "reason": "Для torch 2.14.1 нет колёс под Python 3.15 (в PyPI только cp310–cp314).",
@@ -1436,7 +1443,7 @@
    "group": "Frontend",
    "pinned": "8.4.5",
    "tested": "8.4.5",
-   "reviewed_latest": "8.4.5",
+   "reviewed_latest": "8.4.6",
    "source": {
     "type": "npm",
     "name": "vite"
@@ -1640,7 +1647,7 @@
    "group": "Frontend",
    "pinned": "v32.5.5",
    "tested": "v32.5.5",
-   "reviewed_latest": "v33.0.8",
+   "reviewed_latest": "v33.0.9",
    "source": {
     "type": "github-release",
     "repo": "jgraph/drawio"
@@ -1663,7 +1670,7 @@
     "regex": "v(\\d+\\.\\d+\\.\\d+)"
    },
    "deferred": {
-    "version": "v33.0.8",
+    "version": "v33.0.9",
     "reason": "Перед обновлением встроенного редактора требуется проверить совместное редактирование и открытие ранее сохранённых схем.",
     "issue": "DEP-8",
     "recheck": "2027-01-15",
@@ -1899,7 +1906,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-23",
+  "checked_at": "2026-12-24",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [
