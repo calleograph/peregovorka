@@ -73,5 +73,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 120s;
+        # Запись встречи не копируется в /var/lib/nginx (до 1 ГБ на каждого медленного зрителя): место на системном диске кончалось бы. Буферы в памяти остаются
+        proxy_max_temp_file_size 0;
     }
 }
