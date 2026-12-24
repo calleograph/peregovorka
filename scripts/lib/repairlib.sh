@@ -227,7 +227,10 @@ repair_apply_nginx_site() {
 }
 
 repair_apply_media_address() {
-  "$REPO_ROOT/scripts/medianet.sh" apply --env "$ENV_FILE" || true      # код проверки после перезапуска учитывает и проброс портов — итог по факту ниже
+  local rc=0 old; old="$(upd_env_value "$ENV_FILE" LIVEKIT_NODE_IP)"
+  "$REPO_ROOT/scripts/medianet.sh" apply --env "$ENV_FILE" || rc=$?     # код 1 даёт и проверка после перезапуска (проброс портов) — итог по факту ниже
+  # Код 3: LiveKit не перезапущен и объявляет прежний адрес, а в .env уже новый — проблема исчезла бы из списка. Прежний адрес в .env оставляет её видимой
+  [ "$rc" -ne 3 ] || { upd_env_set_key "$ENV_FILE" LIVEKIT_NODE_IP "$old"; return 1; }
   if sip_enabled; then ( sanitize_project_env; load_env "$ENV_FILE"; dc up -d --no-build livekit-sip ) || warn "Служба телефонии не перезапущена: адрес для SIP обновится при её перезапуске"; fi
   ! repair_detect_media_address
 }

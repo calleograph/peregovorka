@@ -287,7 +287,7 @@ auto_repair() {
   ! op_busy || return 0       # идёт обновление или восстановление: проверим в следующий раз
   for id in "${REPAIR_AUTO[@]}"; do
     f="$DATA_ROOT/state/auto-repair-$id"
-    d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen"; continue; }
+    d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen" "$f.done"; continue; }      # проблема ушла: вернётся — исправим снова
     if [ "$(cat "$f.seen" 2>/dev/null)" != "$d" ]; then printf '%s' "$d" > "$f.seen"; continue; fi
     [ "$(cat "$f.done" 2>/dev/null)" = "$d" ] && continue
     printf '%s' "$d" > "$f.done"

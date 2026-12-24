@@ -119,6 +119,18 @@ t "смена адреса: подтверждена второй проверк
 t "смена адреса: та же смена второй раз не исправляется (неудача остаётся человеку)" eq "$(ar)" ""
 echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null
 t "смена адреса: следующая смена снова исправляется сама" eq "$(ar)" "FIX media_address"
+rm -f "$TMP/ar/moved"; ar >/dev/null; echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null
+t "смена адреса: проблема ушла и вернулась (сервер переехал обратно и снова сюда) — исправляется снова" eq "$(ar)" "FIX media_address"
+# настоящий medianet.sh: адрес сервера по ip — 203.0.113.9; код docker — DRC
+MA="$TMP/ma"; mkdir -p "$MA/bin"
+printf '#!/bin/sh\ncase "$*" in *addr*) echo "2: eth0    inet 203.0.113.9/24 brd 203.0.113.255" ;; *) echo "1.1.1.1 dev eth0 src 203.0.113.9" ;; esac\n' > "$MA/bin/ip"
+printf '#!/bin/sh\nexit "${DRC:-0}"\n' > "$MA/bin/docker"; printf '#!/bin/sh\n' > "$MA/bin/sleep"; chmod +x "$MA/bin/"*
+ma() { # ma КОД_DOCKER → код исправления и адрес в .env после него
+  printf 'COMPOSE_PROJECT_NAME=matest\nDATA_ROOT=%s/data\nLIVEKIT_NODE_IP=198.51.100.7\nLIVEKIT_PUBLIC_IP=off\n' "$MA" > "$MA/.env"
+  DRC="$1" PATH="$MA/bin:$PATH" bash -c 'source "$1/scripts/lib/common.sh"; ENV_FILE="$2"; repair_apply_media_address >/dev/null 2>&1; echo "$? $(upd_env_value "$2" LIVEKIT_NODE_IP)"' _ "$ROOT" "$MA/.env"
+}
+t "смена адреса: LiveKit не перезапустился — не «успешно», проблема остаётся в списке" eq "$(ma 1)" "1 198.51.100.7"
+t "смена адреса: перезапущен, но проверка нашла замечания (порты, проброс) — адрес исправлен" eq "$(ma 0)" "0 203.0.113.9"
 t "смена адреса: исправление разрешено помощнику и выполняется само" bash -c 'source "$1/scripts/lib/repairlib.sh"; printf "%s\n" "${REPAIR_IDS[@]}" | grep -qx media_address && printf "%s\n" "${REPAIR_AUTO[@]}" | grep -qx media_address && grep -q "auto_repair; last_scan" "$1/scripts/updater.sh"' _ "$ROOT"
 # Плановая смена домена одной командой: .env, адрес LiveKit на том же имени, прежний адрес остаётся разрешённым, backend пересоздаётся без сборки
 RD="$TMP/rd"; mkdir -p "$RD/bin"; printf '#!/bin/sh\necho "docker $*" >> "%s/docker.log"\n' "$RD" > "$RD/bin/docker"; chmod +x "$RD/bin/docker"
