@@ -402,3 +402,185 @@ def test_events_are_kept_for_the_journal(b):
     b.run(("ready",))
     assert any("Оценка" in e["text"] for e in b.job()["events"])
     assert asyncio.iscoroutinefunction(b.svc.step) and StorageMigration
+
+
+def due(b):
+    """Срок хранения лишних копий наступил."""
+    async def go(db):
+        job = await db.get(StorageMigration, uuid.UUID(b.id))
+        assert job.switched["clean_at"]
+        job.switched = {**job.switched, "clean_at": "2026-01-01T00:00:00+00:00"}
+        await db.commit()
+    call(b.c, go)
+
+
+def moved(b, groups=None):
+    use(b, enabled=True)
+    p = b.file("Audio/a.wav", b"1" * 100)
+    b.create(groups)
+    b.run(("ready",))
+    b.start()
+    b.run(("switched",))
+    return p
+
+
+def test_source_is_cleaned_by_itself_only_after_the_term(b):
+    p = moved(b)
+    assert b.job()["clean_at"], "срок виден администратору"
+    b.c.portal.call(b.svc.step)
+    assert p.exists() and b.job()["state"] == "switched", "неделя ещё не прошла"
+    due(b)
+    j = b.run(("cleaned",))
+    assert not p.exists() and (b.root_b / "Audio/a.wav").exists() and j["report"]["removed_files"] == 1
+    assert b.items() == [], "построчный список удалённых файлов не копится в базе"
+
+
+def test_admin_keeps_the_files(b):
+    p = moved(b)
+    assert b.c.post(f"{API}/{b.id}/keep").status_code == 200
+    assert b.job()["clean_at"] is None
+    b.c.portal.call(b.svc.step)
+    assert p.exists() and b.c.post(f"{API}/{b.id}/keep").status_code == 409
+
+
+def test_source_chosen_again_is_never_cleaned(b):
+    p = moved(b)
+    use(b, enabled=True)
+    assert b.c.post(f"{API}/{b.id}/clean", json={"confirm": "Старый том"}).status_code == 409
+    due(b)
+    b.c.portal.call(b.svc.step)
+    j = b.job()
+    assert p.exists() and j["state"] == "switched" and j["clean_at"] is None
+
+
+def test_file_still_opened_from_the_source_survives_the_cleaning(b):
+    room = make_room(b.c)
+    mid = _join(b.c, "alice", room["id"])["meeting_id"]
+    login(b.c, "root")
+    moved(b, ["audio"])
+    late = b.file("Audio/late.wav", b"2" * 50)
+
+    async def add(db):
+        db.add(Recording(meeting_id=uuid.UUID(mid), room_id=uuid.UUID(room["id"]), participant_identity="u", kind="participant", mime="audio/wav", path="late.wav", export_status="exported", export_area="audio", export_profile_id=uuid.UUID(b.a["id"])))
+        await db.commit()
+    call(b.c, add)
+    due(b)
+    j = b.run(("cleaned",))
+    assert late.exists() and not (b.root_a / "Audio/a.wav").exists() and j["report"]["kept"][0]["files"] == 1
+
+
+def test_cleaning_waits_for_a_vanished_source_instead_of_leaving_files(b, monkeypatch):
+    p = moved(b)
+    due(b)
+    real, down = LocalStorage.delete, {"on": True}
+
+    def delete(self, rel):
+        if down["on"] and rel == "Audio/a.wav":
+            raise StorageError("сеть пропала")
+        return real(self, rel)
+
+    async def probe(src, dst):
+        if down["on"] and b.job_state == "cleaning":
+            raise sm.Unavailable("исходное хранилище: нет связи")
+    b.job_state = ""
+    monkeypatch.setattr(LocalStorage, "delete", delete)
+    monkeypatch.setattr(b.svc, "_probe", probe)
+    b.c.portal.call(b.svc.step)                   # срок наступил → cleaning
+    clean_one = b.svc._clean_one
+
+    def spy(*a):
+        b.job_state = "cleaning"
+        return clean_one(*a)
+    monkeypatch.setattr(b.svc, "_clean_one", spy)
+    j = b.run(("waiting",))
+    assert p.exists() and j["resume_state"] == "cleaning"
+    down["on"] = False
+    assert b.run(("cleaned",))["report"]["removed_files"] == 1 and not p.exists()
+
+
+def cancelled_copy(b, monkeypatch):
+    p = b.file("Audio/a.wav", b"1" * 100)
+    b.file("Audio/b.wav", b"2" * 100)
+    theirs = b.root_b / "Audio/theirs.wav"
+    theirs.parent.mkdir(parents=True)
+    theirs.write_bytes(b"3")
+    real = sm.copy_file
+
+    def flaky(src, dst, rel, mtime, **kw):
+        if rel.endswith("b.wav"):
+            raise StorageError("обрыв")
+        return real(src, dst, rel, mtime, **kw)
+    monkeypatch.setattr(sm, "copy_file", flaky)
+    b.create(["audio"])
+    b.run(("ready",))
+    b.start()
+    b.run(("attention",))
+    assert b.c.post(f"{API}/{b.id}/cancel").status_code == 200
+    assert (b.root_b / "Audio/a.wav").exists() and b.job()["clean_at"]
+    return p, theirs
+
+
+def test_copies_of_a_cancelled_move_are_removed_from_the_target_only(b, monkeypatch):
+    p, theirs = cancelled_copy(b, monkeypatch)
+    due(b)
+    b.c.portal.call(b.svc.step)
+    j = b.run(("cancelled",))
+    assert not (b.root_b / "Audio/a.wav").exists() and p.exists() and theirs.exists(), "удалена только своя копия, источник и чужие файлы целы"
+    assert j["undo"] and j["clean_at"] is None and j["report"]["removed_files"] == 1
+
+
+def test_copy_of_a_cancelled_move_stays_when_it_became_the_only_one(b, monkeypatch):
+    p, _ = cancelled_copy(b, monkeypatch)
+    p.unlink()
+    due(b)
+    b.c.portal.call(b.svc.step)
+    b.run(("cancelled",))
+    assert (b.root_b / "Audio/a.wav").exists()
+
+
+def test_switched_off_source_does_not_block_new_moves(b, monkeypatch):
+    p = moved(b)
+
+    async def dead(src, dst):
+        raise sm.Unavailable("исходное хранилище: нет связи")
+    monkeypatch.setattr(b.svc, "_probe", dead)
+    due(b)
+    b.c.portal.call(b.svc.step)
+    j = b.job()
+    assert j["state"] == "switched" and j["clean_at"] > sm.utcnow().isoformat() and p.exists(), "очистка отложена, очередь свободна"
+
+    # очистка начата вручную и ждёт хранилище: её можно остановить, система остаётся на новом месте
+    b.c.post(f"{API}/{b.id}/clean", json={"confirm": "Старый том"})
+    b.run(("waiting",))
+    assert b.c.post(f"{API}/{b.id}/cancel").json()["state"] == "switched"
+
+
+def test_recording_deleted_after_the_move_leaves_nothing_on_the_source(b):
+    p = moved(b, ["audio"])
+    doc = b.root_b / "Audio/a.wav"
+    doc.unlink()                                  # запись удалили уже на новом хранилище, строки в базе нет
+    due(b)
+    j = b.run(("cleaned",))
+    assert not p.exists() and j["report"]["kept"] == []
+
+
+def test_recording_deleted_during_the_move_leaves_no_copy_on_the_target(b, monkeypatch):
+    room = make_room(b.c)
+    mid = _join(b.c, "alice", room["id"])["meeting_id"]
+    login(b.c, "root")
+    gone, lost = b.file("Audio/gone.wav", b"1" * 100), b.file("Audio/lost.wav", b"2" * 100)
+    b.file("Protocols/p.pdf", b"3")
+
+    async def add(db):                            # на второй файл запись ссылается: пропал он не потому, что его удалили
+        db.add(Recording(meeting_id=uuid.UUID(mid), room_id=uuid.UUID(room["id"]), participant_identity="u", kind="participant", mime="audio/wav", path="lost.wav", export_status="exported", export_area="audio",
+                         export_profile_id=uuid.UUID(b.a["id"])))
+        await db.commit()
+    call(b.c, add)
+    b.create(["audio", "documents"])
+    b.run(("ready",))
+    b.start()
+    b.run(("verifying",))
+    gone.unlink()
+    lost.unlink()
+    b.run(("switched",))
+    assert not (b.root_b / "Audio/gone.wav").exists() and (b.root_b / "Audio/lost.wav").exists() and (b.root_b / "Protocols/p.pdf").exists()

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type ApiError, type StorageMigration, type StorageMigrationDetail, type StorageProfile } from "../../api";
 import { bytes } from "../../util";
 import { ConfirmDialog, Modal } from "../../components/Dialogs";
-import { STATE_TITLE, duration, enoughSpace, isLive, isOpen, remaining } from "../../storageMigration";
+import { STATE_TITLE, duration, enoughSpace, isLive, isOpen, leftoverNote, remaining } from "../../storageMigration";
 
 const BADGE: Partial<Record<StorageMigration["state"], string>> = { cleaned: "ok", switched: "ok", attention: "warn", waiting: "warn", failed: "bad" };
 
@@ -57,10 +57,11 @@ function Report({ j }: { j: StorageMigration }) {
   if (!r) return null;
   return (
     <div className="small" role="status">
-      <div>Перенесено файлов: {r.moved_files} ({bytes(r.moved_bytes)}). Освобождено на «{j.source}»: {bytes(r.freed_bytes)}.</div>
-      {r.gone_files > 0 && <div>Исчезли с источника до копирования: {r.gone_files}.</div>}
+      {j.undo ? <div>Лишние копии удалены с «{j.target}»: {r.removed_files} ({bytes(r.freed_bytes)}).</div>
+        : <div>Перенесено файлов: {r.moved_files} ({bytes(r.moved_bytes)}). Освобождено на «{j.source}»: {bytes(r.freed_bytes)}.</div>}
+      {!j.undo && r.gone_files > 0 && <div>Исчезли с источника до копирования: {r.gone_files}.</div>}
       <div className="muted">Если на сервере хранения включена корзина, место освободится после её очистки.</div>
-      {r.kept.length > 0 && <div>Оставлено на источнике: {r.kept.map((k) => `${k.reason}: ${k.files}`).join("; ")}.</div>}
+      {r.kept.length > 0 && <div>Оставлено на «{j.undo ? j.target : j.source}»: {r.kept.map((k) => `${k.reason}: ${k.files}`).join("; ")}.</div>}
     </div>
   );
 }
@@ -72,6 +73,7 @@ function Job({ j, onChange }: { j: StorageMigration; onChange: () => void }) {
   const act = async (f: () => Promise<unknown>) => { setErr(""); try { await f(); onChange(); } catch (e) { setErr((e as ApiError).message); } };
   const refresh = useCallback(() => api.admin.migration(j.id).then(setDetail).catch((e) => setErr((e as ApiError).message)), [j.id]);
   const left = remaining(j);
+  const note = leftoverNote(j);
   return (
     <div className="card">
       <div className="row"><b>{j.source} → {j.target}</b><span className={`badge ${BADGE[j.state] ?? ""}`}>{STATE_TITLE[j.state]}</span>
@@ -79,7 +81,8 @@ function Job({ j, onChange }: { j: StorageMigration; onChange: () => void }) {
         {j.state === "ready" && <button className="btn mini primary" disabled={!enoughSpace(j)} onClick={() => void act(() => api.admin.startMigration(j.id))}>Начать перенос</button>}
         {j.state === "attention" && <button className="btn mini primary" onClick={() => void act(() => api.admin.retryMigration(j.id, false))}>Повторить ошибки</button>}
         {j.state === "attention" && <button className="btn mini" onClick={() => void act(() => api.admin.retryMigration(j.id, true))}>Повторить с заменой</button>}
-        {j.state === "switched" && <button className="btn mini danger" onClick={() => setCleaning(true)}>Очистить источник</button>}
+        {j.clean_at && <button className="btn mini" onClick={() => void act(() => api.admin.keepMigration(j.id))}>Не удалять</button>}
+        {j.state === "switched" && <button className="btn mini danger" onClick={() => setCleaning(true)}>Очистить сейчас</button>}
         {(["scanning", "ready", "copying", "attention", "verifying", "waiting"] as StorageMigration["state"][]).includes(j.state) && <button className="btn mini" onClick={() => void act(() => api.admin.cancelMigration(j.id))}>Отменить</button>}
         <button className="btn mini ghost" aria-expanded={!!detail} onClick={() => (detail ? setDetail(null) : void refresh())}>{detail ? "Скрыть журнал" : "Журнал"}</button>
       </div>
@@ -90,7 +93,7 @@ function Job({ j, onChange }: { j: StorageMigration; onChange: () => void }) {
         <div className="bar" role="progressbar" aria-valuenow={j.percent} aria-valuemin={0} aria-valuemax={100} aria-label="Прогресс переноса"><i style={{ width: `${j.percent}%` }} /></div>
         <div className="muted small">{j.percent}% · файлов {j.done} из {j.total} · {bytes(j.bytes_done)} из {bytes(j.bytes_total)}{j.speed_bps ? ` · ${bytes(j.speed_bps)}/с` : ""}{left != null && j.state === "copying" ? ` · осталось ${duration(left)}` : ""}{j.failed ? ` · ошибок ${j.failed}` : ""}</div>
       </>}
-      {j.state === "switched" && <div className="alert small" role="status">Система работает на «{j.target}», новые файлы пишутся туда. Файлы на «{j.source}» сохранены. Проверьте встречи и записи, затем очистите источник.</div>}
+      {note && <div className="alert small" role="status">{note}</div>}
       {j.error && <div className={`alert ${j.state === "waiting" ? "warn" : "error"} small`} role="alert">{j.error}</div>}
       {err && <div className="alert error small" role="alert">{err}</div>}
       <Report j={j} />
@@ -118,7 +121,7 @@ export default function StorageMigrationAdmin({ profiles }: { profiles: StorageP
   return (
     <section aria-label="Перенос между хранилищами">
       <h3>Перенос между хранилищами</h3>
-      <p className="muted small">Все данные с одного подключённого хранилища на другое: записи, документы встреч, вложения, журнал и копии настроек. Файлы проверяются по контрольной сумме, система переключается на новое хранилище, а старое очищается только по вашей команде.</p>
+      <p className="muted small">Все данные с одного подключённого хранилища на другое: записи, документы встреч, вложения, журнал и копии настроек. Файлы проверяются по контрольной сумме, система переключается на новое хранилище. Через неделю перенесённые файлы удаляются со старого: срок виден на карточке переноса, удаление можно отменить.</p>
       <div className="row"><button className="btn primary" disabled={profiles.length < 2 || jobs.some(isOpen)} onClick={() => setOpen(true)}>Перенести данные между хранилищами</button></div>
       {profiles.length < 2 && <p className="muted small">Сначала подключите второе хранилище.</p>}
       {err && <div className="alert error" role="alert">{err}</div>}

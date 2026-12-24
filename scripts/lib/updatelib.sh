@@ -183,6 +183,54 @@ upd_save_prev_images() { # OLD12
   done
 }
 
+# Уборка после успешного обновления: остаются образы работающей и предыдущей версии (для отката) и 5 последних копий .env. Удаляются только образы этого проекта:
+# собранные — по точному имени и тегу commit, сторонние (Egress, SIP, MediaMTX) — по дайджестам, закреплённым в прежних версиях проекта. Без --force: образ, занятый контейнером, Docker не отдаст.
+UPD_ENV_BACKUPS_KEEP=5
+_upd_media_pins() { # COMMIT… → дайджесты образов службы видео и телефонии, закреплённые в этих версиях
+  local c
+  for c in "$@"; do git -C "$REPO_ROOT" show "$c:deployment/compose.yml" 2>/dev/null; done |
+    grep -E 'image:.*(livekit/egress|livekit/sip|bluenviron/mediamtx)' | grep -oE 'sha256:[0-9a-f]{64}' | sort -u
+}
+upd_prune_old() {
+  local hist="$DATA_ROOT/state/deploy-history.log" cur="${TARGET:-}" prev lk ref repo tag id dg keep pins n=0 f i=0
+  [ "${DRY_RUN:-0}" != 1 ] && [ "${UPD_DISK_MAINTENANCE:-1}" != 0 ] && [ -n "$cur" ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ] || return 0
+  # повторное обновление на ту же версию (old = new) не делает её же «предыдущей»
+  prev="$(sed -n 's/.* old=\([0-9a-f]\{40\}\) new=\([0-9a-f]\{40\}\) .*/\1 \2/p' "$hist" 2>/dev/null | awk '$1 != $2 {p = $1} END {print p}')"
+  [ -n "$prev" ] || return 0                       # предыдущая версия неизвестна — удалять нечего и не по чему
+  lk="$(sed -n 's/^LIVEKIT_IMAGE_TAG=//p' "$(upd_state_get env_backup)" 2>/dev/null | tail -1 | tr -d "\"'[:space:]")"
+  while IFS=' ' read -r repo tag; do
+    ref="$repo:$tag"
+    case "$repo" in
+      "$COMPOSE_PROJECT_NAME"-backend|"$COMPOSE_PROJECT_NAME"-asr|"$COMPOSE_PROJECT_NAME"-web)
+        [[ "$tag" =~ ^(prev-)?[0-9a-f]{12}$ ]] || continue
+        case "${tag#prev-}" in "${cur:0:12}"|"${prev:0:12}"|"${OLD12:-}") continue ;; esac ;;
+      "$COMPOSE_PROJECT_NAME"-livekit)
+        [ -n "$lk" ] && [[ "$tag" =~ ^v[0-9.]+$ ]] || continue
+        case "$tag" in "${LIVEKIT_IMAGE_TAG:-}"|"$lk") continue ;; esac ;;
+      *) continue ;;
+    esac
+    docker image rm "$ref" >/dev/null 2>&1 && n=$((n + 1))
+  done < <(docker image ls --format '{{.Repository}} {{.Tag}}' 2>/dev/null)
+  keep="$(_upd_media_pins "$cur" "$prev" "${OLD12:-$prev}")"
+  # shellcheck disable=SC2046
+  pins="$(_upd_media_pins $(grep -oE '(old|new)=[0-9a-f]{40}' "$hist" 2>/dev/null | cut -d= -f2 | sort -u))"
+  while IFS=' ' read -r repo dg; do
+    case "$repo" in *livekit/egress|*livekit/sip|*bluenviron/mediamtx) ;; *) continue ;; esac
+    grep -qxF "$dg" <<< "$pins" && ! grep -qxF "$dg" <<< "$keep" || continue
+    [[ "$(video_image) $(sip_image) $(mediamtx_image)" != *"$dg"* ]] || continue
+    docker image rm "$repo@$dg" >/dev/null 2>&1 && n=$((n + 1))
+  done < <(docker image ls --digests --format '{{.Repository}} {{.Digest}}' 2>/dev/null | sort -u)
+  while IFS= read -r id; do                        # образы проекта, оставшиеся без имени после пересборки той же версии
+    [ -n "$id" ] && docker image rm "$id" >/dev/null 2>&1 && n=$((n + 1))
+  done < <(docker image ls -q --filter dangling=true --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null | sort -u)
+  [ "$n" -eq 0 ] || { ok "Образы прежних версий удалены: $n. Для отката оставлена версия ${prev:0:12}"; upd_action "удалены образы прежних версий: $n (для отката оставлена ${prev:0:12})"; }
+  while IFS= read -r f; do                         # в копиях .env лежат секреты: копить их незачем
+    [[ "${f#"$ENV_FILE.backup-"}" =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
+    i=$((i + 1)); [ "$i" -le "$UPD_ENV_BACKUPS_KEEP" ] || [ "$f" = "$(upd_state_get env_backup)" ] || rm -f -- "$f"
+  done < <(ls -1 "$ENV_FILE".backup-* 2>/dev/null | sort -r)
+  return 0
+}
+
 # deploy_mismatch → код 0, если установка НЕ согласована: работающие backend/asr/web запущены не из образов кода на сервере (git HEAD)
 # или схема БД отстаёт от кода (так бывает после прерванного обновления: код новый, контейнеры старые). DEPLOY_DIFF — что именно.
 # DEPLOY_STALE_SVCS — сколько сервисов работают не из образов этого кода. Не запущенный сервис и неизвестные сведения расхождением не считаются.

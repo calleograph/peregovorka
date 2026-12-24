@@ -460,6 +460,8 @@ export interface StorageMigration {
   id: string; state: "scanning" | "ready" | "copying" | "attention" | "verifying" | "switching" | "switched" | "cleaning" | "cleaned" | "waiting" | "failed" | "cancelled";
   source: string; target: string; source_id: string; target_id: string; mode: "full" | "selected"; groups: string[]; total: number; done: number; failed: number;
   bytes_total: number; bytes_done: number; percent: number; speed_bps: number | null; error: string | null; switched_at: string | null; created_at: string; finished_at: string | null;
+  /** Когда лишние копии удалятся сами; null — очистка по сроку не запланирована. undo — удалялись копии отменённого переноса, а не исходные файлы. */
+  clean_at: string | null; undo: boolean;
   created_by: string; resume_state: string | null;
   estimate: { categories: { key: string; title: string; files: number; bytes: number }[]; target_free: number | null; speed_bps: number | null; seconds: number | null; not_in_profiles: string } | null;
   report: { moved_files: number; moved_bytes: number; freed_bytes: number; removed_files: number; gone_files: number; kept: { reason: string; files: number }[] } | null;
@@ -1547,6 +1549,7 @@ export const api = {
     startMigration: (id: string) => request<StorageMigration>("POST", `/admin/storage/migrations/${id}/start`),
     cancelMigration: (id: string) => request<StorageMigration>("POST", `/admin/storage/migrations/${id}/cancel`),
     retryMigration: (id: string, overwrite: boolean) => request<StorageMigration>("POST", `/admin/storage/migrations/${id}/retry`, { overwrite }),
+    keepMigration: (id: string) => request<StorageMigration>("POST", `/admin/storage/migrations/${id}/keep`),
     cleanMigration: (id: string, confirm: string) => request<StorageMigration>("POST", `/admin/storage/migrations/${id}/clean`, { confirm }),
     transfers: () => request<TransferJob[]>("GET", "/admin/storage/transfers"),
     startTransfer: (body: { direction: TransferJob["direction"]; meeting_id?: string }) => request<TransferJob>("POST", "/admin/storage/transfers", body),

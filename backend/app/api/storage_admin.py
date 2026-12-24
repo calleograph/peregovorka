@@ -160,3 +160,13 @@ async def clean_migration(job_id: uuid.UUID, body: MigrationClean, request: Requ
         return svc.view(await svc.clean(db, job_id, body.confirm, su.display_name))
     except MigrationError as exc:
         raise _refused(exc) from None
+
+
+@router.post("/migrations/{job_id}/keep")
+async def keep_migration(job_id: uuid.UUID, request: Request, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """Отменить автоматическую очистку: лишние копии остаются на хранилище."""
+    svc = request.app.state.migrations
+    try:
+        return svc.view(await svc.keep(db, job_id, su.display_name))
+    except MigrationError as exc:
+        raise _refused(exc) from None

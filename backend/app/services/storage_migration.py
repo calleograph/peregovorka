@@ -1,6 +1,6 @@
 """Перенос данных между двумя профилями хранилищ (локальный том или SMB, в любой комбинации).
 
-Главный принцип: источник не меняется, пока все файлы не скопированы, не сверены и система не работает на новом месте. Очистка источника — отдельное действие администратора.
+Главный принцип: источник не меняется, пока все файлы не скопированы, не сверены и система не работает на новом месте. Источник очищается сам через KEEP_DAYS после переключения; администратор может очистить его раньше или оставить файлы.
 
 Этапы задания:
     scanning    обход источника: список файлов, разбивка по видам данных, свободное место, замер скорости
@@ -10,7 +10,7 @@
     verifying   повторный обход: новые и изменившиеся файлы докопируются, сверяется количество, размер и соответствие записям базы
     switching   функции переводятся на новое хранилище, проверяется чтение и запись; при неудаче всё возвращается как было
     switched    система работает на новом месте, источник цел
-    cleaning    после подтверждения администратора: дописываются файлы, успевшие попасть в источник, и удаляются только перенесённые и не изменившиеся
+    cleaning    по сроку или по подтверждению администратора: дописываются файлы, успевшие попасть в источник, и удаляются только перенесённые и не изменившиеся
     cleaned     отчёт готов
     waiting     хранилище недоступно: задание само продолжит, когда оно вернётся
     failed, cancelled
@@ -28,6 +28,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from threading import Event
 
 from sqlalchemy import delete, func, or_, select, update
@@ -57,9 +58,12 @@ RETRIES = 3                  # попыток на файл до состоян�
 WAIT_S = 30                  # пауза между проверками недоступного хранилища
 RESERVE = 256 << 20          # запас свободного места на цели
 SPEED_SAMPLE = 8 << 20       # объём пробной записи для оценки длительности
+GIVE_UP_DAYS = 30            # столько ждём хранилище, недоступное в день очистки
+KEEP_DAYS = 7                # столько лежат лишние копии: исходные файлы после переноса и скопированное до отмены
 CLEAN_GRACE_S = 300          # очистка не раньше: идущие воспроизведения читают источник
 MAX_EVENTS = 300
 DELTA_PASSES = 4
+NO_COPY = "Копии нет на другом хранилище"
 
 
 # корзины и снимки Samba, QNAP, Synology, Windows, NetApp
@@ -212,8 +216,16 @@ class StorageMigrations:
         job = await self._job(db, job_id)
         if job.state not in ("scanning", "ready", "copying", "attention", "verifying", "waiting"):
             raise MigrationError("На этом этапе отменить перенос нельзя.")
-        if job.state in ("ready", "attention") or (job.state == "waiting" and job.resume_state != "cleaning"):
+        if job.state == "waiting" and job.resume_state == "cleaning":
+            # система уже на новом месте, отменяется только очистка: старое хранилище могли выключить навсегда, и ждать его незачем
+            job.state = "cancelled" if (job.switched or {}).get("undo") else "switched"
+            job.resume_state, job.error = None, None
+            self._note(job, f"Очистка остановлена ({actor}). Неудалённые файлы остались на недоступном хранилище.")
+            await db.commit()
+            return job
+        if job.state in ("ready", "attention", "waiting"):
             job.state, job.finished_at = "cancelled", utcnow()
+            await self._schedule_leftovers(db, job)
         job.cancel_requested = True
         self._note(job, f"Отмена ({actor}). Исходные данные не изменялись.")
         await db.commit()
@@ -242,6 +254,9 @@ class StorageMigrations:
             raise MigrationError("Для подтверждения введите название исходного хранилища.")
         if (utcnow() - job.switched_at).total_seconds() < self.clean_grace_s:
             raise MigrationError("Подождите несколько минут после переключения: уже идущие воспроизведения ещё читают файлы с исходного хранилища.")
+        problem = await self._source_in_use(db, job)
+        if problem:
+            raise MigrationError(problem)
         job.state = "cleaning"
         self._note(job, f"Очистка исходного хранилища подтверждена ({actor})")
         if self._audit is not None:
@@ -249,6 +264,68 @@ class StorageMigrations:
         await db.commit()
         self._wake.set()
         return job
+
+    async def keep(self, db: AsyncSession, job_id: uuid.UUID, actor: str) -> StorageMigration:
+        """Отменить очистку по сроку: файлы остаются, пока администратор не очистит их сам."""
+        job = await self._job(db, job_id)
+        if job.state not in ("switched", "cancelled") or not (job.switched or {}).get("clean_at"):
+            raise MigrationError("Автоматическая очистка не запланирована.")
+        job.switched = {**job.switched, "clean_at": None}
+        self._note(job, f"Автоматическая очистка отменена ({actor})")
+        if self._audit is not None:
+            await self._audit(db, actor=actor, action="storage.migration.keep", target_id=str(job.id), details={"source": job.source_name, "target": job.target_name})
+        await db.commit()
+        return job
+
+    # ------------------------------------------------------------------------------------------ очистка по сроку
+    async def _schedule_leftovers(self, db: AsyncSession, job: StorageMigration) -> None:
+        """Перенос отменён: скопированное на цель — лишние копии. Неделя запаса: повторный перенос возьмёт их, не копируя заново."""
+        if (await db.execute(select(StorageMigrationItem.id).where(StorageMigrationItem.migration_id == job.id, StorageMigrationItem.state == "done").limit(1))).first():
+            job.switched = {"clean_at": (utcnow() + timedelta(days=KEEP_DAYS)).isoformat()}
+
+    async def _used_by(self, db: AsyncSession, groups: list[str], profile_id: uuid.UUID) -> bool:
+        """Хранилище снова (или всё ещё) выбрано для этих данных: файлы на нём рабочие, а не лишние."""
+        for g in groups:
+            setting = self.GROUP_SETTINGS.get(g)
+            if setting and getattr(await self._svc.get(db, setting), "profile_id", "") == str(profile_id):
+                return True
+        return "video" in groups and await self._files.current_profile(db, "video") == profile_id      # «как аудиозаписи»: своего профиля в настройке видео нет
+
+    async def _source_in_use(self, db: AsyncSession, job: StorageMigration) -> str | None:
+        return f"Хранилище «{job.source_name}» снова выбрано для этих данных: очищать его нельзя." if await self._used_by(db, list(job.groups), job.source_id) else None
+
+    async def _clean_due(self) -> bool:
+        """Начать очистку, срок которой наступил. Пока идёт или ждёт решения другой перенос, лишнее не трогаем: он может использовать эти же файлы."""
+        async with self._sm() as db:
+            now = utcnow()
+            jobs = (await db.execute(select(StorageMigration).where(StorageMigration.state.in_(("switched", "cancelled"))).order_by(StorageMigration.created_at))).scalars().all()
+            job = next((j for j in jobs if (at := (j.switched or {}).get("clean_at")) and datetime.fromisoformat(at) <= now), None)
+            if job is None or (await db.execute(select(StorageMigration.id).where(StorageMigration.state.in_(BUSY)).limit(1))).first():
+                return False
+            undo = job.state == "cancelled"
+            extra = job.target_id if undo else job.source_id
+            job.switched = {**job.switched, "clean_at": None, "undo": undo}
+            try:
+                src, dst = [PrefixedStorage(await storage_call(self._files.build, await self._files.row(db, i)), "") for i in (job.source_id, job.target_id)]
+                await self._probe(src, dst)
+                down = None
+            except (SettingsError, StorageError, Unavailable) as exc:
+                down = str(exc)
+            if await self._used_by(db, list(job.groups), extra):
+                self._note(job, "Автоматическая очистка отменена: хранилище используется для этих данных", "warn")
+            elif down:                                    # старое хранилище после переезда часто выключают: задание не должно зависнуть в ожидании и мешать новым переносам
+                if now - (job.switched_at or job.finished_at or job.created_at) < timedelta(days=GIVE_UP_DAYS):
+                    job.switched = {**job.switched, "clean_at": (now + timedelta(days=1)).isoformat()}
+                    self._note(job, f"Очистка отложена на день: {down}", "warn")
+                else:
+                    self._note(job, f"Автоматическая очистка отменена, хранилище недоступно: {down}", "warn")
+            else:
+                job.state, job.finished_at = "cleaning", None
+                self._note(job, "Срок хранения лишних копий истёк, начата очистка «" + (job.target_name if undo else job.source_name) + "»")
+                if self._audit is not None:
+                    await self._audit(db, actor="система", action="storage.migration.clean", target_id=str(job.id), details={"source": job.source_name, "target": job.target_name, "undo": undo})
+            await db.commit()
+            return True
 
     async def _job(self, db: AsyncSession, job_id: uuid.UUID) -> StorageMigration:
         job = await db.get(StorageMigration, job_id)
@@ -264,7 +341,7 @@ class StorageMigrations:
                 "mode": job.mode, "groups": job.groups, "total": job.total, "done": job.done, "failed": job.failed, "bytes_total": job.bytes_total, "bytes_done": job.bytes_done,
                 "percent": round(job.bytes_done * 100 / job.bytes_total, 1) if job.bytes_total else (100.0 if job.done >= job.total and job.total else 0.0),
                 "speed_bps": int(job.bytes_done / elapsed) if elapsed and elapsed > 1 else None, "estimate": job.estimate, "report": job.report, "error": job.error,
-                "switched_at": job.switched_at.isoformat() if job.switched_at else None, "created_at": job.created_at.isoformat(), "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                "switched_at": job.switched_at.isoformat() if job.switched_at else None, "clean_at": (job.switched or {}).get("clean_at"), "undo": bool((job.switched or {}).get("undo")), "created_at": job.created_at.isoformat(), "finished_at": job.finished_at.isoformat() if job.finished_at else None,
                 "created_by": job.created_by, "resume_state": job.resume_state}
 
     async def problems(self, db: AsyncSession, job_id: uuid.UUID, limit: int = 100) -> list[dict]:
@@ -301,7 +378,7 @@ class StorageMigrations:
         async with self._sm() as db:
             job = (await db.execute(select(StorageMigration).where(StorageMigration.state.in_(ACTIVE)).order_by(StorageMigration.created_at).limit(1))).scalars().first()
             if job is None:
-                return False
+                return await self._clean_due()
             job_id, state = job.id, job.state
         handler = {"scanning": self._scan, "copying": self._copy, "verifying": self._verify, "switching": self._switch, "cleaning": self._clean, "waiting": self._wait}[state]
         try:
@@ -324,6 +401,8 @@ class StorageMigrations:
                 job.finished_at = utcnow()
             if note:
                 self._note(job, note, level)
+            if fields.get("state") == "cancelled" and not (job.switched or {}).get("undo"):
+                await self._schedule_leftovers(db, job)
             await db.commit()
 
     async def _backends(self, job_id: uuid.UUID) -> tuple[StorageMigration, object, object]:
@@ -388,7 +467,7 @@ class StorageMigrations:
         await self._set(job_id, state="ready", total=total, bytes_total=size, estimate=est, note=f"Оценка готова: {total} файлов, {size} байт")
 
     async def _cancelled(self, job_id: uuid.UUID) -> None:
-        await self._set(job_id, state="cancelled", finished=True, note="Перенос отменён. Файлы на исходном хранилище не тронуты; уже скопированные остались на целевом и будут учтены при повторном запуске.")
+        await self._set(job_id, state="cancelled", finished=True, note=f"Перенос отменён. Файлы на исходном хранилище не тронуты; скопированное лежит на целевом {KEEP_DAYS} дней: повторный перенос его использует, иначе лишние копии удалятся.")
 
     # ---------------------------------------------------------------------------- копирование
     async def _stop_watcher(self, job_id: uuid.UUID, stop: Event) -> None:
@@ -495,6 +574,10 @@ class StorageMigrations:
         if queued and passes < DELTA_PASSES:
             await self._set(job_id, state="copying", estimate={**(job.estimate or {}), "passes": passes + 1}, note=f"Пока шло копирование, изменилось файлов: {queued}. Докопирую.")
             return
+        try:
+            await self._drop_deleted_copies(job_id, dst)
+        except StorageError as exc:
+            raise Unavailable(str(exc)) from None
         # целевое хранилище: каждый скопированный файл на месте и нужного размера
         have: dict[str, int] = {}
         try:
@@ -579,7 +662,7 @@ class StorageMigrations:
                         await db.execute(update(model).where(model.profile_id == job.source_id).values(profile_id=job.target_id))
                 await self._relocate(db, job, loc_src, loc_dst)
                 job = await self._job(db, job_id)
-                job.switched, job.switched_at = {"settings": before, "from": loc_src, "to": loc_dst}, utcnow()
+                job.switched, job.switched_at = {"settings": before, "from": loc_src, "to": loc_dst, "clean_at": (utcnow() + timedelta(days=KEEP_DAYS)).isoformat()}, utcnow()
                 self._note(job, "Функции переведены на новое хранилище, проверяю работу")
                 await db.commit()
             except Exception:
@@ -591,7 +674,7 @@ class StorageMigrations:
             await self._switch_back(job_id, before, loc_src, loc_dst)
             await self._set(job_id, state="attention", error=problem[:490], note=f"Проверка на новом хранилище не прошла, система возвращена на исходное: {problem}", level="error")
             return
-        await self._set(job_id, state="switched", error=None, note="Система работает на новом хранилище. Источник сохранён: очистите его, когда убедитесь, что всё в порядке.")
+        await self._set(job_id, state="switched", error=None, note=f"Система работает на новом хранилище. Проверьте материалы: через {KEEP_DAYS} дней перенесённые файлы удалятся с исходного хранилища.")
         if self.journal is not None:
             self.journal.emit("storage", "storage_migration_switched", message=f"Данные перенесены: {job.source_name} → {job.target_name}", data={"migration": str(job_id)})
 
@@ -676,9 +759,13 @@ class StorageMigrations:
     async def _clean(self, job_id: uuid.UUID) -> None:
         job, src, dst = await self._backends(job_id)
         await self._probe(src, dst)
-        await self._final_sync(job_id, src, dst, list(job.groups))
-        freed, removed = 0, 0
-        kept: dict[str, int] = {}
+        undo = bool((job.switched or {}).get("undo"))              # перенос отменён: лишние копии лежат на цели, а настоящие файлы — на источнике
+        if undo:
+            src, dst = dst, src
+        else:
+            await self._final_sync(job_id, src, dst, list(job.groups))
+        async with self._sm() as db:
+            used = await self._referenced(db, job.target_id if undo else job.source_id, await storage_call(src.location))
         stop = Event()
         while True:
             async with self._sm() as db:
@@ -687,28 +774,82 @@ class StorageMigrations:
             if not items:
                 break
             for it in items:
-                state, error = await storage_call(self._clean_one, src, dst, it, stop)
-                if state == "cleaned":
-                    freed += it.size
-                    removed += 1
+                if not used.isdisjoint(itertools.accumulate(it.path.split("/"), "{}/{}".format)):          # сам файл или папка документа
+                    state, error = "kept", "На файл ссылается запись, которая осталась на этом хранилище"
                 else:
-                    kept[error] = kept.get(error, 0) + 1
+                    state, error = await storage_call(self._clean_one, src, dst, it, stop)
+                    if error == NO_COPY and not undo and await self._deleted(it.path):
+                        state, error = await storage_call(self._drop, src, it.path)      # запись удалили после переноса: копии уже нет, не должно остаться и исходного файла
+                    if state == "kept":
+                        await self._probe(src, dst)            # хранилище пропало посреди очистки: ждём его, а не бросаем остатки
                 async with self._sm() as db:
                     await db.execute(update(StorageMigrationItem).where(StorageMigrationItem.id == it.id).values(state=state, error=None if state == "cleaned" else error))
                     await db.commit()
         for top in (AUDIO, VIDEO, TRANSCRIPTS, PROTOCOLS, CHAT, BOARDS, LOGS, BACKUPS):
             await storage_call(self._prune, src, top)
-        left: dict[str, int] = {}
+        # итог считается по базе: очистка могла прерываться перезапуском или ожиданием хранилища
         async with self._sm() as db:
-            for state, n in (await db.execute(select(StorageMigrationItem.state, func.count()).where(StorageMigrationItem.migration_id == job_id).group_by(StorageMigrationItem.state))).all():
-                left[state] = n
-        report = {"moved_files": left.get("cleaned", 0) + left.get("kept", 0), "moved_bytes": (await self._sum(job_id)), "freed_bytes": freed, "removed_files": removed,
-                  "kept": [{"reason": k, "files": v} for k, v in kept.items()], "gone_files": left.get("gone", 0)}
-        await self._set(job_id, state="cleaned", report=report, finished=True, note=f"Очистка закончена: удалено файлов {removed}, освобождено {freed} байт. Оставлено: {sum(kept.values())}.")
+            rows = (await db.execute(select(StorageMigrationItem.state, StorageMigrationItem.error, func.count(), func.coalesce(func.sum(StorageMigrationItem.size), 0))
+                                     .where(StorageMigrationItem.migration_id == job_id).group_by(StorageMigrationItem.state, StorageMigrationItem.error))).all()
+        n = {st: (sum(r[2] for r in rows if r[0] == st), int(sum(r[3] for r in rows if r[0] == st))) for st in ("cleaned", "kept", "gone")}
+        (removed, freed), (left, left_bytes) = n["cleaned"], n["kept"]
+        report = {"moved_files": removed + left, "moved_bytes": freed + left_bytes, "freed_bytes": freed, "removed_files": removed,
+                  "kept": [{"reason": r[1], "files": r[2]} for r in rows if r[0] == "kept"], "gone_files": n["gone"][0]}
+        await self._set(job_id, state="cancelled" if undo else "cleaned", report=report, finished=True, note=f"Очистка закончена: удалено файлов {removed}, освобождено {freed} байт. Оставлено: {left}.")
+        async with self._sm() as db:                      # построчный список удалённых файлов больше не нужен: на большом хранилище это миллионы строк
+            await db.execute(delete(StorageMigrationItem).where(StorageMigrationItem.migration_id == job_id, StorageMigrationItem.state == "cleaned"))
+            await db.commit()
 
-    async def _sum(self, job_id: uuid.UUID) -> int:
+    async def _deleted(self, path: str) -> bool:
+        """Файл записи или вложения, на который в базе больше ничто не ссылается: материал удалён. О документах и прочих файлах база судить не позволяет."""
+        top, _, rest = path.partition("/")
+        if top in (AUDIO, VIDEO):
+            columns = [Recording.path]
+        elif top == CHAT and rest.startswith("files/"):
+            columns, rest = [ChatAttachment.storage_key, ChatFile.storage_key], rest[len("files/"):]
+        else:
+            return False
         async with self._sm() as db:
-            return int((await db.execute(select(func.coalesce(func.sum(StorageMigrationItem.size), 0)).where(StorageMigrationItem.migration_id == job_id, StorageMigrationItem.state.in_(("cleaned", "kept"))))).scalar_one())
+            for col in columns:
+                if (await db.execute(select(col).where(col == rest).limit(1))).first():
+                    return False
+        return True
+
+    @staticmethod
+    def _drop(storage, path: str) -> tuple[str, str]:
+        try:
+            storage.delete(path)
+        except StorageError as exc:
+            return "kept", f"Не удалось удалить файл: {exc}"[:200]
+        return "cleaned", ""
+
+    async def _drop_deleted_copies(self, job_id: uuid.UUID, dst) -> None:
+        """Материал удалили, пока шло копирование: источник чист, а копия на цели осталась бы навсегда."""
+        async with self._sm() as db:
+            items = (await db.execute(select(StorageMigrationItem.path, StorageMigrationItem.size).where(StorageMigrationItem.migration_id == job_id, StorageMigrationItem.state == "gone",
+                                                                                                       StorageMigrationItem.sha256.is_not(None)))).all()
+        for path, size in items:
+            if await self._deleted(path):
+                try:
+                    if (await storage_call(dst.stat_of, path))[0] == size:
+                        await storage_call(dst.delete, path)
+                except StorageNotFound:
+                    pass
+
+    async def _referenced(self, db: AsyncSession, profile_id: uuid.UUID, location: str) -> set[str]:
+        """Файлы, которые записи базы открывают именно с этого хранилища (например, выгрузка началась до переключения, а закончилась после): удалять их нельзя."""
+        out: set[str] = set()
+        for prefix, kind in ((AUDIO, "audio"), (VIDEO, "video")):
+            q = select(Recording.path).where(Recording.export_status == "exported", Recording.export_profile_id == profile_id, self._area(kind))
+            out.update(f"{prefix}/{p}" for p in (await db.execute(q)).scalars())
+        for model in (ChatAttachment, ChatFile):
+            out.update(f"{CHAT}/files/{k}" for k in (await db.execute(select(model.storage_key).where(model.profile_id == profile_id))).scalars())
+        root = location.replace("\\", "/").rstrip("/") + "/"
+        for meta in (await db.execute(select(Protocol.meta).where(Protocol.meta.is_not(None)))).scalars():
+            loc = str((meta or {}).get("location") or "").replace("\\", "/")
+            if loc.startswith(root):
+                out.add(loc[len(root):].strip("/"))
+        return out
 
     @staticmethod
     def _prune(src, top: str) -> None:
@@ -733,7 +874,7 @@ class StorageMigrations:
                 return "kept", "Копия на целевом хранилище не совпадает"
             src.delete(it.path)
         except StorageNotFound:
-            return "kept", "Копии нет на целевом хранилище"
+            return "kept", NO_COPY
         except StorageError as exc:
             return "kept", f"Не удалось удалить файл: {exc}"[:200]
         return "cleaned", ""

@@ -462,6 +462,7 @@ phase2() {
   if [ "$H_ST" = ok ]; then
     # встроенная модель удалена в 0.56.0: её контейнер и файлы убираются только после проверенного запуска новой версии (откат к прежней их не лишится)
     legacy_llm_cleanup
+    upd_prune_old
     upd_state_set result "ok"; upd_state_set completed_at "$(date -Is)"; upd_history_append ok "${INITIAL_NOTE:+после автоматического исправления; $INITIAL_NOTE}"
     upd_report_write "успешно" "" "$([ "$I_ST" = fail ] && echo "Версия установлена и работает. Требует внимания администратора (проблема окружения, не ошибка обновления): ${SMISS:-см. проверку}")"
     [ "$I_ST" = fail ] && exit 3
