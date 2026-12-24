@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from . import profanity
@@ -52,8 +52,9 @@ TEXT_COPIES = ((TRANSCRIPTS, ("protocol.txt",)), (PROTOCOLS, ("official-protocol
 
 FINALIZE_LOCK_S = 180                    # замок обработки встречи продлевается, пока процесс жив
 FINALIZE_GRACE_S = 120                   # столько даём обычному запуску после завершения, прежде чем подбирать встречу
-FINALIZE_MAX_ATTEMPTS = 8                # паузы 2, 4, 8, 16 и далее по 30 минут: сбои на время обновления или отказа хранилища переживаются
+FINALIZE_MAX_ATTEMPTS = 8                # паузы 2, 4, 8, 16 и далее по 30 минут: сбои на время обновления переживаются (отказ хранилища документов — retry_text_exports)
 FINALIZE_BATCH = 10
+EXPORT_PENDING = "Файл не записан в хранилище документов: выгрузка повторится автоматически."   # отметка готовой строки: по ней её находит retry_text_exports
 SHARED_JOBS = ("protocol-", "map-")      # задания, состояние которых видят все процессы (реестр в Redis)
 JOB_ALIVE_TTL_S, JOB_BEAT_S = 20, 5
 FILES_BUSY_TTL_S = 6 * 3600              # страховка: признак «файлы обрабатываются» упавшего процесса истекает сам
@@ -578,7 +579,6 @@ class ProtocolService:
 
                 await ensure_snapshots(db, meeting)       # снимок данных участников сохраняется при завершении встречи — протокол через годы покажет должности того времени
                 await db.commit()
-                storage_cfg = await self._svc.get(db, "storage")
                 names = {p.user.livekit_identity: p.user.display_name for p in meeting.participants}
                 for g in (await db.execute(select(GuestParticipant).where(GuestParticipant.meeting_id == meeting_id))).scalars():
                     names[g.livekit_identity] = g.label
@@ -589,23 +589,7 @@ class ProtocolService:
                     await asyncio.sleep(self.flush_delay)
                     await self._register_recordings(db, meeting, room_slug, rel, names)
 
-                storage = await self._open(db, "storage", TRANSCRIPTS)
-                dir_rel = None
-                done = (await db.execute(select(Protocol.id).where(Protocol.meeting_id == meeting_id, Protocol.kind == "transcript", Protocol.status == "ready").limit(1))).first()
-                if storage and storage_cfg.export_transcript and done is None:  # type: ignore[attr-defined]
-                    text = await self.transcript_text(db, meeting, tz)
-                    rec = Protocol(meeting_id=meeting_id, kind="transcript", status="pending", created_by="system")
-                    db.add(rec)
-                    await db.flush()
-                    try:
-                        dir_rel = await unique_meeting_dir(storage, rel)
-                        loc = await storage_call(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
-                        rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
-                        await self._export_collab(db, meeting, dir_rel, tz)
-                    except StorageError as exc:
-                        rec.status, rec.error = "failed", str(exc)[:480]
-                        log.error("Выгрузка стенограммы не удалась", extra={"meeting_id": str(meeting_id), "error": str(exc)})
-                    await db.commit()
+                await self._export_transcript(db, meeting, tz)
                 await self._mark_manifest(meeting_id)
                 proto_cfg = await self._svc.get(db, "protocol")
             if (proto_cfg.auto_generate or proto_cfg.auto_summary) and not await self.has_materials(meeting_id):  # type: ignore[attr-defined]
@@ -638,20 +622,51 @@ class ProtocolService:
                 kinds.add("map")
             return kinds
 
-    async def _export_collab(self, db: AsyncSession, meeting: Meeting, dir_rel: str, tz: ZoneInfo) -> None:
-        """Чат (chat.txt) и схема доски (whiteboard.drawio — её можно открыть и продолжить редактировать) рядом со стенограммой.
-        Сбой этого шага не отменяет остальную финализацию."""
+    async def _export_transcript(self, db: AsyncSession, meeting: Meeting, tz: ZoneInfo) -> None:
+        """Стенограмма, чат и доска в хранилище документов. Сбой хранилища не отменяет остальную обработку встречи: строка остаётся failed (не записана стенограмма)
+        или ready с EXPORT_PENDING (не записаны чат и доска), и выгрузку повторяет retry_text_exports."""
+        cfg = await self._svc.get(db, "storage")
+        storage = await self._open(db, "storage", TRANSCRIPTS)
+        if not storage or not cfg.export_transcript:  # type: ignore[attr-defined]
+            return
+        rows = (await db.execute(select(Protocol).where(Protocol.meeting_id == meeting.id, Protocol.kind == "transcript"))).scalars().all()
+        rec = next((r for r in rows if r.status in ("ready", "deleting")), rows[0] if rows else None)
+        if rec is None:
+            rec = Protocol(meeting_id=meeting.id, kind="transcript", status="pending", created_by="system")
+            db.add(rec)
+            await db.flush()
+        elif rec.status in ("ready", "deleting") and rec.error != EXPORT_PENDING:      # уже выгружена, или срок текста истёк и копии удаляются
+            return
         try:
-            msgs = await chat_messages(db, meeting.id)
-            chat = await self._open(db, "storage", CHAT)
-            if msgs and chat is not None:
-                await storage_call(chat.write_bytes, f"{dir_rel}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
-            board = await db.get(MeetingWhiteboard, meeting.id)
-            boards = await self._open(db, "storage", BOARDS) if board is not None and board.xml and board.shapes > 0 else None
-            if boards is not None and board is not None:
-                await storage_call(boards.write_bytes, f"{dir_rel}/whiteboard.drawio", board.xml.encode("utf-8"))
+            if rec.status != "ready":
+                text = await self.transcript_text(db, meeting, tz)
+                dir_rel = await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
+                loc = await storage_call(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
+                rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
+            await self._export_collab(db, meeting, rec.meta, tz)
+            rec.error = None
         except StorageError as exc:
-            log.error("Выгрузка чата/схемы не удалась", extra={"meeting_id": str(meeting.id), "error": str(exc)})
+            if rec.status == "ready":
+                rec.error = EXPORT_PENDING
+            else:
+                rec.status, rec.error = "failed", str(exc)[:480]
+            log.error("Выгрузка стенограммы, чата или доски не удалась, будет повтор", extra={"meeting_id": str(meeting.id), "error": str(exc)})
+        await db.commit()
+
+    async def _docs_storage(self, db: AsyncSession, profile: str, folder: str):
+        """Хранилище, в которое документ уже выгружен, а не выбранное сейчас; без профиля — настройки раздела, как в `_open`."""
+        return await self.files.profile_backend(db, profile, folder) if profile else await self._open(db, "storage", folder)
+
+    async def _export_collab(self, db: AsyncSession, meeting: Meeting, meta: dict, tz: ZoneInfo) -> None:
+        """Чат (chat.txt) и схема доски (whiteboard.drawio — её можно открыть и продолжить редактировать) рядом со стенограммой."""
+        msgs = await chat_messages(db, meeting.id)
+        chat = await self._docs_storage(db, meta["profile"], CHAT)
+        if msgs and chat is not None:
+            await storage_call(chat.write_bytes, f"{meta['dir']}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
+        board = await db.get(MeetingWhiteboard, meeting.id)
+        boards = await self._docs_storage(db, meta["profile"], BOARDS) if board is not None and board.xml and board.shapes > 0 else None
+        if boards is not None and board is not None:
+            await storage_call(boards.write_bytes, f"{meta['dir']}/whiteboard.drawio", board.xml.encode("utf-8"))
 
     async def _register_recordings(self, db: AsyncSession, meeting: Meeting, room_slug: str, rel_dir: str, names: dict[str, str]) -> None:
         old = (await db.execute(select(Recording).where(Recording.meeting_id == meeting.id, Recording.kind.in_(("participant", "mix_audio"))))).scalars().all()
@@ -1297,24 +1312,56 @@ class ProtocolService:
         prev = (await db.execute(select(Protocol).where(Protocol.meeting_id == rec.meeting_id, Protocol.kind == "transcript",
                                                          Protocol.status == "ready").order_by(Protocol.created_at.desc()))).scalars().first()
         meeting = await db.get(Meeting, rec.meeting_id)
-        await release(db)                                  # запись в файловое хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
-        if prev and prev.meta and prev.meta.get("dir"):
-            dir_rel = prev.meta["dir"]
-        elif meeting:
-            tz = await self._tz(db)
-            await release(db)
-            dir_rel = await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
-        else:
+        if meeting is None:
             return
+        tz = await self._tz(db)
+        await release(db)                                  # запись в файловое хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
         name = "official-protocol.md" if rec.kind == "protocol" else "summary.md"
         try:
+            dir_rel = (prev.meta or {}).get("dir") if prev else None
+            dir_rel = dir_rel or await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
             loc = await storage_call(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
             rec.meta = {**(rec.meta or {}), "dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
-            rec.file_state = "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
+            rec.error, rec.file_state = None, "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
             await db.commit()
             await self._mark_manifest(rec.meeting_id)
         except StorageError as exc:
-            log.error("Выгрузка протокола не удалась", extra={"protocol": str(rec.id), "error": str(exc)})
+            rec.error = EXPORT_PENDING     # текст готов и остаётся доступен: не выгружен только файл
+            await db.commit()
+            log.error("Выгрузка протокола не удалась, будет повтор", extra={"protocol": str(rec.id), "error": str(exc)})
+
+    async def _storage_down(self, storage: StorageBackend) -> bool:
+        """После сбоя одного файла: виноват файл или не отвечает всё хранилище (тогда остальных ждёт тот же тайм-аут, и проход прекращают)."""
+        try:
+            await storage_call(storage.probe)
+        except (StorageError, OSError):
+            return True
+        return False
+
+    async def retry_text_exports(self, db: AsyncSession) -> int:
+        """Стенограммы с чатом и доской и документы, которые не удалось записать в хранилище сразу."""
+        storage = await self._open(db, "storage", TRANSCRIPTS)
+        if storage is None:
+            return 0
+        ids = (await db.execute(select(Protocol.id).join(Meeting, Meeting.id == Protocol.meeting_id).where(
+            Meeting.finalized_at.is_not(None), or_(and_(Protocol.kind == "transcript", Protocol.status == "failed"), Protocol.error == EXPORT_PENDING))
+            .order_by(Protocol.created_at, Protocol.id))).scalars().all()
+        tz, n = await self._tz(db), 0
+        for pid in ids:
+            rec = await db.get(Protocol, pid)
+            if rec is None:
+                continue
+            if rec.kind == "transcript":
+                meeting = await db.get(Meeting, rec.meeting_id)
+                await self._export_transcript(db, meeting, tz)
+            else:
+                await self._export_generated(db, rec)
+            if rec.status == "ready" and rec.error is None:
+                n += 1
+                await self._mark_manifest(rec.meeting_id)
+            elif await self._storage_down(storage):
+                break
+        return n
 
     # ------------------------------------------------------------------------- хранение
     @staticmethod

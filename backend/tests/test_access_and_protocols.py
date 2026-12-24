@@ -409,3 +409,61 @@ def test_protocol_generation_holds_no_database_connection_while_anonymizer_and_m
         pmod.Anonymizer.process = real
         assert {k for k, _ in held} == {"anonymizer", "llm"}, held
         assert all(n == 0 for _, n in held), f"соединений занято во время обезличивания и обращений к модели: {held}"
+
+
+def test_texts_not_saved_because_the_storage_was_down_are_exported_later(tmp_path, directory, monkeypatch):
+    """Хранилище документов молчит в минуту завершения встречи: документ остаётся готовым, а стенограмма, чат и протокол попадают в хранилище, когда оно вернётся."""
+    from app.services.storage import LocalStorage, StorageError
+
+    down: set[str] = {""}                                    # какие имена не записываются ("" — не отвечает всё хранилище)
+    asked: list[str] = []
+
+    def guard(name):
+        real = getattr(LocalStorage, name)
+
+        def call(self, *a, **kw):
+            asked.append(name)
+            if any(name == "probe" and d == "" or name != "probe" and str(a[0]).endswith(d) for d in down):
+                raise StorageError("нет ответа")
+            return real(self, *a, **kw)
+        monkeypatch.setattr(LocalStorage, name, call)
+
+    out = tmp_path / "out"
+    with llm_app(tmp_path, directory, []) as c:
+        configure(c)
+        put_settings(c, "storage", enabled=True, local_path=str(out))
+        put_settings(c, "protocol", auto_generate=True)
+        c.app_obj.state.protocols.manifests = None
+        for n in ("exists", "write_bytes", "probe"):
+            guard(n)
+        ps, sm = c.app_obj.state.protocols, c.app_obj.state.session_maker
+
+        def retry():
+            async def go():
+                async with sm() as db:
+                    return await ps.retry_text_exports(db)
+            asked.clear()
+            return c.portal.call(go)
+
+        mids = []
+        for _ in range(2):
+            _room, mid = meeting_with_two(c, name=f"Комната {len(mids)}")
+            login(c, "alice")
+            assert c.post(f"/api/v1/meetings/{mid}/chat", json={"text": "ссылка на смету"}).status_code in (200, 201)
+            end_by_alice(c, mid)
+            _drain(c)
+            mids.append(mid)
+            [doc] = c.get(f"/api/v1/meetings/{mid}/protocols").json()
+            assert doc["status"] == "ready", "документ сформирован: не выгружен только файл"
+        assert retry() == 0 and asked.count("probe") == 1, "хранилище не отвечает: проход прекращён после первого файла"
+        assert not list(out.rglob("*.*"))
+
+        down.clear()
+        down.add("chat.txt")
+        assert retry() == 2, "протоколы двух встреч; стенограммы записаны, но чат ещё нет"
+        assert len(list(out.rglob("protocol.txt"))) == len(list(out.rglob("official-protocol.md"))) == 2 and not list(out.rglob("chat.txt"))
+        down.clear()
+        assert retry() == 2 and retry() == 0
+        for name in ("protocol.txt", "chat.txt", "official-protocol.md"):
+            assert len(list(out.rglob(name))) == 2, name
+        assert len({p.parent for p in out.rglob("*.*")}) == 2, "все материалы встречи в одном каталоге"

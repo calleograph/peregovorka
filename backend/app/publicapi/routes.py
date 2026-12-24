@@ -434,7 +434,7 @@ _KIND_SCOPE = {"protocol": "protocols:read", "summary": "summaries:read", "trans
 
 def _doc(pr: Protocol, full: bool = False) -> DocOut | DocFull:
     base = dict(id=ids.pub("protocol", pr.id), meeting_id=ids.pub("meeting", pr.meeting_id), kind=pr.kind, status=pr.status, title=pr.title, created_at=_utc(pr.created_at),
-                updated_at=_utc(pr.updated_at), edited_at=_utc(pr.edited_at), model=(pr.meta or {}).get("model"), error=pr.error, incomplete=bool((pr.meta or {}).get("truncated")))
+                updated_at=_utc(pr.updated_at), edited_at=_utc(pr.edited_at), model=(pr.meta or {}).get("model"), error=None if pr.status == "ready" else pr.error, incomplete=bool((pr.meta or {}).get("truncated")))
     return DocFull(**base, content=pr.content, instruction=pr.instruction) if full else DocOut(**base)
 
 
