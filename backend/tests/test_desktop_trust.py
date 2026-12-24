@@ -132,3 +132,14 @@ def test_garbage_tokens_are_rejected(client):
     for t in ("", "x", "pgd_" + "a" * 200, None, 5):
         assert resume(client, t).status_code == 401
     assert client.post(f"{API}/desktop/forget", json={"token": "pgd_nothing"}, headers=DESK).status_code == 204
+
+
+def test_enabling_2fa_ends_logins_made_without_it(client):
+    from .test_totp import _enroll, _policy  # noqa: PLC0415
+
+    _policy(client, totp_policy="optional")
+    cookie, token = trusted(client)
+    _enroll(client)
+    assert client.get(f"{API}/auth/me").status_code == 200, "сессия, в которой включили 2FA, продолжается"
+    assert me_status(client, cookie) == 401
+    assert resume(client, token).status_code == 401, "доверенное устройство входило бы дальше без кода"
