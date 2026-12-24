@@ -21,6 +21,7 @@ from ..services import roles
 from ..services.journal import parse_client
 from ..services.live import LIVE_ACTIVE
 from ..services.live_diag import RING_KEYS, clean, ring_point
+from ..services.rooms import acl_allows
 from .guest import _throttle
 from .meetings import get_meeting_for_user
 
@@ -33,7 +34,8 @@ SERIES_MAX = 720
 
 
 def _can(room: Room, su: SessionUser) -> bool:
-    return roles.can_control_meeting(room, su) or roles.can_manage_room(room, su)
+    """В комнате без руководителей эфиром управляет любой участник, но не любой сотрудник: кому вход закрыт, тому и показатели не видны."""
+    return acl_allows(room, su) and roles.can_control_meeting(room, su)
 
 
 async def _latest(db: AsyncSession, room_id: uuid.UUID, meeting_id: uuid.UUID | None = None) -> Broadcast | None:
@@ -71,7 +73,7 @@ async def _state(request: Request, db: AsyncSession, b: Broadcast | None, *, rin
 @router.get("/meetings/{meeting_id}/live/diag")
 async def meeting_diag(meeting_id: uuid.UUID, request: Request, ring: bool = True, events: bool = True, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     meeting = await get_meeting_for_user(request, db, meeting_id, su)
-    if not _can(meeting.room, su):
+    if not roles.can_control_meeting(meeting.room, su):
         raise HTTPException(status_code=403, detail="Диагностика доступна тем, кто управляет эфиром")
     return await _state(request, db, await _latest(db, meeting.room_id, meeting.id), ring=ring, events=events)
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-from .conftest import OTHER_GROUP, login, make_room
+from .conftest import OTHER_GROUP, STAFF_GROUP, login, make_room
 
 API = "/api/v1"
 G = f"{API}/room-groups"
@@ -102,3 +102,28 @@ def test_group_members_lead_meetings_and_see_history_of_group_rooms(client, dire
         async with client.app_obj.state.session_maker() as db:
             return await access.led_room_ids(db, su)
     assert client.portal.call(led) == {uuid.UUID(room["id"])}, "оператор по группе каталога руководит комнатами группы и видит их историю"
+
+
+def _group_room(client, directory, **over):
+    """Комната группы без своих руководителей: владелец группы — bob, входят все сотрудники."""
+    g = _group(client)
+    assert client.put(f"{G}/{g['id']}/members", json={"owners": [_user(directory, "bob")]}).status_code == 200
+    login(client, "bob")
+    rid = client.post(f"{G}/{g['id']}/rooms", json={"name": "Планёрка", **over}).json()["id"]
+    assert client.patch(f"{API}/rooms/{rid}/manage", json={"acl": [{"subject_type": "group", "subject_ref": STAFF_GROUP}]}).status_code == 200
+    return g["id"], rid
+
+
+def test_participant_does_not_control_meeting_of_a_group_room(client, directory):
+    """Руководителей в самой комнате нет, но ею руководит владелец группы: рядовой участник встречей не управляет."""
+    _, rid = _group_room(client, directory)
+    login(client, "alice")
+    a = client.post(f"{API}/rooms/{rid}/join", json={}).json()
+    mid = a["meeting_id"]
+    assert a["client"]["can_control"] is False
+    for path, body in (("transcription", {"enabled": False}), ("recording", {"enabled": True}), ("video-recording", {"enabled": True}), ("live", {"enabled": True}), ("end", {})):
+        assert client.post(f"{API}/meetings/{mid}/{path}", json=body).status_code == 403, path
+    login(client, "bob")
+    assert client.post(f"{API}/rooms/{rid}/join", json={}).json()["client"]["can_control"] is True
+    assert client.post(f"{API}/meetings/{mid}/transcription", json={"enabled": False}).status_code == 200
+    assert client.post(f"{API}/meetings/{mid}/end").status_code == 204

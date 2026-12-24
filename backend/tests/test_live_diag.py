@@ -305,6 +305,20 @@ def get_view(client, mid):
     return broadcasts(client, mid)[0].view_token
 
 
+def test_room_without_leaders_shows_diagnostics_only_to_those_it_lets_in(lv):  # noqa: F811
+    """Комнатой без руководителей управляет любой участник, но не любой сотрудник, узнавший номер эфира."""
+    room = make_room(lv, room_type="broadcast")
+    mid = _join(lv, "alice", room["id"])["meeting_id"]
+    assert start(lv, mid, "alice").status_code == 200
+    bid = _bid(lv, mid)
+    token = get_view(lv, mid)
+    assert lv.get(f"/api/v1/live-diag/{bid}/events").status_code == 200 and lv.get(f"/api/v1/rooms/{room['id']}/live/diag/history").status_code == 200
+    login(lv, "carol")                                         # сотрудница, которой вход в комнату не разрешён
+    assert lv.get(f"/api/v1/live-diag/{bid}/events").status_code == 404 and lv.get(f"/api/v1/live-diag/{bid}/export").status_code == 404
+    assert lv.get(f"/api/v1/rooms/{room['id']}/live/diag/history").status_code == 404
+    assert lv.get(f"/api/v1/live/{token}/diag").json() == {"allowed": False}
+
+
 def test_exports_have_ids_events_and_no_secrets(lv):  # noqa: F811
     room = room_live(lv)
     mid = _join(lv, "alice", room["id"])["meeting_id"]
