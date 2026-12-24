@@ -117,7 +117,7 @@ async def main():
         await A.send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True); await asyncio.sleep(1.2)
         await A.js("window.scrollTo(0, document.body.scrollHeight)"); await asyncio.sleep(0.5)
         fm = await A.js(FOOT)
-        S.check("подвал на 390 px: ссылки Windows, Linux и Android на месте, горизонтальной прокрутки нет", bool(fm) and not fm["scroll"] and {x["t"] for x in fm["links"]} >= {"Windows", "Linux", "Android"}, str(fm)[:200] if fm else "нет подвала")
+        S.check("подвал на 390 px: ссылки Windows, Linux и Android на месте, горизонтальной прокрутки нет", bool(fm) and not fm["scroll"] and {x["t"].split(" — ")[0] for x in fm["links"]} >= {"Windows", "Linux", "Android"}, str(fm)[:200] if fm else "нет подвала")
         await A.shot("rooms-footer-390")
         await A.js("document.querySelector('.app-foot button[aria-haspopup=dialog]').click()")
         S.check("подвал: iPhone открывает инструкцию Safari", await A.wait_for(

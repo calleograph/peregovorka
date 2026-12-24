@@ -52,7 +52,7 @@ async def main():
         await A.send("Emulation.setFocusEmulationEnabled", enabled=True)       # в безголовом браузере страница иначе «без фокуса»
         await A.goto("/", 2.5)
         S.check("до нажатия игры нет: ни окна, ни кода в загруженных файлах",
-                await count(A) == 0 and not await A.js("performance.getEntriesByType('resource').some(r => /crystals\/|game\.js|engine\.js/.test(r.name))") and not await A.js("document.body.innerText.includes('Кристаллик')"))
+                await count(A) == 0 and not await A.js(r"performance.getEntriesByType('resource').some(r => /crystals\/|game\.js|engine\.js/.test(r.name))") and not await A.js("document.body.innerText.includes('Кристаллик')"))
         S.check("сочетание Ctrl+Alt+M, Shift+Alt+M и Alt+N окно не открывают", (await altm(A, 3, 1.5), await altm(A, 5, 1.5), await key(A, True, 1, "KeyN", "n", 78), await key(A, False, 1, "KeyN", "n", 78), await count(A))[-1] == 0)
 
         # ---------- страницы
@@ -164,7 +164,7 @@ async def main():
 
         # ---------- механика: партии по движку и по картинке, разные уровни
         await altm(A)
-        await A.js("window.__m = null; import(performance.getEntriesByType('resource').map(r => r.name).filter(n => /crystals\/game\.js/.test(n)).pop()).then(m => { window.__m = m; })"); await asyncio.sleep(1.0)
+        await A.js(r"window.__m = null; import(performance.getEntriesByType('resource').map(r => r.name).filter(n => /crystals\/game\.js/.test(n)).pop()).then(m => { window.__m = m; })"); await asyncio.sleep(1.0)
         S.check("тестовый вход к движку доступен", bool(await A.js("!!window.__m && !!window.__m.test.inst")))
         res = await A.js("""(async () => {
           const t = window.__m.test, ENG = t.engine, inst = t.inst, out = {bad: [], levels: 0, moves: 0, specials: new Set(), wins: 0, errs: window.__errs.length};

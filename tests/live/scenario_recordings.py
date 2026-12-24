@@ -3,7 +3,7 @@
 Нужен ffmpeg (переменная FFMPEG_BIN у стенда)."""
 import asyncio, base64, http.cookiejar, json, os, subprocess, tempfile, time, urllib.error, urllib.request
 import websockets
-B = "http://127.0.0.1:8000/api/v1"
+B = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1"
 HOST = os.environ.get("PEREGOVORKA_URL", "http://localhost:5173")
 EDGE = os.environ.get("BROWSER_PATH", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 OUT = os.environ.get("SMOKE_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")); os.makedirs(OUT, exist_ok=True)
@@ -34,7 +34,7 @@ class Api:
 
 
 def dev(path, body):
-    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/__dev/" + path, method="POST", data=json.dumps(body).encode(), headers={"content-type": "application/json"})).read()
+    urllib.request.urlopen(urllib.request.Request(os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/" + path, method="POST", data=json.dumps(body).encode(), headers={"content-type": "application/json"})).read()
 
 
 def main_api():

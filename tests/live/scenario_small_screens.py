@@ -18,7 +18,8 @@ PROBE = r"""(() => {
   for (const e of document.querySelectorAll('body *')) {
     if (!vis(e)) continue;
     const cs = getComputedStyle(e);
-    if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && e.scrollWidth > e.clientWidth + 2 && e.clientWidth > 40) {
+    if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && e.scrollWidth > e.clientWidth + 2 && e.clientWidth > 40
+        && !(W > 860 && e.classList.contains('journal-scroll'))) {     // журнал событий: на ноутбуке все 10 столбцов прокручиваются внутри рамки — так задумано
       out.inner.push((e.className && String(e.className).slice(0, 40)) || e.tagName.toLowerCase());
     }
     const r = e.getBoundingClientRect();

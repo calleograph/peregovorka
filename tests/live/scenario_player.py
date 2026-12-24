@@ -5,8 +5,8 @@ import asyncio, base64, http.cookiejar, json, os, sys, time, urllib.error, urlli
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smoke_room as S
 
-B = "http://127.0.0.1:8000/api/v1"
-D = "http://127.0.0.1:8000/__dev/"
+B = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1"
+D = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/"
 S.ROOM = "/rooms/north"
 
 

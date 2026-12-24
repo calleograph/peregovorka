@@ -6,7 +6,7 @@ import asyncio, http.cookiejar, json, os, subprocess, sys, tempfile, time, urlli
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smoke_room as S
 
-B = "http://127.0.0.1:8000/api/v1"
+B = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1"
 RESTART = os.environ["RESTART_PS"]
 
 
@@ -86,7 +86,7 @@ async def main():
     restart()
     for _ in range(40):
         try:
-            if urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health/ready", timeout=2).status == 200:
+            if urllib.request.urlopen(os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1/health/ready", timeout=2).status == 200:
                 break
         except Exception:
             time.sleep(1)

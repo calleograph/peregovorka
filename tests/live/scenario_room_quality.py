@@ -68,7 +68,7 @@ async def main():
         # 5. маскирование в живой стенограмме (настройка комнаты по умолчанию включена)
         info = await BOB.js("(async () => { const me = await (await fetch('/api/v1/auth/me')).json(); const rooms = await (await fetch('/api/v1/rooms')).json(); const r = rooms.find(x => x.slug === 'sales'); return {uid: me.user.id, mid: r.active_meeting.id}; })()")
         ident = "u-" + info["uid"].replace("-", "")
-        req = urllib.request.Request("http://127.0.0.1:8000/__dev/segment", method="POST", data=json.dumps({"meeting_id": info["mid"], "identity": ident, "text": "Ну это пиздец, давайте сроки сдвинем"}).encode(), headers={"content-type": "application/json"})
+        req = urllib.request.Request(os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/segment", method="POST", data=json.dumps({"meeting_id": info["mid"], "identity": ident, "text": "Ну это пиздец, давайте сроки сдвинем"}).encode(), headers={"content-type": "application/json"})
         urllib.request.urlopen(req).read()
         ok = await PC.wait_for(f"{PANEL}.includes('Ну это ******, давайте сроки сдвинем')", 20)
         S.check("живая стенограмма: нецензурное слово скрыто звёздочками, остальное как есть", ok and not await PC.js(f"{PANEL}.includes('пиздец')"), await PC.js(f"{PANEL}.slice(-300)"))

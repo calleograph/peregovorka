@@ -72,7 +72,7 @@ async def videos_kept(c):
 
 
 def dev_segment(mid: str, ident: str, text: str):
-    req = urllib.request.Request("http://127.0.0.1:8000/__dev/segment", method="POST", data=json.dumps({"meeting_id": mid, "identity": ident, "text": text, "offset": 0}).encode(),
+    req = urllib.request.Request(os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/segment", method="POST", data=json.dumps({"meeting_id": mid, "identity": ident, "text": text, "offset": 0}).encode(),
                                  headers={"content-type": "application/json"})
     urllib.request.urlopen(req).read()
 

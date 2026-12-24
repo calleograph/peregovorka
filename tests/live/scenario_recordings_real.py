@@ -11,7 +11,7 @@ import smoke_room as S
 import websockets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-B = "http://127.0.0.1:8000/api/v1"
+B = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1"
 WORK = os.environ.get("REC_WORK", os.path.join(tempfile.gettempdir(), "peregovorka-real-rec"))
 ASR_PY = os.environ["ASR_PY"]
 REC_DIR = os.environ["REC_DIR"]                         # каталог записей стенда (<LIVE_DATA>/recordings)

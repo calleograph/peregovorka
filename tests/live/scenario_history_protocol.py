@@ -2,7 +2,7 @@
 import asyncio, base64, http.cookiejar, http.server, json, os, subprocess, sys, tempfile, threading, time, urllib.request
 import urllib.error
 import websockets
-B = "http://127.0.0.1:8000/api/v1"
+B = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/api/v1"
 HOST = os.environ.get("PEREGOVORKA_URL", "http://localhost:5173")
 EDGE = os.environ.get("BROWSER_PATH", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 OUT = os.environ.get("SMOKE_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")); os.makedirs(OUT, exist_ok=True)
@@ -45,7 +45,7 @@ class Api:
 
 
 def dev_segment(mid, ident, text, off):
-    req = urllib.request.Request("http://127.0.0.1:8000/__dev/segment", method="POST", data=json.dumps({"meeting_id": mid, "identity": ident, "text": text, "offset": off}).encode(), headers={"content-type": "application/json"})
+    req = urllib.request.Request(os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/segment", method="POST", data=json.dumps({"meeting_id": mid, "identity": ident, "text": text, "offset": off}).encode(), headers={"content-type": "application/json"})
     urllib.request.urlopen(req).read()
 
 
