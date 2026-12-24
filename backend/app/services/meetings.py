@@ -99,6 +99,7 @@ class MeetingService:
         self.on_ended_extra: Callable[[uuid.UUID], None] | None = None  # встреча закончилась (например, снять правило входящих звонков)
         self.on_event: Callable[[str, Meeting], None] | None = None     # события для публичного API: ("meeting.started" | "meeting.ended", встреча)
         self.settings_svc = None  # SettingsService (срок «аренды» доступа после завершения), назначается в main
+        self.sessions = None      # SessionStore: действует ли ещё роль руководителя, назначается в main
 
     # ------------------------------------------------------------------ вход
     async def _sync_room(self, db: AsyncSession, room: Room | None, meeting: Meeting | None) -> None:
@@ -418,7 +419,7 @@ class MeetingService:
     async def _quiet_presence(self, db: AsyncSession, meeting_id: uuid.UUID, identity: str) -> bool:
         """Приход/уход рядового зрителя презентационной комнаты не рассылается (см. join); руководителей это не касается."""
         meeting = await db.get(Meeting, meeting_id, options=MEETING_LITE)
-        return meeting is not None and roles.is_presentation(meeting.room) and not await self.is_privileged(meeting_id, identity)
+        return meeting is not None and roles.is_presentation(meeting.room) and not await self.is_privileged(meeting, identity)
 
     async def _update_emptiness(self, db: AsyncSession, meeting_id: uuid.UUID) -> None:
         meeting = await db.get(Meeting, meeting_id, options=MEETING_LITE)     # уход каждого участника: список всех не нужен
@@ -525,7 +526,7 @@ class MeetingService:
         нужных (токен выдан прежней версией приложения, показ экрана запрещён позже) — урезаются и опубликованные дорожки снимаются (`enforce_sources`).
         Руководители пропускаются. Возвращает True, если права пришлось изменить."""
         meeting = await db.get(Meeting, meeting_id, options=MEETING_LITE)
-        if meeting is None or meeting.ended_at is not None or not roles.is_presentation(meeting.room) or await self.is_privileged(meeting_id, identity):
+        if meeting is None or meeting.ended_at is not None or not roles.is_presentation(meeting.room) or await self.is_privileged(meeting, identity):
             return False
         granted = permission_sources(permission)
         sources = roles.publish_sources(meeting.room, None, guest=identity.startswith("g-"), has_floor=await self.floor_has(meeting_id, identity))
@@ -655,8 +656,20 @@ class MeetingService:
     async def floor_list(self, meeting_id: uuid.UUID) -> list[str]:
         return sorted(await self._r.smembers(self._floor_key(meeting_id)))
 
-    async def is_privileged(self, meeting_id: uuid.UUID, identity: str) -> bool:
-        return bool(await self._r.sismember(self._priv_key(meeting_id), identity))
+    async def is_privileged(self, meeting: Meeting, identity: str) -> bool:
+        """Руководитель ли участник сейчас. Отметка ставится при входе, а снять с роли могут и во время встречи — поэтому сверяем с его действующими сессиями."""
+        if not await self._r.sismember(self._priv_key(meeting.id), identity):
+            return False
+        sessions = await self.sessions.active_for_user(str(parse_user_identity(identity)))
+        # сессий нет (вышел из браузера, но ещё в звонке) — группы узнать негде: отметка остаётся
+        if not sessions or any(roles.can_manage_room(meeting.room, SessionUser.from_session("", s)) for s in sessions):
+            return True
+        await self._r.srem(self._priv_key(meeting.id), identity)
+        return False
+
+    async def leaders(self, meeting: Meeting, *, fresh: bool) -> list[str]:
+        marked = sorted(await self._r.smembers(self._priv_key(meeting.id)))
+        return [i for i in marked if await self.is_privileged(meeting, i)] if fresh else marked
 
     async def _clear_state(self, meeting_id: uuid.UUID) -> None:
         await self._r.delete(self._floor_key(meeting_id), self._priv_key(meeting_id), f"hands:{meeting_id}", self._share_block_key(meeting_id), f"stage:{meeting_id}", f"shares:{meeting_id}")
@@ -675,7 +688,7 @@ class MeetingService:
 
     async def _sources_now(self, db: AsyncSession, meeting: Meeting, identity: str, kind: str) -> list[str]:
         """Права публикации участника сейчас: по комнате, слову и запрету показа экрана (руководителям — всё)."""
-        if await self.is_privileged(meeting.id, identity):
+        if await self.is_privileged(meeting, identity):
             from .roles import ALL_SOURCES  # noqa: PLC0415
 
             sources = list(ALL_SOURCES)
@@ -690,7 +703,7 @@ class MeetingService:
         if meeting.ended_at is not None:
             raise JoinError("meeting_ended", "Встреча уже завершена.", 409)
         kind, _ = await self._member_check(db, meeting, identity)
-        if block and await self.is_privileged(meeting.id, identity):
+        if block and await self.is_privileged(meeting, identity):
             raise JoinError("privileged", "Руководителю комнаты запретить показ экрана нельзя — можно только остановить текущий показ.", 409)
         muted = await mute_sources(self._s, meeting.livekit_room, {"screen_share", "screen_share_audio"}, only={identity})
         if muted is None:
@@ -771,7 +784,7 @@ class MeetingService:
         if not roles.is_presentation(meeting.room):
             raise JoinError("not_presentation", "Слово даётся только в презентационной комнате (в обычной все могут говорить по правам комнаты).", 409)
         kind, _ = await self._member_check(db, meeting, identity)
-        if await self.is_privileged(meeting.id, identity):
+        if await self.is_privileged(meeting, identity):
             raise JoinError("already_privileged", "У руководителя комнаты права уже полные — слово ему не требуется.", 409)
         had = await self.floor_has(meeting.id, identity)
         if had == granted:
@@ -803,7 +816,7 @@ class MeetingService:
         if meeting.ended_at is not None:
             raise JoinError("meeting_ended", "Встреча уже завершена.", 409)
         kind, ref = await self._member_check(db, meeting, identity)
-        if await self.is_privileged(meeting.id, identity):
+        if await self.is_privileged(meeting, identity):
             raise JoinError("privileged", "Руководителя комнаты удалить нельзя.", 409)
         devices = {identity}
         if kind == "guest":

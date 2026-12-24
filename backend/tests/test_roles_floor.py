@@ -163,6 +163,25 @@ def test_leader_removes_participant_who_cannot_return_at_once_and_leader_cannot_
     assert [p["online"] for p in m["participants"] if p["display_name"] == "Alice A"] == [False]
 
 
+def test_former_leader_can_be_removed_while_current_one_cannot(client, directory, lk_calls):
+    """Роль сняли во время встречи: отметка руководителя, поставленная при входе, больше не защищает от удаления и ограничений."""
+    def person(name):
+        return {"subject_type": "user", "subject_ref": directory.users[name][1].ad_guid, "display_name": name}
+    room = make_room(client, moderators=[person("alice"), person("bob")])
+    joined = {}
+    for name in ("bob", "root", "alice"):
+        client.cookies.clear()                                   # у каждого свой браузер: вход следующего не завершает сессию предыдущего
+        joined[name] = _join(client, name, room["id"])
+    a, b, root = joined["alice"], joined["bob"], joined["root"]
+    mid = a["meeting_id"]
+    kick = lambda who: client.post(f"/api/v1/meetings/{mid}/moderation/kick", json={"identity": who["identity"]})  # noqa: E731
+    assert set(client.get(f"/api/v1/meetings/{mid}/floor").json()["leaders"]) == {a["identity"], b["identity"], root["identity"]}
+    assert kick(b).json()["detail"]["code"] == "privileged"
+    assert client.patch(f"/api/v1/rooms/{room['id']}/manage", json={"moderators": [person("alice")]}).status_code == 200
+    assert set(client.get(f"/api/v1/meetings/{mid}/floor").json()["leaders"]) == {a["identity"], root["identity"]}, "меню действий над участником зависит от этого списка"
+    assert kick(b).status_code == 200 and kick(root).json()["detail"]["code"] == "privileged"
+
+
 def test_removed_guest_loses_the_session(client, lk_calls):
     room = make_room(client, guest_access_enabled=True, moderators=LEADERS)
     c = _join(client, "carol", room["id"])

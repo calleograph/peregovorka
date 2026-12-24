@@ -215,6 +215,7 @@ def create_app(
         directory = directory_factory(settings) if directory_factory else ProfileDirectory(settings, ldap_service)
         protocols = ProtocolService(settings, bg_sm, settings_svc, transports=getattr(app.state, "test_transports", None))
         meetings_svc.settings_svc = settings_svc
+        meetings_svc.sessions = sessions
         protocols.journal = journal
         loop = asyncio.get_running_loop()
 
