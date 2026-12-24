@@ -1441,8 +1441,8 @@
    "key": "vite",
    "title": "Vite",
    "group": "Frontend",
-   "pinned": "8.4.5",
-   "tested": "8.4.5",
+   "pinned": "8.4.6",
+   "tested": "8.4.6",
    "reviewed_latest": "8.4.6",
    "source": {
     "type": "npm",
