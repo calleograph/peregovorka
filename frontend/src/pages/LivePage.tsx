@@ -128,13 +128,14 @@ function ViewerQuestions({ token, viewer, pass, onViewerLost }: { token: string;
     e?.preventDefault();
     const t = text.trim();
     if (!t || busy) return;
-    setBusy(true); setNote(null);
+    setBusy(true); setNote(null); setText("");
     try {
       const q = await api.liveAsk(token, { viewer, text: t, ...(pass() ? { pass: pass() } : {}) });
       prev.current.set(q.id, q.status);
-      setItems((xs) => [...xs, q]); setText(""); setNote({ kind: "ok", text: "Вопрос отправлен ведущему." });
+      setItems((xs) => [...xs, q]); setNote({ kind: "ok", text: "Вопрос отправлен ведущему." });
     } catch (x) {
       const a = x as ApiError;
+      setText((cur) => (cur ? `${t}\n${cur}` : t).slice(0, Q_MAX));             // не ушло — текст возвращается, набранное за это время остаётся
       if (a.code === "viewer_required") onViewerLost();
       setNote({ kind: "error", text: a.code === "not_live" ? "Эфир сейчас не идёт: вопросы не принимаются." : a.message || "Не удалось отправить вопрос." });
     } finally { setBusy(false); }
@@ -689,7 +690,10 @@ export default function LivePage() {
   const { token = "" } = useParams();
   const [info, setInfo] = useState<LiveViewerInfo | null>(null);
   const [err, setErr] = useState("");
+  const [gone, setGone] = useState(false);                                   // сервер ответил, что такой трансляции нет (а не «не ответил»)
   const [access, setAccess] = useState<LiveAccess | null>(null);
+  const lastAccess = useRef<LiveAccess | null>(null);
+  const denied = useRef(false);
   const [pwErr, setPwErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [skew, setSkew] = useState(0);
@@ -714,16 +718,23 @@ export default function LivePage() {
       setInfo(i); infoRef.current = i; setErr("");
       setSkew(new Date(i.now).getTime() - Date.now());
       document.title = i.title;
-    } catch (e) { setErr((e as ApiError).status === 404 ? "Трансляция не найдена: ссылка неверна или отозвана." : (e as ApiError).message || "Нет связи с сервером."); }
+    } catch (e) {
+      const lost = (e as ApiError).status === 404;
+      setGone(lost);
+      // страница уже открыта, а сервер разово не ответил (обновляется, пропала сеть) — эфир идёт с прежними сведениями, опрос повторится сам
+      if (lost || !infoRef.current) setErr(lost ? "Трансляция не найдена: ссылка неверна или отозвана." : (e as ApiError).message || "Нет связи с сервером.");
+    }
   }, [token]);
 
   const getAccess = useCallback(async (password?: string, avoid?: string, wantLow?: boolean): Promise<LiveAccess | null> => {
     try {
       const a = await api.liveAccess(token, { ...(password ? { password } : pass.current ? { pass: pass.current } : {}), long: native(), viewer: viewerRef.current, ...(avoid ? { avoid } : {}), ...(wantLow ? { want_low: true } : {}) });
       if (a.pass) { pass.current = a.pass; try { sessionStorage.setItem(SEEN_KEY(token), a.pass); } catch { /* пропуск не запомнится */ } }
+      lastAccess.current = a;
       return a;
     } catch (e) {
       const x = e as ApiError;
+      denied.current = x.status >= 400 && x.status < 500 && x.status !== 429;
       if (x.code === "password_required") { pass.current = ""; try { sessionStorage.removeItem(SEEN_KEY(token)); } catch { /* ок */ } void load(); }
       if (x.code === "viewer_required") setViewer("");
       if (password) setPwErr(x.status === 429 ? "Слишком много попыток. Повторите позже." : x.code === "password_invalid" ? "Неверный пароль." : x.message);
@@ -755,8 +766,10 @@ export default function LivePage() {
   };
   const renew = useCallback(async (avoid?: string, wantLow?: boolean) => {
     const a = await getAccess(undefined, avoid, wantLow);
-    if (!a) { setAccess(null); void load(); }
-    return a;
+    if (a) return a;
+    if (!denied.current && lastAccess.current) return lastAccess.current;       // сервер не ответил, а не отказал: плеер остаётся и повторяет с прежней подписью
+    setAccess(null); void load();
+    return null;
   }, [getAccess, load]);
 
   const openReplay = async (password?: string) => {
@@ -773,7 +786,7 @@ export default function LivePage() {
     } finally { setBusy(false); }
   };
 
-  if (err) return <section className="live-wrap"><div className="live-msg card"><Icon name="info" size={28} /><h1>{err}</h1><p className="muted">Попросите у организатора актуальную ссылку.</p></div></section>;
+  if (err) return <section className="live-wrap"><div className="live-msg card"><Icon name="info" size={28} /><h1>{err}</h1><p className="muted">{gone ? "Попросите у организатора актуальную ссылку." : "Страница откроется сама, как только сервер ответит."}</p></div></section>;
   if (!info) return <section className="live-wrap"><div className="muted">Загрузка…</div></section>;
 
   const now = Date.now() + skew;

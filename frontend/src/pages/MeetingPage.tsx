@@ -41,6 +41,8 @@ function useReleaseOnLeave(meetingId: string) {
   }, [meetingId]);
 }
 
+const FORMING = "Документ формируется. Он появится в списке ниже и откроется автоматически.";
+
 export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
   const { meetingId = "" } = useParams();
   const navigate = useNavigate();
@@ -64,14 +66,20 @@ export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
   const [notice, setNotice] = useState("");
   const timer = useRef<number | undefined>(undefined);
   const prevPending = useRef<Set<string>>(new Set());
+  const shown = useRef("");                       // встреча на экране: ответ, пришедший после ухода, опрос не продолжает
   useReleaseOnLeave(meetingId);
 
   const loadProtocols = useCallback(async () => {
     const list = await api.protocols(meetingId).catch(() => null);
-    if (!list) return [];
+    if (shown.current !== meetingId) return [];
+    if (!list) {                                  // разовый сбой не прекращает ожидание документа
+      window.clearTimeout(timer.current);
+      if (prevPending.current.size) timer.current = window.setTimeout(loadProtocols, 5000);
+      return [];
+    }
     setProtocols(list);
     const pending = new Set(list.filter((p) => p.status === "pending" || p.status === "running").map((p) => p.id));
-    for (const p of list) if (p.status === "ready" && prevPending.current.has(p.id)) setOpenId(p.id); // только что готовый — сразу показываем
+    for (const p of list) if (p.status === "ready" && prevPending.current.has(p.id)) { setOpenId(p.id); setNotice((n) => (n === FORMING ? "" : n)); } // только что готовый — сразу показываем
     prevPending.current = pending;
     window.clearTimeout(timer.current);
     if (pending.size) timer.current = window.setTimeout(loadProtocols, 3000); // ждём LLM
@@ -88,13 +96,14 @@ export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
   const loadRecordings = useCallback(() => { if (isAdmin) void api.meetingRecordings(meetingId).then(setRecordings).catch(() => setRecordings([])); }, [meetingId, isAdmin]);
 
   useEffect(() => {
+    shown.current = meetingId;
     void loadMeeting();
     void loadProtocols().then((l) => { const first = l.find((p) => p.status === "ready"); if (first) setOpenId((cur) => cur ?? first.id); });
     loadRecordings();
     fetchTranscript((after) => api.transcript(meetingId, after))
       .then(({ segments: all }) => setSegments(mergeSegments([], all)))
       .catch((e) => setError((e as ApiError).message));
-    return () => window.clearTimeout(timer.current);
+    return () => { shown.current = ""; window.clearTimeout(timer.current); };
   }, [meetingId, loadMeeting, loadProtocols, loadRecordings]);
 
   useEffect(() => {
@@ -125,7 +134,7 @@ export default function MeetingPage({ isAdmin }: { isAdmin: boolean }) {
     ? renderProtocol(meeting.room_name, meeting.started_at, meeting.participants.map((p) => p.display_name), segments) : "", [meeting, segments]);
 
   const onStarted = async (id: string) => {
-    setNotice("Документ формируется. Он появится в списке ниже и откроется автоматически.");
+    setNotice(FORMING);
     await loadProtocols();
     setOpenId(id); setTab("docs");
   };
