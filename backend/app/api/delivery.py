@@ -15,6 +15,7 @@ from ..auth.deps import SessionUser, client_ip, get_db, require_user
 from ..auth.throttle import within_limit
 from ..models import MailMessage, Meeting
 from ..services import roles
+from ..services.access import can_access_meeting
 from ..services.audit import write_audit
 from ..services.mail import valid_email
 from ..services import mail_templates as mt
@@ -32,11 +33,17 @@ async def template_names(su: SessionUser = Depends(require_user), db: AsyncSessi
     return {"items": items, "formats": list(FORMATS)}
 
 
-async def _meeting(request: Request, db: AsyncSession, meeting_id: uuid.UUID, su: SessionUser) -> Meeting:
+async def _sendable(request: Request, db: AsyncSession, meeting_id: uuid.UUID, su: SessionUser) -> Meeting:
     meeting = await db.get(Meeting, meeting_id)
-    # руководителю комнаты доступ к материалам её встреч не требует участия в них; остальным встреча не раскрывается
-    if meeting is None or not (roles.can_manage_room(meeting.room, su) or meeting.started_by_user_id == su.user_id):
+    # руководителю комнаты доступ к материалам её встреч не требует участия в них; организатору — пока встреча ему доступна (удалённому руководителем — нет)
+    if meeting is None or not (roles.can_manage_room(meeting.room, su)
+                               or meeting.started_by_user_id == su.user_id and await can_access_meeting(db, request.app.state.redis, meeting, su)):
         raise HTTPException(status_code=404, detail="Встреча не найдена или доступ закрыт")
+    return meeting
+
+
+async def _meeting(request: Request, db: AsyncSession, meeting_id: uuid.UUID, su: SessionUser) -> Meeting:
+    meeting = await _sendable(request, db, meeting_id, su)
     if meeting.ended_at is None:
         raise HTTPException(status_code=409, detail="Встреча ещё идёт — материалы можно отправить после её завершения")
     return meeting
@@ -85,9 +92,7 @@ async def preview(meeting_id: uuid.UUID, request: Request, su: SessionUser = Dep
 @router.get("/log")
 async def delivery_log(meeting_id: uuid.UUID, request: Request, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
     """Что и кому отправляли по этой встрече: когда, кем (человек или автоматически), шаблон, материалы, результат и ошибка. Тела писем и реквизиты SMTP не отдаются."""
-    meeting = await db.get(Meeting, meeting_id)
-    if meeting is None or not (roles.can_manage_room(meeting.room, su) or meeting.started_by_user_id == su.user_id):      # журнал видит тот, кто может отправлять
-        raise HTTPException(status_code=404, detail="Встреча не найдена или доступ закрыт")
+    await _sendable(request, db, meeting_id, su)              # журнал видит тот, кто может отправлять
     rows = (await db.execute(select(MailMessage).where(MailMessage.meeting_id == meeting_id).order_by(MailMessage.created_at.desc()).limit(300))).scalars().all()
     return [{"id": str(r.id), "batch_id": str(r.batch_id) if r.batch_id else None, "at": r.created_at.isoformat(), "sent_at": r.sent_at.isoformat() if r.sent_at else None,
              "by": r.requested_by, "trigger": r.trigger, "recipient": r.recipient, "name": r.recipient_name, "state": r.state, "attempts": r.attempts, "error": r.last_error,

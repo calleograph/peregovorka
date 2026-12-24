@@ -11,6 +11,7 @@ import time
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
 
+from ..services.outlook import principal as outlook_principal
 from . import waf
 from .allownets import ALWAYS_OPEN, GUEST_MEETING, MESSAGE, exempt_path, is_internal
 from .ipres import in_nets, ip_key
@@ -31,9 +32,25 @@ def denied_response(path: str):
     return HTMLResponse(_PAGE, status_code=403, headers=_HEAD)
 
 
-def _has_credentials(request: HTTPConnection, cookie_name: str) -> bool:
+# Здесь заголовок Authorization проверяет сам обработчик (ключ API, токен агента подписи), а входа по паролю нет — подбирать нечего
+BEARER_PATHS = ("/api/public/", "/api/v1/signing/agent/poll", "/api/v1/signing/agent/jobs/")
+
+
+async def _guest_valid(st, token: str) -> bool:
+    g = await st.guest_sessions.get(token)
+    return g is not None and not await st.redis.exists(f"guest:revoked:{g.guest_id}")
+
+
+async def _has_credentials(st, request: HTTPConnection, path: str) -> bool:
+    """Действуют ли учётные данные запроса: само наличие заголовка или cookie ничего не значит, их подставит кто угодно.
+    Обращается к Redis, поэтому вызывается, только когда без учётных данных запрос был бы отклонён."""
     h = request.headers
-    return bool(request.cookies.get(cookie_name) or h.get("x-guest-token") or h.get("authorization") or h.get("x-api-key"))
+    bearer = h.get("authorization", "")
+    if bearer and path.startswith(BEARER_PATHS):
+        return True
+    if await st.sessions.get(request.cookies.get(st.settings.cookie_name), touch=False) or await _guest_valid(st, h.get("x-guest-token", "")):
+        return True
+    return path.startswith("/api/v1/outlook/") and await outlook_principal(st.redis, bearer[7:].strip()) is not None
 
 
 async def _guest_in_meeting(app, scope, request: HTTPConnection, path: str) -> bool:
@@ -43,18 +60,15 @@ async def _guest_in_meeting(app, scope, request: HTTPConnection, path: str) -> b
     if scope["type"] == "websocket":
         return path == "/api/v1/ws" and request.query_params.get("guest") == "1"
     token = request.headers.get("x-guest-token", "")
-    if not token or not path.startswith(GUEST_MEETING):
-        return False
-    g = await app.state.guest_sessions.get(token)
-    if g is None or await app.state.redis.exists(f"guest:revoked:{g.guest_id}"):
+    if not token or not path.startswith(GUEST_MEETING) or not await _guest_valid(app.state, token):
         return False
     scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"cookie"]
     return True
 
 
 class SecurityGate:
-    def __init__(self, app, settings):
-        self.app, self.settings = app, settings
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
@@ -88,7 +102,7 @@ class SecurityGate:
             await self.app(scope, receive, send)
 
     async def _decide(self, app, scope, st, allow, pol, restricting: bool, path: str) -> tuple:
-        """Решение по запросу без вызова приложения: ("pass",) | ("deny", отправитель ответа) | ("probe", ip, ipk, path, политика WAF, есть ли учётные данные)."""
+        """Решение по запросу без вызова приложения: ("pass",) | ("deny", отправитель ответа) | ("probe", ip, ipk, path, политика WAF, запрос)."""
         kind = scope["type"]
         request = HTTPConnection(scope)                       # и для http, и для websocket (Request на websocket-области падает)
         tcp = request.client.host if request.client else None
@@ -103,9 +117,8 @@ class SecurityGate:
         if restricting and not path.startswith(ALWAYS_OPEN) and not exempt_path(path, allow.policy) and not allow.allowed(ip) \
                 and not (allow.policy.exempt_guests and await _guest_in_meeting(app, scope, request, path)):
             return await self._deny(app, scope, ip, path, "access_denied_net", "allowed_networks", "адрес вне разрешённых подсетей")
-        has_cred = _has_credentials(request, self.settings.cookie_name)
         # 2. заблокированный адрес: анонимные запросы не принимаются (вошедших пользователей не отключаем)
-        if pol is not None and pol.is_blocked(ipk) and not has_cred and not path.startswith(ALWAYS_OPEN):
+        if pol is not None and pol.is_blocked(ipk) and not path.startswith(ALWAYS_OPEN) and not await _has_credentials(st, request, path):
             return await self._deny(app, scope, ip, path, "blocked_ip_request", "ip_block", "адрес временно заблокирован", status=429)
         # 3. WAF
         if pol is not None and pol.waf.mode != "off" and kind == "http" and path.startswith("/api/") and not path.startswith(ALWAYS_OPEN):
@@ -117,7 +130,7 @@ class SecurityGate:
                     act = w.action(h.rule)
                     if act == "none":
                         continue
-                    blocked = act == "block" and not has_cred
+                    blocked = act == "block" and not await _has_credentials(st, request, path)
                     await self._record(app, h, ip, path, scope, "blocked" if blocked else "observed", w)
                     if blocked and block is None:
                         block = h
@@ -126,10 +139,10 @@ class SecurityGate:
                     resp = JSONResponse({"detail": {"code": "request_blocked", "message": "Запрос отклонён."}}, status_code=403, headers=_HEAD)
                     return ("deny", resp)
                 if w.action("api_probe") != "none":                  # частота 404/405: считается по ответу
-                    return ("probe", ip, ipk, path, w, has_cred)
+                    return ("probe", ip, ipk, path, w, request)
         return ("pass",)
 
-    async def _probe(self, app, scope, receive, send, ip, ipk, path, w, has_cred) -> None:
+    async def _probe(self, app, scope, receive, send, ip, ipk, path, w, request) -> None:
         status = {"code": 0}
 
         async def wrap(message):
@@ -146,9 +159,9 @@ class SecurityGate:
                 if n == 1:
                     await r.expire(key, 60)
                 if n == w.probe_threshold:
-                    act = w.action("api_probe")
-                    await self._record(app, waf.Hit("api_probe", f"{n} ответов 404/405 за минуту"), ip, path, scope, "blocked" if (act == "block" and not has_cred) else "observed", w)
-                    if act == "block" and not has_cred:
+                    blocked = w.action("api_probe") == "block" and not await _has_credentials(app.state, request, path)
+                    await self._record(app, waf.Hit("api_probe", f"{n} ответов 404/405 за минуту"), ip, path, scope, "blocked" if blocked else "observed", w)
+                    if blocked:
                         g = app.state.login_guard
                         lp, _ = await g.cfg()
                         if not await g.is_shared(ipk, lp, time.time()):

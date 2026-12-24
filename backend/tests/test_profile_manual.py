@@ -115,6 +115,18 @@ def test_pure_helpers():
     assert manual.editable_set(SimpleNamespace(editable_fields="title, bogus ,phone")) == {"title", "phone"}
 
 
+def test_trusted_email_ignores_the_typed_address_only():
+    def user(email, src=None, auth="ad"):
+        return SimpleNamespace(email=email, profile_sources=src, auth_source=auth)
+    typed = {"local": {"email": "chief@example.org"}, "manual_at": {"email": "2026-01-01T00:00:00+00:00"}}
+    assert manual.trusted_email(user("a@example.org")) == "a@example.org" and manual.trusted_email(user(None)) == ""
+    assert manual.trusted_email(user("p@example.org", {"ad": {}, "bitrix": {"email": "p@example.org"}})) == "p@example.org", "адрес портала действует, как раньше"
+    assert manual.trusted_email(user("chief@example.org", {"ad": {"email": "a@example.org"}, **typed})) == "a@example.org"
+    assert manual.trusted_email(user("chief@example.org", {"bitrix": {"email": "chief@example.org"}, **typed})) == "", "карточку портала могли найти по вписанному адресу"
+    assert manual.trusted_email(user("local@example.org", auth="local")) == "local@example.org"
+    assert manual.trusted_email(user("chief@example.org", {"ad": {"email": "chief@example.org"}, **typed}, "local")) == ""
+
+
 def test_apply_effective_respects_manual(client):
     # слияние с порталом не отменяет правку пользователя
     u = SimpleNamespace(title="B", department=None, phone=None, display_name="A", email=None,

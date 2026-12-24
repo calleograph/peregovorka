@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 
 import pytest
 from fakeredis import FakeServer
@@ -155,6 +156,25 @@ def test_guests_and_viewers_from_any_network_staff_stays_restricted(c):
             ws.send_text('{"type":"auth","guest_token":"forged"}')
             ws.receive_text()
     assert e.value.code == 4401
+
+
+def test_recorder_page_works_from_server_address_outside_allowed_networks(c):
+    """Служба записи (Egress) открывает страницу встречи с адреса сервера, которого в списке подсетей нет: доступ даёт подписанный токен, без него — 404."""
+    from .conftest import make_room  # noqa: PLC0415
+    from app.services import rec_scene  # noqa: PLC0415
+
+    admin(c)
+    room = make_room(c, "root")
+    mid = c.post(f"/api/v1/rooms/{room['id']}/join", json={}).json()["meeting_id"]
+    c.headers["X-PG-Peer"] = "198.51.100.7"
+    c.post(f"{API}/entries", json={"cidr": "198.51.100.0/24"})
+    c.put(f"{API}/settings", json={"enabled": True, "exempt_guests": False})
+    c.post(f"{API}/confirm")
+    c.cookies.clear()
+    far = {"X-PG-Peer": "203.0.113.50"}
+    assert c.get(PROBE, headers=far).status_code == 403
+    assert c.get("/api/v1/rec/state", params={"rt": rec_scene.make_token(c.app_obj.state.settings, uuid.UUID(mid))}, headers=far).status_code == 200
+    assert c.get("/api/v1/rec/state", params={"rt": "forged"}, headers=far).status_code == 404
 
 
 def test_guest_token_opens_only_the_meeting_and_drops_staff_cookie():

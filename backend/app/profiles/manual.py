@@ -30,6 +30,15 @@ def manual_fields(user: User) -> dict[str, str]:
     return {f: local[f] for f in FIELDS if f in at and local.get(f)}
 
 
+def trusted_email(user: User) -> str:
+    """Адрес, подтверждённый каталогом или порталом. По нему сотруднику открываются чужие данные (ящик Exchange, приглашения, карточка портала),
+    поэтому своя правка поля «Почта» не годится: вместо неё — адрес каталога, а если его нет — пусто."""
+    if "email" not in manual_fields(user):
+        return (user.email or "").strip()
+    ad = {} if user.auth_source == "local" else (user.profile_sources or {}).get("ad") or {}
+    return (ad.get("email") or "").strip()
+
+
 def manual_date(user: User, field: str) -> str | None:
     return ((user.profile_sources or {}).get("manual_at") or {}).get(field)
 

@@ -135,6 +135,8 @@ async def enable(body: CodeIn, request: Request, su: SessionUser = Depends(requi
     await db.commit()
     await r.delete(f"totp:pending:{user.id}", fk)
     await request.app.state.sessions.update(su.session_id, must_totp=False)
+    # входы без второго фактора (другие сессии, доверенные устройства приложения, надстройка Outlook) завершаются, как при смене пароля
+    await request.app.state.sessions.destroy_user(str(user.id), keep=su.session_id)
     return {"backup_codes": codes}
 
 

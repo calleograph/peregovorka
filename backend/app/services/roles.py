@@ -105,7 +105,8 @@ def can_control_meeting(room: Room, su: SessionUser) -> bool:
     (так было до появления ролей) — любой участник, как раньше (кроме презентационной комнаты: там без руководителя управлять нечем и некому)."""
     if can_manage_room(room, su):
         return True
-    return not room.moderators and not is_presentation(room)
+    # руководят и люди группы комнат: комната группы без своих руководителей — не «ничья»
+    return not room.moderators and not room.group_managers and not is_presentation(room)
 
 
 @dataclass(frozen=True)

@@ -131,6 +131,11 @@ def test_removed_organizer_does_not_keep_the_meeting(client):
     assert client.post(f"/api/v1/meetings/{a['meeting_id']}/end").status_code == 204
     assert not can_read(client, "alice", a["meeting_id"])
     assert client.get("/api/v1/meetings").json() == []
+    d = f"/api/v1/meetings/{a['meeting_id']}/delivery"
+    assert client.get(d).status_code == 404 and client.get(f"{d}/log").status_code == 404
+    assert client.post(f"{d}/send", json={"kinds": ["protocol"], "emails": ["alice@example.org"]}).status_code == 404, "материалы закрытой встречи нельзя и отправить себе"
+    login(client, "carol")
+    assert "alice@corp.test" not in [r["email"] for r in client.get(d).json()["recipients"]], "удалённому участнику письма не предлагаются"
 
 
 def test_page_reload_keeps_temporary_access_and_closing_it_does_not(client):

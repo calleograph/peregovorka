@@ -297,6 +297,19 @@ def test_whiteboard_snapshot_patches_and_late_joiner(client):
     assert stale["saved"] is False and "GW-1" in client.get(f"/api/v1/meetings/{mid}/whiteboard").json()["xml"]
 
 
+def test_whiteboard_snapshot_number_cannot_run_ahead_of_the_edits(client):
+    room = make_room(client)
+    mid = _join(client, "alice", room["id"])["meeting_id"]
+    wb = f"/api/v1/meetings/{mid}/whiteboard"
+    assert client.put(wb, json={"xml": BOARD, "seq": 2**31 - 1}).json()["seq"] == 0, "правок ещё не было"
+    assert client.post(f"{wb}/patch", json={"patch": {"x": 1}, "client_id": "c1"}).json()["seq"] == 1
+    assert client.put(wb, json={"xml": BOARD, "seq": 500}).json()["seq"] == 1
+    _join(client, "bob", room["id"])
+    assert client.post(f"{wb}/patch", json={"patch": {"x": 2}, "client_id": "c2"}).json()["seq"] == 2
+    assert client.put(wb, json={"xml": BOARD.replace("GW-1", "НОВОЕ"), "seq": 2}).json()["saved"] is True
+    assert "НОВОЕ" in client.get(wb).json()["xml"]
+
+
 def test_whiteboard_rejects_unsafe_or_foreign_content_and_other_meetings(client):
     room = make_room(client)
     a = _join(client, "alice", room["id"])

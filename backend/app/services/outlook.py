@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
 from ..models import Room, RoomAcl, RoomInvitee, RoomModerator, User, utcnow
+from ..profiles.manual import trusted_email
 from .rooms import slug_taken
 from .settings import GeneralSettings, OutlookSettings
 from .temp_rooms import TempRoomError, close as close_room
@@ -257,8 +258,8 @@ async def set_invitees(db: AsyncSession, room: Room, attendees: list[tuple[str, 
     have = {i.email: i for i in (await db.execute(select(RoomInvitee).where(RoomInvitee.room_id == room.id))).scalars()}
     users: dict[str, uuid.UUID] = {}
     if want:
-        for uid, mail in (await db.execute(select(User.id, User.email).where(func.lower(User.email).in_(list(want))))).all():
-            users[mail.lower()] = uid
+        for u in (await db.execute(select(User).where(func.lower(User.email).in_(list(want))))).scalars():
+            users[trusted_email(u).lower()] = u.id
     changed = False
     for email, inv in have.items():
         if (prune and email not in want) or (inv.user_id is not None and inv.user_id == room.created_by_user_id):

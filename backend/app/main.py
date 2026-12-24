@@ -215,6 +215,7 @@ def create_app(
         directory = directory_factory(settings) if directory_factory else ProfileDirectory(settings, ldap_service)
         protocols = ProtocolService(settings, bg_sm, settings_svc, transports=getattr(app.state, "test_transports", None))
         meetings_svc.settings_svc = settings_svc
+        meetings_svc.sessions = sessions
         protocols.journal = journal
         loop = asyncio.get_running_loop()
 
@@ -517,7 +518,7 @@ def create_app(
 
     from .security.gate_mw import SecurityGate  # noqa: PLC0415
 
-    app.add_middleware(SecurityGate, settings=settings)                  # подсети → блокировки анонимных запросов → WAF (внутри RequestContext: отказы получают X-Request-ID и заголовки безопасности)
+    app.add_middleware(SecurityGate)                  # подсети → блокировки анонимных запросов → WAF (внутри RequestContext: отказы получают X-Request-ID и заголовки безопасности)
     app.add_middleware(RequestContext, settings=settings)
 
     from fastapi.responses import JSONResponse as _JSON

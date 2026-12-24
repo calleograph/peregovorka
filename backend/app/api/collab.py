@@ -544,6 +544,8 @@ async def board_save(meeting_id: uuid.UUID, request: Request, body: dict[str, An
     except wb.WhiteboardError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     row = await db.get(MeetingWhiteboard, meeting_id)
+    # номер выше последней правки не бывает: такой снимок перекрыл бы все следующие сохранения остальных
+    seq = min(seq, max(int(await request.app.state.redis.get(_seq_key(meeting_id)) or 0), row.seq if row else 0))
     if row is not None and seq < row.seq:
         return {"saved": False, "seq": row.seq, **board_meta(row)}
     if row is None:

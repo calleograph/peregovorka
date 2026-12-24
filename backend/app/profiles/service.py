@@ -20,7 +20,7 @@ from ..models import User, utcnow
 from ..services import avatars as avatar_svc
 from .base import FIELDS, ProviderError, SourceProfile
 from .bitrix import MAX_PHOTO, Bitrix24Provider
-from .manual import apply_manual
+from .manual import apply_manual, trusted_email
 from .merge import avatar_source, effective, priorities_from
 
 log = logging.getLogger("app")
@@ -148,7 +148,7 @@ class ProfileEnrichment:
             user = await db.get(User, user_id)
             if user is None or user.auth_source != "ad":
                 return {"status": "skipped"}
-            email, ext, login = user.email, (user.external_ids or {}).get("bitrix"), user.sam_account_name
+            email, ext, login = trusted_email(user), (user.external_ids or {}).get("bitrix"), user.sam_account_name
             if not email and not ext:
                 return {"status": "no_key"}
             now = utcnow()
@@ -265,11 +265,11 @@ class ProfileEnrichment:
             user = (await db.execute(select(User).where(User.auth_source == "ad", (func.lower(User.sam_account_name) == key) | (func.lower(User.email) == key)))).scalars().first()
             if user is None:
                 return {"ok": False, "message": "Такого пользователя нет среди вошедших в систему (укажите логин или e-mail). Карточка создаётся при первом входе человека."}
-            if not user.email and not (user.external_ids or {}).get("bitrix"):
+            if not trusted_email(user) and not (user.external_ids or {}).get("bitrix"):
                 return {"ok": False, "message": "У пользователя нет e-mail в каталоге — сопоставить с Bitrix24 нечем."}
             before = {f: getattr(user, f) for f in FIELDS}
             had_avatar, avatar_src = bool(user.avatar_mime), user.avatar_source
-            email, ext = user.email, (user.external_ids or {}).get("bitrix")
+            email, ext = trusted_email(user), (user.external_ids or {}).get("bitrix")
             src_snapshot = _seed_ad(user)
         if apply:
             res = await self.enrich(user.id, force=True)

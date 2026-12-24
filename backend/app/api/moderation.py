@@ -87,9 +87,10 @@ async def floor_state(meeting_id: uuid.UUID, request: Request, actor: Actor = De
     if meeting is None or not await can_access_meeting_actor(db, request.app.state.redis, meeting, actor):
         raise HTTPException(status_code=404, detail="Встреча не найдена или доступ закрыт")
     svc = request.app.state.meetings
-    r = request.app.state.redis
+    # снятых с роли отсеивает запрос руководителя (действия над участником видит только он): сотням зрителей хватает готового списка
+    fresh = actor.user is not None and roles.can_manage_room(meeting.room, actor.user)
     return {"presentation": meeting.room.room_type == "presentation", "floor": await svc.floor_list(meeting_id),
-            "leaders": sorted(await r.smembers(svc._priv_key(meeting_id)))}  # noqa: SLF001
+            "leaders": await svc.leaders(meeting, fresh=fresh)}
 
 
 @router.post("/{meeting_id}/moderation/floor")

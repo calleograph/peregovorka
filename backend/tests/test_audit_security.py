@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
 import pytest
 from sqlalchemy import select
@@ -206,6 +207,15 @@ def test_removal_closes_every_device_and_holds_until_the_meeting_ends(client, lk
     login(client, "carol")
     assert client.post(f"{API}/meetings/{mid}/moderation/kick", json={"identity": a["identity"]}).status_code == 200
     assert set(lk_calls["removed"]) == {a["identity"], b["identity"]}, "второе устройство оставалось в звонке"
+
+    # подключение по токену, выданному до удаления: прав участника не возвращает, соединение закрывается
+    lk_calls["removed"].clear()
+
+    async def reconnect():
+        async with client.app_obj.state.session_maker() as db:
+            await client.app_obj.state.meetings.on_participant_joined(db, uuid.UUID(mid), await _uid(client, "alice"), b["identity"])
+    client.portal.call(reconnect)
+    assert lk_calls["removed"] == [b["identity"]]
 
     # блокировка в Redis живёт 10 минут: убираем её, право должно держаться на отметке в базе
     r = client.app_obj.state.redis

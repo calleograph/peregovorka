@@ -458,6 +458,27 @@ def test_admin_endpoints_are_admin_only_and_validate_input(tmp_path, directory):
         assert "meetings:end" in {s["name"] for s in c.get("/api/v1/admin/public-api/scopes").json()["scopes"]}
 
 
+def test_patch_changes_only_the_fields_it_was_given(tmp_path, directory):
+    with setup(tmp_path, directory) as c:
+        room = make_room(c)
+        cl, _ = make_client(c, scopes=["rooms:read"], rooms=[room["id"]], ip_allowlist=["192.0.2.0/24"])
+        login(c, "root")
+        url = f"/api/v1/admin/public-api/clients/{cl['id']}"
+        r = c.patch(url, json={"name": "integration", "enabled": False})
+        assert r.status_code == 200, r.text
+        assert {k: r.json()[k] for k in ("name", "enabled", "scopes", "rooms", "ip_allowlist")} == \
+            {"name": "integration", "enabled": False, "scopes": ["rooms:read"], "rooms": [room["id"]], "ip_allowlist": ["192.0.2.0/24"]}, "пропущенное поле не снимает ограничение"
+        # форма администратора присылает все поля; null — явное «все комнаты» и «любой адрес»
+        full = {"name": "crm", "description": None, "enabled": True, "scopes": ["meetings:read"], "rooms": None, "ip_allowlist": None}
+        assert c.patch(url, json=full).json()["rooms"] is None and c.get("/api/v1/admin/public-api/clients").json()[0]["ip_allowlist"] is None
+        for bad in ({"name": ""}, {"name": None}, {"enabled": None}, {"scopes": ["root:all"]}, {"rooms": [str(uuid.uuid4())]}):
+            assert c.patch(url, json=bad).status_code == 422, bad
+        hook = c.post("/api/v1/admin/public-api/webhooks", json={"name": "crm", "url": "https://203.0.113.10/in", "events": ["meeting.ended"], "rooms": [room["id"]]})
+        assert hook.status_code == 201, hook.text
+        r = c.patch(f"/api/v1/admin/public-api/webhooks/{hook.json()['id']}", json={"enabled": False})
+        assert r.status_code == 200 and (r.json()["name"], r.json()["events"], r.json()["rooms"], r.json()["enabled"]) == ("crm", ["meeting.ended"], [room["id"]], False), r.text
+
+
 def test_every_declared_scope_is_used_by_some_route(tmp_path, directory):
     with setup(tmp_path, directory) as c:
         spec = c.get(f"{P}/openapi.json").json()

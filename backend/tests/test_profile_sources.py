@@ -155,6 +155,23 @@ def test_disabled_by_default_login_never_touches_the_portal(tmp_path, directory)
         assert calls == [] and c.get("/api/v1/profile").json()["title"] is None
 
 
+def test_portal_card_is_looked_up_by_the_catalog_address_not_the_typed_one(tmp_path, directory):
+    asked: list = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/user.get.json"):
+            asked.append(json.loads(req.content)["FILTER"])
+        return httpx.Response(200, json={"result": []})
+    with running_app(make_settings(tmp_path), directory, transports={"bitrix24": httpx.MockTransport(handler)}) as c:
+        put_settings(c, "profile_policy", editable_fields="email")
+        login(c, "alice")
+        assert c.patch("/api/v1/profile", json={"fields": {"email": "bob@corp.test"}}).status_code == 200
+        enable(c)
+        login(c, "alice")
+        drain(c)
+        assert asked and all(f == {"EMAIL": "alice@corp.test"} for f in asked), "иначе в карточку подставились бы чужие данные"
+
+
 def test_login_fills_title_department_phone_and_avatar_from_the_portal_in_background(tmp_path, directory):
     calls: list[str] = []
     with running_app(make_settings(tmp_path), directory, transports={"bitrix24": portal(calls=calls)}) as c:
