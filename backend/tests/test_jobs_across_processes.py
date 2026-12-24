@@ -74,7 +74,7 @@ def test_running_jobs_are_visible_cancellable_and_safe_from_other_processes(clie
         assert await b.cancel(uuid.uuid4()) is False
 
         # перенос записей (ведущий процесс B) видит обработку файлов встречи и воспроизведение в процессе A
-        meeting, rec = uuid.UUID(mid), uuid.uuid4()
+        meeting, rec = uuid.uuid4(), uuid.uuid4()          # не встреча mid: её файлы после завершения ещё держит финализация
         assert not await b.files_busy(meeting) and not await b.recently_read(rec, 120)
         a.hold(meeting)
         a.hold(meeting)

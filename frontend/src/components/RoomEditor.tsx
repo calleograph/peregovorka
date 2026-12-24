@@ -274,7 +274,7 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
 
       {tab === "access" && (
         <div role="tabpanel">
-          <AclPicker lists={roomLists(form.acl, form.deny, form.moderators, "Руководителей нет — комнатой смогут управлять только администраторы сервера.")}
+          <AclPicker lists={roomLists(form.acl, form.deny, form.moderators, form.group_id ? "Своих руководителей нет — комнатой управляют владелец и операторы группы." : "Руководителей нет — комнатой смогут управлять только администраторы сервера.")}
                      onChange={(key, items) => setForm((f) => (f ? { ...f, [key]: items } : f))}
                      search={(kind, q) => (roomId && !admin ? api.manage.search(roomId, kind, q) : api.admin.search(kind, q))} />
           {admin && (
