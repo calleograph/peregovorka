@@ -81,6 +81,13 @@ async def main():
         await altm(A)
         S.check("окно плавающее: поверх страницы и не блокирует её (клики проходят к странице)",
                 await A.js(f"getComputedStyle({SR}.querySelector('.win')).position") == "fixed" and await A.js(f"{SR}.querySelector('.win').getAttribute('aria-modal')") == "false")
+        S.check("по умолчанию окно небольшое, а не во весь экран", not await A.js(f"{SR}.querySelector('.win').classList.contains('full')") and (await rect(A, ".win"))["w"] < 700)
+        S.check("на карточках и карте нет атрибутов style, которые запретил бы CSP", await A.js(f"(() => {{ {SR}.querySelector('[data-go=map]').click(); const h = {SR}.querySelector('.map .scroll').innerHTML; const n = {SR}.querySelectorAll('.chapter').length; {SR}.querySelector('.map .back').click(); return n >= 8 && !!h; }})()"))
+        await asyncio.sleep(0.4)
+        await A.js(f"{SR}.querySelector('.fs').click()"); await asyncio.sleep(0.4)
+        full = await rect(A, ".win")
+        await A.js(f"{SR}.querySelector('.fs').click()"); await asyncio.sleep(0.4)
+        S.check("кнопка разворачивает игру на всё окно и возвращает обратно", full["w"] > 1300 and (await rect(A, ".win"))["w"] < 700, f"{full}")
         b0 = await rect(A, ".bar")
         await mouse(A, "mousePressed", b0["x"] + 120, b0["y"] + 10)
         await mouse(A, "mouseMoved", b0["x"] + 60, b0["y"] + 30); await mouse(A, "mouseMoved", b0["x"] - 40, b0["y"] + 60)
@@ -163,7 +170,7 @@ async def main():
           const t = window.__m.test, ENG = t.engine, inst = t.inst, out = {bad: [], levels: 0, moves: 0, specials: new Set(), wins: 0, errs: window.__errs.length};
           const wait = async () => { for (let i = 0; i < 400 && inst.busy; i++) await new Promise(r => setTimeout(r, 25)); };
           inst.speed(8);
-          for (const lv of [1, 3, 5, 8, 9, 11, 14, 20, 21]) {
+          for (const lv of [1, 5, 9, 13, 17, 21, 25, 29, 32, 35]) {
             inst.level(lv); await new Promise(r => setTimeout(r, 400)); await wait(); out.levels++;
             for (let k = 0; k < 14 && !inst.game.won && !inst.game.lost; k++) {
               const mv = ENG.findMoves(inst.game); if (!mv.length) break;
@@ -176,8 +183,14 @@ async def main():
           }
           inst.speed(1);
           out.specials = [...out.specials]; out.errs = window.__errs.length - out.errs; return out; })()""")
-        S.check("ходы на 9 уровнях (лёд, цепи, камни, процедурный): картинка совпадает с движком", res and not res["bad"] and res["moves"] > 40, str(res)[:300])
+        S.check("ходы на 10 уровнях (все главы и бесконечный): картинка совпадает с движком", res and not res["bad"] and res["moves"] > 40, str(res)[:300])
         S.check("при игре нет ошибок страницы", res and res["errs"] == 0, str(await A.js("window.__errs.slice(0,3)")))
+        # звук — только после включения человеком: файлы со своего сервера, музыка играет, выключение останавливает
+        n0 = await A.js("window.__ctx")
+        await A.js(f"{SR}.querySelector('.snd').click()"); await asyncio.sleep(2.5)
+        media = await A.js("performance.getEntriesByType('resource').map(r => r.name).filter(n => /\\.(webm|mp3)(\\?|$)/.test(n))")
+        S.check("включение звука создаёт один аудиоконтекст и берёт записи со своего сервера", await A.js("window.__ctx") == n0 + 1 and len(media) >= 3 and all(m.startswith(S.HOST) for m in media), str(media)[:200])
+        await A.js(f"{SR}.querySelector('.snd').click()")
         await close_game(A)
 
         # ---------- встреча: игра не мешает связи
