@@ -11,11 +11,13 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Meeting, Protocol, Recording, TranscriptSegment
+from app.models import Meeting, Protocol, Recording, Room, TranscriptSegment
 from app.services import video_rec
 from app.services.asr_bridge import SEGMENTS_STREAM
+from app.services.manifest import DIRTY
 from app.services.recordings import BYTES_PER_SEC, drop_pcm, finalize_pcm_files
 from app.services.storage import meeting_relpath
+from app.workers.reaper import run_steps
 from app.workers.segment_consumer import GROUP, claim_stale, drop_dead_consumers, ensure_group, process_batch, run_consumer
 from .conftest import make_room
 from .test_transcripts import _join, _segment
@@ -249,6 +251,72 @@ def test_repeated_processing_does_not_duplicate_the_transcript_document(client, 
 
 async def _count(db, mid):
     return (await db.execute(select(func.count()).select_from(Protocol).where(Protocol.meeting_id == uuid.UUID(mid), Protocol.kind == "transcript"))).scalar_one()
+
+
+# ---------------------------------------------------------------------------------------- шаги ведущего
+def test_failure_of_one_meeting_does_not_stop_the_check_of_the_others(client, monkeypatch):
+    svc = client.app_obj.state.meetings
+    mids = [_join(client, "alice", make_room(client)["id"])["meeting_id"] for _ in range(3)]
+    seen = []
+
+    async def reconcile(db, meeting):
+        seen.append(str(meeting.id))
+        if len(seen) == 1:
+            raise OSError("сервер звонков не отвечает")
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    assert call(client, svc.reap_once) == 3
+    assert sorted(seen) == sorted(mids)
+
+
+def test_leader_steps_do_not_wait_for_each_other_and_stop_with_the_role(client_with_workers):
+    leader = client_with_workers.app_obj.state.leader
+    assert _wait(lambda: leader.is_leader)
+
+    async def run():
+        tasks = {n: t for n, t in leader._running.items() if n in ("meeting-reaper", "outlook-sync", "manifests", "media-reconcile", "export-retry")}
+        assert len(tasks) == 5 and not any(t.done() for t in tasks.values())
+        await leader._stop_all()
+        return all(t.cancelled() for t in tasks.values())
+    assert client_with_workers.portal.call(run)
+
+
+def test_a_failed_step_does_not_cancel_the_next_ones(client):
+    done = []
+
+    async def broken(_db):
+        raise OSError("служба не отвечает")
+
+    async def fine(_db):
+        done.append(1)
+
+    async def run():
+        task = asyncio.create_task(run_steps(client.app_obj.state.session_maker, broken, fine, interval=0.01))
+        while len(done) < 2:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    client.portal.call(lambda: asyncio.wait_for(run(), 5))
+
+
+def test_passport_mark_survives_a_restart_in_the_middle_of_writing(client, monkeypatch):
+    manifests, r = client.app_obj.state.manifests, client.app_obj.state.redis
+
+    async def run():
+        entered = asyncio.Event()
+
+        async def hang(db, mid):
+            entered.set()
+            await asyncio.sleep(60)
+        monkeypatch.setattr(manifests, "refresh", hang)
+        mid = uuid.uuid4()
+        await manifests.mark(mid)
+        task = asyncio.create_task(manifests.tick(None))
+        await entered.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return await r.smembers(DIRTY) == {str(mid)}
+    assert client.portal.call(run)
 
 
 # ---------------------------------------------------------------------------------------- видео

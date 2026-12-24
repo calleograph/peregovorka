@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import re
@@ -179,6 +180,9 @@ class ManifestService:
             try:
                 await self.refresh(db, uuid.UUID(mid if isinstance(mid, str) else mid.decode()))
                 done += 1
+            except asyncio.CancelledError:             # остановка или потеря роли ведущего: отметка уже снята, без возврата паспорт не обновился бы
+                await self.mark(mid if isinstance(mid, str) else mid.decode())
+                raise
             except Exception:  # noqa: BLE001
                 log.exception("Не удалось записать паспорт встречи", extra={"meeting_id": str(mid)})
         return done

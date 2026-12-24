@@ -1,35 +1,23 @@
-"""Фоновая сверка присутствия и автозавершение опустевших встреч."""
+"""Регулярные шаги ведущего экземпляра: сверка присутствия и завершение опустевших встреч, обработка завершённых, сверки с внешними службами."""
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from ..services.meetings import MeetingService
 
 log = logging.getLogger("app.reaper")
 
 
-async def run_reaper(session_maker: async_sessionmaker[AsyncSession], service: MeetingService, interval: float = 10.0, sip=None, outlook_sync=None, manifests=None, finalizer=None, video=None, live=None) -> None:
+async def run_steps(session_maker: async_sessionmaker[AsyncSession], *steps: Callable[[AsyncSession], Awaitable[Any]], interval: float = 10.0) -> None:
+    """Шаги идут по очереди, у каждого своя сессия: ошибка одного не отменяет остальные. Шагу, который подолгу ждёт чужую службу, нужен отдельный цикл."""
     while True:
-        try:
-            async with session_maker() as db:
-                await service.reap_once(db)
-                if finalizer is not None:
-                    await finalizer.finalize_pending(db)
-                if sip is not None:
-                    await sip.sweep(db)
-                if outlook_sync is not None:
-                    await outlook_sync.tick(db)
-                if manifests is not None:
-                    await manifests.tick(db)
-                if live is not None:
-                    await live.reconcile(db)                   # первым: повтор запуска эфира перевешивает запись на новое задание
-                if video is not None:
-                    await video.reconcile(db)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            log.exception("Ошибка reaper")
+        for step in steps:
+            try:
+                async with session_maker() as db:
+                    await step(db)
+            except Exception:  # noqa: BLE001
+                log.exception("Ошибка фонового шага", extra={"step": step.__qualname__})
         await asyncio.sleep(interval)

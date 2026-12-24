@@ -583,12 +583,14 @@ class MeetingService:
             await self.end(db, meeting, "empty")
 
     async def reap_once(self, db: AsyncSession) -> int:
-        active = (await db.execute(select(Meeting).where(Meeting.ended_at.is_(None)))).scalars().all()
-        for m in active:
+        active = (await db.execute(select(Meeting.id).where(Meeting.ended_at.is_(None)))).scalars().all()
+        for mid in active:
             try:
-                await self.reconcile(db, m)
+                meeting = await db.get(Meeting, mid)               # по одной: после отката сбойной встречи прежние объекты сессии устарели
+                if meeting is not None:
+                    await self.reconcile(db, meeting)
             except Exception:  # noqa: BLE001
-                log.exception("Ошибка сверки встречи", extra={"meeting_id": str(m.id)})
+                log.exception("Ошибка сверки встречи", extra={"meeting_id": str(mid)})
                 await db.rollback()
         try:
             await self.cleanup_temporary(db)
