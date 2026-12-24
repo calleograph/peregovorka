@@ -24,6 +24,7 @@
 #
 # Весь рабочий код обёрнут в функции и читается целиком до выполнения: git merge может заменить этот файл на диске, не ломая запуск.
 set -uo pipefail
+trap '' HUP      # обрыв SSH не останавливает обновление на полпути, когда приложение выключено; дочерние процессы это наследуют
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 REF=""; PULL=0; YES=0; FORCE=0; NO_BACKUP=0; SKIP_SMOKE=0; SKIP_MODELS=0; SKIP_PREFLIGHT=0; NO_NGINX=0; STASH=0; WAIT=180; PHASE=1; SKIP_NETCHECK=0
@@ -86,6 +87,11 @@ upd_advice() {
 upd_autorecover() {
   local prev; prev="$(upd_state_get previous_git_commit)"
   [ -n "$prev" ] || return 0
+  # 0) продолжение прерванного обновления остановилось раньше шага миграции, а схему сменил ещё прошлый запуск: спрашиваем саму базу
+  if [ "${SCHEMA_CHANGED:-0}" = 0 ]; then
+    local before cur; before="$(upd_state_get alembic_before)"; cur="$(_db_count "$POSTGRES_DB" "SELECT version_num FROM alembic_version" 2>/dev/null)"
+    [ -n "$cur" ] && [ -n "$before" ] && [ "$before" != unknown ] && [ "$cur" != "$before" ] && SCHEMA_CHANGED=1
+  fi
   # 1) схема БД уже изменена — вернуть базу ТОЧНО к копии, снятой при остановленном приложении (данные после неё не писались)
   if [ "${SCHEMA_CHANGED:-0}" = 1 ]; then
     if [ "$(upd_state_get backup_after_stop)" = 1 ] && upd_db_restore_exact "$(upd_state_get db_backup)"; then
@@ -139,7 +145,7 @@ phase1() {
   if ! pmsg="$(validate_env_paths)"; then printf '%s\n' "$pmsg" >&2; die "Некорректный путь в .env — обновление не начато, ничего не изменено."; fi
   [ "$DRY_RUN" = "1" ] || op_lock "обновление" || exit 1
   [ "$DRY_RUN" = "1" ] || [ -f "$(upd_marker_file)" ] || { mkdir -p "$DATA_ROOT/state" 2>/dev/null; upd_actions_reset; rm -f "$DATA_ROOT/state/netcheck.txt" 2>/dev/null
-    for k in app_stopped backup_after_stop build_livekit build_backend build_asr build_web alembic_after db_backup local_changes_saved; do upd_state_set "$k" "" 2>/dev/null; done; }
+    for k in app_stopped backup_after_stop alembic_before build_livekit build_backend build_asr build_web alembic_after db_backup local_changes_saved; do upd_state_set "$k" "" 2>/dev/null; done; }
   step "Определение проекта и текущей версии"
   command -v git >/dev/null || die "git не найден"
   git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO_ROOT не является git-репозиторием"
@@ -384,7 +390,7 @@ phase2() {
   step "Миграции базы данных (Alembic)"
   if [ "$NEED_MIG" -eq 0 ]; then ok "Схема БД уже на ревизии ${ALEMBIC_CUR} — миграций нет"
   else
-    dc run --rm --no-deps backend alembic upgrade head || stop_update "alembic upgrade head не выполнен: PostgreSQL откатил миграцию целиком (одна транзакция), схема прежняя"
+    dc run --rm --no-deps -T backend alembic upgrade head </dev/null || stop_update "alembic upgrade head не выполнен: PostgreSQL откатил миграцию целиком (одна транзакция), схема прежняя"
     SCHEMA_CHANGED=1; upd_action "схема БД обновлена: ${ALEMBIC_CUR:-?} → head"
   fi
   alembic_verify run >/dev/null 2>&1 || stop_update "После миграции current (${ALEMBIC_CUR:-?}) != head (${ALEMBIC_HEAD:-?})"

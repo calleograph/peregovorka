@@ -296,6 +296,18 @@ auto_repair() {
   done
 }
 
+# Обновление прервалось при остановленном приложении (перезагрузка сервера, гибель процесса): остановленные вручную контейнеры Docker не поднимает, сайт и кнопка
+# недоступны. Помощник при запуске продолжает его сам — один раз на метку: попытка записывается в неё до начала. При сбое update.sh возвращает прежнюю версию.
+resume_update() {
+  local m; m="$(upd_marker_file)"
+  [ -f "$m" ] && [ ! -s "$m" ] && [ "$(upd_state_get app_stopped)" = 1 ] || return 0
+  [ "$(upd_state_get target_git_commit)" = "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null)" ] || return 0
+  ! op_busy && timeout 15 docker version >/dev/null 2>&1 && ( fresh_env; [ "$(upd_svc_state web)" = missing ] ) || return 0
+  printf 'продолжено помощником %s\n' "$(date -Is)" > "$m" || return 0
+  info "Найдено обновление, прерванное на этапе «$(upd_state_get stage)» при остановленном приложении — продолжаю (одна попытка)"
+  BY="помощник (автоматически)" do_update 0 0 || warn "Продолжение обновления завершилось с кодом $? — см. $LOG"
+}
+
 do_docker_report() {
   local data
   data="$(fresh_env; docker_recovery_json "$COMPOSE_PROJECT_NAME" "$DATA_ROOT" "${MIN_FREE_DISK_GB:-30}" "${UPD_MIN_FREE_GB:-15}")" || return 1
@@ -420,6 +432,7 @@ cmd_run() {
   local last_check=0 last_scan=0 last_vol=0 now
   start_pulse
   STATE="idle"; write_status
+  resume_update
   do_scan || true; auto_repair; last_scan="$(date +%s)"
   ( fresh_env; vol_reconcile ) || true; last_vol="$(date +%s)"             # после перезагрузки сервера: сетевой ресурс мог появиться позже, следующие проверки подхватят его
   while :; do
