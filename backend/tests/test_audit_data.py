@@ -16,7 +16,7 @@ from app.services import video_rec
 from app.services.asr_bridge import SEGMENTS_STREAM
 from app.services.recordings import BYTES_PER_SEC, drop_pcm, finalize_pcm_files
 from app.services.storage import meeting_relpath
-from app.workers.segment_consumer import GROUP, claim_stale, drop_dead_consumers, ensure_group, process_batch
+from app.workers.segment_consumer import GROUP, claim_stale, drop_dead_consumers, ensure_group, process_batch, run_consumer
 from .conftest import make_room
 from .test_transcripts import _join, _segment
 from .test_video_recording import call
@@ -74,6 +74,43 @@ def test_only_idle_consumers_without_messages_are_forgotten(client):
         await drop_dead_consumers(r, "new")
         return [c["name"] for c in await r.xinfo_consumers(SEGMENTS_STREAM, GROUP)]
     assert "old" in client.portal.call(run), "у него есть неподтверждённое сообщение"
+
+
+def test_consumer_survives_redis_missing_at_start_and_a_lost_group(client, monkeypatch):
+    """Перезагрузка хоста: backend поднялся раньше Redis. Потом Redis очистили. В обоих случаях приём реплик продолжается без перезапуска backend."""
+    room = make_room(client)
+    a = _join(client, "alice", room["id"])
+    app = client.app_obj
+    r = app.state.redis
+    real, real_sleep, calls = r.xgroup_create, asyncio.sleep, []
+
+    async def flaky(*args, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("Redis ещё не поднялся")
+        return await real(*args, **kw)
+    monkeypatch.setattr(r, "xgroup_create", flaky)
+    monkeypatch.setattr("app.workers.segment_consumer.asyncio.sleep", lambda s: real_sleep(min(s, 0.02)))
+
+    async def stored(n: int) -> bool:
+        for _ in range(200):
+            async with app.state.session_maker() as db:
+                if (await db.execute(select(func.count()).select_from(TranscriptSegment))).scalar_one() == n:
+                    return True
+            await real_sleep(0.02)
+        return False
+
+    async def run():
+        task = asyncio.create_task(run_consumer(r, app.state.session_maker, block_ms=10))
+        try:
+            await r.xadd(SEGMENTS_STREAM, _segment(a["meeting_id"], a["identity"], "Пока Redis поднимался"))
+            assert await stored(1)
+            await r.delete(SEGMENTS_STREAM)
+            await r.xadd(SEGMENTS_STREAM, _segment(a["meeting_id"], a["identity"], "После потери группы"))
+            assert await stored(2)
+        finally:
+            task.cancel()
+    client.portal.call(run)
 
 
 # ---------------------------------------------------------------------------------------- каталоги
