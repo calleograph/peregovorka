@@ -268,6 +268,45 @@ def test_failure_of_one_meeting_does_not_stop_the_check_of_the_others(client, mo
     assert sorted(seen) == sorted(mids)
 
 
+def test_asr_sessions_follow_the_database(client):
+    """Redis был недоступен в момент start, stop или смены флагов: распознавание не начиналось, шло после встречи или после того, как его выключили."""
+    app = client.app_obj
+    svc, r = app.state.meetings, app.state.redis
+    now = datetime.now(timezone.utc)
+    ago = now - timedelta(minutes=5)
+    # имя: (начата, завершена, распознавание в базе, что записано в сессии, шифрование комнаты)
+    cases = {
+        "lost_start": (ago, None, True, None, "off"), "lost_pause": (ago, None, False, True, "off"), "lost_stop": (ago, ago, True, True, "off"),
+        "switched_off": (ago, None, False, None, "off"), "in_order": (ago, None, True, True, "off"), "starting": (now, None, True, None, "off"),
+        "ending": (ago, now, True, True, "off"), "no_key": (ago, None, True, None, "full")}
+    ids = {}
+
+    async def seed(db):
+        await r.delete("asr:sessions")
+        for name, (started, ended, on, session, e2ee) in cases.items():
+            room = await db.get(Room, uuid.UUID(rooms[name]))
+            room.e2ee_mode = e2ee
+            m = Meeting(room_id=room.id, livekit_room=f"m-{uuid.uuid4().hex}", started_at=started, ended_at=ended, transcription_enabled=on, record_audio=False)
+            db.add(m)
+            await db.flush()
+            ids[str(m.id)] = name
+            if session is not None:
+                await app.state.bridge.start(meeting_id=str(m.id), room_name=m.livekit_room, room_id=str(room.id), transcribe=session, record_audio=False)
+        await db.commit()
+        await r.delete("asr:control")
+    rooms = {name: make_room(client)["id"] for name in cases}
+    call(client, seed)
+
+    async def state(_db):
+        sessions = {ids[mid]: s["transcribe"] for mid, s in (await app.state.bridge.sessions()).items()}
+        return sessions, sorted((ids[f["meeting_id"]], f["type"]) for _id, f in await r.xrange("asr:control"))
+    assert call(client, svc.sync_asr) == 3
+    sessions, commands = call(client, state)
+    assert sessions == {"lost_start": True, "lost_pause": False, "in_order": True, "ending": True}
+    assert commands == [("lost_pause", "config"), ("lost_start", "config"), ("lost_stop", "stop")]
+    assert call(client, svc.sync_asr) == 0
+
+
 def test_leader_steps_do_not_wait_for_each_other_and_stop_with_the_role(client_with_workers):
     leader = client_with_workers.app_obj.state.leader
     assert _wait(lambda: leader.is_leader)

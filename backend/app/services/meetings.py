@@ -58,6 +58,7 @@ GUEST_REVOKE_TTL = 24 * 3600
 MAX_SCREEN_SHARES = 5           # одновременных показов экрана во встрече: больше крупных изображений не читаются, а у каждого зрителя — свой входящий поток на каждый показ
 STATE_TTL = 3 * 24 * 3600      # состояние встречи в Redis (слово, привилегированные); сбрасывается и при завершении встречи
 KICK_BLOCK_SECONDS = 600       # удалённый руководителем сотрудник не может сразу вернуться
+ASR_SYNC_AGE = timedelta(seconds=60)
 BROADCAST_HOLD_S = 1800        # комната трансляции: столько ждём возвращения участников (обрыв связи ведущего, перезапуск приложения), потом закрываем
 
 
@@ -598,6 +599,32 @@ class MeetingService:
             log.exception("Ошибка очистки временных переговорок")
             await db.rollback()
         return len(active)
+
+    async def sync_asr(self, db: AsyncSession) -> int:
+        """Сессии распознавания по состоянию базы: команда start, stop или смена флагов могла не дойти (Redis недоступен, процесс остановлен сразу после commit)."""
+        edge = utcnow() - ASR_SYNC_AGE                                       # моложе — встречу сейчас начинают или завершают обычным путём
+        sessions = await self._bridge.sessions()                             # до чтения базы: строка встречи появляется раньше её сессии
+        active = (await db.execute(select(Meeting).options(*MEETING_LITE).where(Meeting.ended_at.is_(None), Meeting.started_at < edge))).scalars().unique().all()
+        n = 0
+        for m in active:
+            want, have = (m.transcription_enabled, m.record_audio), sessions.pop(str(m.id), None)
+            if want == ((bool(have.get("transcribe")), bool(have.get("record_audio"))) if have else (False, False)):
+                continue
+            if any(want) and m.room.e2ee_mode != "off" and not e2ee_svc.asr_key(await e2ee_svc.get(self._r, m.id)):
+                continue                                                     # без ключа служба распознавания слышит только шум
+            await db.refresh(m, ["ended_at", "transcription_enabled", "record_audio"])      # флаги могли переключить только что
+            if m.ended_at is None:
+                await self._push_flags(m)
+                log.warning("Сессия распознавания приведена к состоянию встречи", extra={"meeting_id": str(m.id), "transcribe": m.transcription_enabled, "record_audio": m.record_audio})
+                n += 1
+        ended = dict((await db.execute(select(Meeting.id, Meeting.ended_at).where(Meeting.id.in_([uuid.UUID(mid) for mid in sessions])))).all()) if sessions else {}
+        for mid, s in sessions.items():
+            at = ended.get(uuid.UUID(mid), edge)                             # строки нет — встречу удалили
+            if at is not None and at <= edge:
+                await self._bridge.stop(meeting_id=mid, room_name=str(s.get("room_name") or ""))
+                log.warning("Сессия распознавания завершённой встречи остановлена", extra={"meeting_id": mid})
+                n += 1
+        return n
 
     async def cleanup_temporary(self, db: AsyncSession) -> int:
         """Зависшие временные комнаты: встреча дольше предельного срока завершается принудительно; комната, в которую никто так и не вошёл, закрывается."""

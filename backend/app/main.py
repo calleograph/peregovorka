@@ -439,7 +439,7 @@ def create_app(
 
             leader.register("legacy-ldap-import", _task("legacy-ldap-import", lambda: legacy.auto_import(bg_sm, redis, directory)))
             # сверка присутствия последней: при молчащем LiveKit каждая встреча ждёт тайм-аут. Outlook, хранилища и Egress — в своих циклах
-            leader.register("meeting-reaper", _task("meeting-reaper", lambda: run_steps(bg_sm, protocols.finalize_pending, app.state.sip_routing.sweep, meetings_svc.reap_once)))
+            leader.register("meeting-reaper", _task("meeting-reaper", lambda: run_steps(bg_sm, protocols.finalize_pending, app.state.sip_routing.sweep, meetings_svc.sync_asr, meetings_svc.reap_once)))
             leader.register("outlook-sync", _task("outlook-sync", lambda: run_steps(bg_sm, app.state.outlook_sync.tick)))
             leader.register("manifests", _task("manifests", lambda: run_steps(bg_sm, app.state.manifests.tick)))
 

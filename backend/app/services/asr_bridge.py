@@ -46,6 +46,9 @@ class AsrBridge:
         await self._r.xadd(CONTROL_STREAM, {"type": "stop", "meeting_id": meeting_id, "room_name": room_name,
                                             "payload": "{}"}, maxlen=10000, approximate=True)
 
+    async def sessions(self) -> dict[str, dict]:
+        return {mid: json.loads(raw) for mid, raw in (await self._r.hgetall(SESSIONS_HASH)).items()}
+
     async def heartbeat(self) -> dict | None:
         raw = await self._r.get(HEARTBEAT_KEY)
         return json.loads(raw) if raw else None
