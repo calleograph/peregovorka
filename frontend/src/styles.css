@@ -1107,3 +1107,12 @@ fieldset.plain-set { border: 0; padding: 0; margin: 0; min-width: 0; } fieldset.
 .totp-guide h2 { font-size: 1.05rem; margin: 0 0 8px; }
 .totp-guide ol { padding-left: 1.3em; margin: 0 0 10px; display: grid; gap: 6px; }
 @media (max-width: 760px) { .totp-gate-cols { grid-template-columns: 1fr; } }
+
+/* Подтверждение входа, вернувшееся в другой браузер (MfaReturnPage) */
+/* ссылка в роли кнопки: подпись по центру, как у «Войти» */
+a.px-cta { display: flex; align-items: center; justify-content: center; text-align: center; }
+.mfa-return { position: relative; }
+.mfa-return h1 { font-size: 22px; }
+.mfa-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 6px 0 12px; }
+.mfa-facts dt { color: var(--muted); }
+.mfa-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }

@@ -48,7 +48,7 @@ async def login(body: LoginIn, request: Request, response: Response, db: AsyncSe
     except Exception:  # noqa: BLE001
         login_shown = "(некорректный формат логина)"
     try:
-        result = await request.app.state.auth.login(db, body.login, body.password, ip, request.headers.get("user-agent") or "")
+        result = await request.app.state.auth.login(db, body.login, body.password, ip, request.headers.get("user-agent") or "", site=origin or settings.app_public_url)
     except AuthError as exc:
         denied = exc.code in ("access_denied", "throttled")
         await audit_now(request.app, actor_user_id=None, actor_name=login_shown, action="auth.login_locked" if exc.code == "throttled" else "auth.login_denied" if exc.code == "access_denied" else "auth.login_failed",
@@ -71,6 +71,8 @@ async def login(body: LoginIn, request: Request, response: Response, db: AsyncSe
     if result.challenge:                       # пароль верен, нужен второй фактор: сессию и cookie выдаст /auth/login/totp
         response.headers["Cache-Control"] = "no-store"
         return JSONResponse({"totp_required": True, "challenge": result.challenge}, headers={"Cache-Control": "no-store"})
+    if result.mfa:                             # то же для MULTIFACTOR: сеанс выдаст /auth/login/multifactor
+        return JSONResponse({"multifactor_required": True, **result.mfa}, headers={"Cache-Control": "no-store"})
     return await _open_session(request, response, db, result, ip=ip, ua=ua)
 
 

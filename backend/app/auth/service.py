@@ -19,6 +19,8 @@ from .directory import DirectoryClient, DirectoryError, DirectoryIdentity, parse
 from .devices import device_label
 from .sessions import SessionData, SessionLimit, SessionStore
 from .throttle import LoginThrottle, ThrottledError
+from ..profiles.manual import trusted_email
+from ..services import multifactor as mf
 from ..services import totp
 from .directory import ldap_call
 
@@ -102,6 +104,7 @@ class LoginResult:
     decision: AccessDecision | None = None
     challenge: str | None = None        # пароль верен, но нужен код 2FA: сессии ещё нет, её откроет /auth/login/totp
     params: dict | None = None          # без сессии (open_session=False): права для выдачи токена надстройки — is_admin, groups, local
+    mfa: dict | None = None             # пароль верен, нужно подтверждение MULTIFACTOR: {challenge, url, expires_in}; сеанс откроет /auth/login/multifactor
     needs_browser: str | None = None    # без сессии: нужен вход в браузере — 2FA, её настройка или смена пароля
     backup_used: bool = False
 
@@ -118,6 +121,7 @@ class AuthService:
         self._dir = directory
         self._throttle = throttle
         self._sessions = sessions
+        self.multifactor: mf.Multifactor | None = None   # задаётся при запуске
         self.settings_svc = None  # services.settings.SettingsService — группы доступа из веб-настроек; задаётся при запуске
 
     @staticmethod
@@ -127,8 +131,8 @@ class AuthService:
             return AuthError("protection_unavailable", "Защита входа временно недоступна. Повторите попытку через минуту.", 503, retry_after=exc.retry_after)
         return AuthError("throttled", _MESSAGES["throttled"][0], 429, retry_after=exc.retry_after)
 
-    async def login(self, db: AsyncSession, login: str, password: str, ip: str, ua: str = "", *, open_session: bool = True) -> LoginResult:
-        """open_session=False — только проверка личности и допуска (вход в боковой панели Outlook: сеанс браузера не открывается и не занимает место в лимите сеансов)."""
+    async def login(self, db: AsyncSession, login: str, password: str, ip: str, ua: str = "", *, open_session: bool = True, site: str = "") -> LoginResult:
+        """`site` — адрес сервера, открытый у входящего: туда его вернёт внешний второй фактор. open_session=False — только проверка личности и допуска (вход в боковой панели Outlook: сеанс браузера не открывается и не занимает место в лимите сеансов)."""
         try:
             norm, _ = parse_login(login)
         except DirectoryError:
@@ -144,7 +148,7 @@ class AuthService:
             log.warning("Вход отклонён throttle", extra={"login_hash_only": True, "retry_after": exc.retry_after})
             raise self._throttled(exc) from None
 
-        local = await self._local_login(db, norm, password, ip, ua, open_session=open_session)
+        local = await self._local_login(db, norm, password, ip, ua, open_session=open_session, site=site)
         local_bad = local is _LOCAL_BAD                 # пароль локальной записи неверен: возможно, это одноимённый доменный пользователь — решает каталог; неудача считается ОДИН раз
         if local is not None and not local_bad:
             return local
@@ -174,8 +178,8 @@ class AuthService:
         user = await self._upsert_user(db, identity, is_admin)
         if not user.is_active:  # отключён администратором в системе (независимо от AD)
             raise AuthError("account_disabled_local", "Учётная запись отключена администратором системы.", 403)
-        res = await self._open(db, user, is_admin=is_admin, groups=sorted(identity.groups), decision=decision, ip=ip, ua=ua, open_session=open_session)
-        log.info("Вход выполнен" if not res.challenge else "Пароль принят, ожидается код 2FA", extra={"user_id": str(user.id), "is_admin": is_admin})
+        res = await self._open(db, user, is_admin=is_admin, groups=sorted(identity.groups), decision=decision, ip=ip, ua=ua, open_session=open_session, site=site)
+        log.info("Вход выполнен" if not (res.challenge or res.mfa) else "Пароль принят, ожидается второй фактор", extra={"user_id": str(user.id), "is_admin": is_admin})
         return res
 
     # ------------------------------------------------------------------------------ второй фактор
@@ -187,8 +191,14 @@ class AuthService:
         return cfg
 
     async def _open(self, db: AsyncSession, user: User, *, is_admin: bool, groups: list[str], ip: str, decision: AccessDecision | None = None,
-                    local: bool = False, must_change: bool = False, ua: str = "", open_session: bool = True) -> LoginResult:
+                    local: bool = False, must_change: bool = False, ua: str = "", open_session: bool = True, site: str = "") -> LoginResult:
         """Пароль проверен: открыть сессию сразу, потребовать код 2FA (сессии пока нет) или открыть сессию «только для настройки 2FA»."""
+        ext = await self.multifactor_cfg(db, ad_guid=user.ad_guid, groups=groups, local=local)
+        if ext is not None:                                      # внешний фактор ЗАМЕНЯЕТ встроенный: код из приложения не спрашивается и настройка не требуется
+            if not open_session:
+                return LoginResult("", None, user, decision, params=dict(is_admin=is_admin, groups=groups, local=local), needs_browser=mf.NAME)
+            pend = await self._ask_multifactor(ext, user, dict(is_admin=is_admin, groups=groups, local=local, must_change=must_change), ip=ip, ua=ua, site=site)
+            return LoginResult("", None, user, decision, mfa=pend)
         cfg = await self._totp_cfg(db)
         on = cfg is not None and cfg.totp_policy != "off"
         if not open_session:
@@ -203,6 +213,44 @@ class AuthService:
         must = bool(on and totp_required(cfg, is_admin=is_admin, groups=groups, local=local) and not user.totp_enabled)
         sid, data = await self._create_session(user, cfg, dict(is_admin=is_admin, groups=groups, local=local, must_change=must_change, must_totp=must), ip=ip, ua=ua)
         return LoginResult(sid, data, user, decision)
+
+    # ------------------------------------------------------------------------------ MULTIFACTOR
+    async def multifactor_cfg(self, db: AsyncSession, *, ad_guid: str, groups, local: bool = False):
+        """Настройки MULTIFACTOR, если этот человек подтверждает вход через него; иначе None."""
+        if self.settings_svc is None or self.multifactor is None:
+            return None
+        cfg = await self.settings_svc.get(db, "multifactor")
+        await db.commit()
+        return cfg if mf.applies(cfg, ad_guid=ad_guid, groups=groups, local=local) else None
+
+    async def _ask_multifactor(self, cfg, user: User, params: dict, *, ip: str, ua: str, site: str) -> dict:
+        try:
+            who = mf.identity_of(cfg, sam=user.sam_account_name, upn=user.upn, email=trusted_email(user), local=params["local"])
+            return await self.multifactor.begin(cfg, kind="login", who=str(user.id), identity=who, callback=site.rstrip("/") + mf.CALLBACK_PATH,
+                                                data={"user_id": str(user.id), "params": params, "ip": ip, "ua": ua[:400], "login": user.sam_account_name})
+        except mf.MultifactorError as exc:
+            log.warning("MULTIFACTOR: запрос подтверждения не создан", extra={"code": exc.code, "why": exc.detail})
+            err = AuthError(exc.code, exc.message, exc.status)
+            err.reason = exc.detail
+            raise err from None
+
+    async def complete_multifactor(self, db: AsyncSession, challenge: str, code: str | None) -> LoginResult | None:
+        """Второй шаг входа через MULTIFACTOR: None — подтверждения ещё нет."""
+        try:
+            req = await self.multifactor.finish(challenge, code)
+        except mf.MultifactorError as exc:
+            raise AuthError(exc.code, exc.message, exc.status) from None
+        if req is None:
+            return None
+        d = req["data"]
+        user = await db.get(User, uuid_of(d["user_id"]))
+        if user is None or not user.is_active:
+            raise AuthError("account_disabled_local", "Учётная запись отключена администратором системы.", 403)
+        user.last_login_at = utcnow()
+        await db.commit()
+        cfg = await self._totp_cfg(db)
+        sid, data = await self._create_session(user, cfg, dict(d["params"], must_totp=False, mfa=mf.NAME), ip=d["ip"], ua=d["ua"])
+        return LoginResult(sid, data, user, None)
 
     async def _create_session(self, user: User, cfg, params: dict, *, ip: str, ua: str, free: str | None = None, force: bool = False) -> tuple[str, SessionData]:
         """Открывает сессию с учётом лимита одновременных входов (`auth_security.max_sessions`, по умолчанию 5). Лимит достигнут — существующие сессии НЕ завершаются: клиент получает 409
@@ -248,6 +296,9 @@ class AuthService:
         if user is None or not user.is_active or not user.totp_enabled or not user.totp_secret_enc:
             await r.delete(key)
             raise AuthError("totp_expired", "Время подтверждения истекло. Войдите заново.", 401)
+        if await self.multifactor_cfg(db, ad_guid=user.ad_guid, groups=ch["groups"], local=ch["local"]) is not None:       # политика сменилась между паролем и кодом
+            await r.delete(key)
+            raise AuthError("totp_expired", "Способ подтверждения входа изменился. Войдите заново.", 401)
         norm = user.sam_account_name.lower()
         try:
             await self._throttle.check(norm, ip)
@@ -343,8 +394,12 @@ class AuthService:
             user = await self._upsert_user(db, ident, decision.is_admin)
             params = dict(is_admin=decision.is_admin, groups=sorted(ident.groups), local=False, must_change=False)
             pwd = ident.pwd_set or pwd
+        params["mfa"] = str((rec.get("params") or {}).get("mfa") or "")
+        ext = await self.multifactor_cfg(db, ad_guid=user.ad_guid, groups=params["groups"], local=params["local"])
+        if ext is not None and params["mfa"] != mf.NAME:                 # доверие выдано до новой политики: вход без пароля обошёл бы второй фактор
+            await deny("second_factor_required")
         cfg = await self._totp_cfg(db)
-        on = cfg is not None and cfg.totp_policy != "off"
+        on = ext is None and cfg is not None and cfg.totp_policy != "off"
         params["must_totp"] = bool(on and totp_required(cfg, is_admin=params["is_admin"], groups=params["groups"], local=params["local"]) and not user.totp_enabled)
         params["trust_born"] = float(rec.get("born") or 0)
         sid, data = await self._create_session(user, cfg, params, ip=ip, ua=ua, free=rec.get("pub") or None)
@@ -352,7 +407,7 @@ class AuthService:
         new = None
         if days > 0:
             try:
-                new = await self._sessions.trust_issue(str(user.id), data.pub, days=days, params={k: params[k] for k in ("is_admin", "groups", "local")},
+                new = await self._sessions.trust_issue(str(user.id), data.pub, days=days, params={k: params[k] for k in ("is_admin", "groups", "local", "mfa")},
                                                        born=float(rec["born"]), pwd=pwd)
             except ValueError:
                 new = None                                              # срок от входа паролем исчерпан: эта сессия — последняя, дальше вход паролем
@@ -432,7 +487,7 @@ class AuthService:
             return AccessDecision(False, False, "not_in_allowed_groups", True, via, admin_via)
         return AccessDecision(True, is_admin, "ok", bool(access_groups), via, admin_via)
 
-    async def _local_login(self, db: AsyncSession, norm: str, password: str, ip: str, ua: str = "", *, open_session: bool = True) -> LoginResult | None:
+    async def _local_login(self, db: AsyncSession, norm: str, password: str, ip: str, ua: str = "", *, open_session: bool = True, site: str = "") -> LoginResult | None:
         """Локальный (аварийный) администратор: проверяется ПЕРВЫМ и не зависит от каталога. Нет такого логина — None (идём в каталог)."""
         row = (await db.execute(select(User).where(User.auth_source == "local", func.lower(User.sam_account_name) == norm.lower()))).scalar_one_or_none()
         if row is None or not row.password_hash:
@@ -444,7 +499,7 @@ class AuthService:
         await self._throttle.record_success(norm, ip)
         row.last_login_at = utcnow()
         await db.commit()
-        res = await self._open(db, row, is_admin=True, groups=[], local=True, must_change=row.must_change_password, ip=ip, ua=ua, open_session=open_session)
+        res = await self._open(db, row, is_admin=True, groups=[], local=True, must_change=row.must_change_password, ip=ip, ua=ua, open_session=open_session, site=site)
         log.info("Вход локального администратора", extra={"user_id": str(row.id)})
         return res
 

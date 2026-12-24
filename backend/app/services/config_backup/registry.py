@@ -208,6 +208,7 @@ GROUPS_POLICY: dict[str, GroupPolicy] = {
     "live": GroupPolicy(title="Трансляции"),
     "profile_policy": GroupPolicy(title="Правка профиля пользователями"),
     "auth_security": GroupPolicy(title="Двухфакторная аутентификация (политика)"),
+    "multifactor": GroupPolicy(title="Второй фактор MULTIFACTOR", bound={"api_url": BOUND_URL}),
     "desktop_channel": GroupPolicy(title="Канал обновлений приложения Windows (адрес и открытый ключ издателя)"),
     "auto_backup": GroupPolicy(title="Автоматическая копия настроек", skip={"archive_key": "ключ шифрования копий не кладётся в саму копию: на новом сервере создаётся новый"}),
     "autoupdate": GroupPolicy(title="Автообновление", reason="расписание обновлений относится к серверу, но безопасно переносится как настройка"),

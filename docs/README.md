@@ -32,7 +32,7 @@
 | [docs/PEER_ROOMS.md](PEER_ROOMS.md) | временные равноправные комнаты по ссылке |
 | [docs/PROFILE_EDIT.md](PROFILE_EDIT.md) | правка профиля пользователем и приоритет над каталогом |
 | [docs/AUDIO_QUALITY.md](AUDIO_QUALITY.md) | шумоподавление и адаптивное качество видео |
-| [docs/TWO_FACTOR.md](TWO_FACTOR.md) | двухфакторная аутентификация: политика, резервные коды, восстановление доступа |
+| [docs/TWO_FACTOR.md](TWO_FACTOR.md) | двухфакторная аутентификация: коды из приложения, MULTIFACTOR, политика, резервные коды, восстановление доступа |
 | [docs/CAPTCHA.md](CAPTCHA.md) | локальная CAPTCHA: режимы и устройство |
 | [docs/AUDIT_LOG.md](AUDIT_LOG.md) | журнал аудита: события, поля, выгрузка, проверка целостности |
 | [docs/CONFIG_BACKUP.md](CONFIG_BACKUP.md) | резервная копия конфигурации: шифрованный экспорт и перенос на новый сервер |

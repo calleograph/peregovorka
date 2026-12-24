@@ -33,11 +33,12 @@ class SessionUser:
     local: bool = False
     must_change: bool = False
     must_totp: bool = False
+    mfa: str = ""                  # внешний второй фактор, пройденный при входе
 
     @classmethod
     def from_session(cls, sid: str, data: SessionData) -> "SessionUser":
         return cls(sid, uuid.UUID(data.user_id), data.ad_guid, data.sam_account_name, data.display_name,
-                   data.is_admin, frozenset(data.groups), data.csrf, data.local, data.must_change, data.must_totp)
+                   data.is_admin, frozenset(data.groups), data.csrf, data.local, data.must_change, data.must_totp, data.mfa)
 
 
 async def get_db(request: Request):

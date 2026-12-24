@@ -51,7 +51,7 @@ def _tok_key(token: str) -> str:
 
 async def issue_token(redis, su: SessionUser, ttl_hours: int, *, born: float | None = None) -> tuple[str, int]:
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    payload = {"uid": str(su.user_id), "ad": su.ad_guid, "sam": su.sam_account_name, "name": su.display_name, "admin": su.is_admin, "groups": sorted(su.groups), "local": su.local,
+    payload = {"uid": str(su.user_id), "ad": su.ad_guid, "sam": su.sam_account_name, "name": su.display_name, "admin": su.is_admin, "groups": sorted(su.groups), "local": su.local, "mfa": su.mfa,
                "born": born or utcnow().timestamp()}
     ttl = ttl_hours * 3600
     if born:                                                              # продление: не дольше предела от первоначального входа
@@ -90,7 +90,7 @@ async def principal(redis, token: str) -> SessionUser | None:
         return None
     d = json.loads(raw)
     return SessionUser(session_id="outlook", user_id=uuid.UUID(d["uid"]), ad_guid=d["ad"], sam_account_name=d["sam"], display_name=d["name"], is_admin=bool(d["admin"]),
-                       groups=frozenset(d["groups"]), csrf="", local=bool(d["local"]))
+                       groups=frozenset(d["groups"]), csrf="", local=bool(d["local"]), mfa=str(d.get("mfa") or ""))
 
 
 async def revoke(redis, token: str) -> None:

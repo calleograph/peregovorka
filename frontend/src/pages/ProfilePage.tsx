@@ -131,6 +131,12 @@ function TwoFactorSection() {
   const [st, setSt] = useState<TotpStatus | null>(null);
   const load = () => { api.totp.status().then(setSt).catch(() => setSt(null)); };
   useEffect(load, []);
+  if (st?.multifactor) return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <h2>Двухфакторная аутентификация</h2>
+      <p>Вы подтверждаете вход через MULTIFACTOR. Способ подтверждения и телефон меняются там же; коды из приложения здесь не нужны.</p>
+    </div>
+  );
   if (!st || !st.available) return null;
   return (
     <div className="card" style={{ marginTop: 16 }}>

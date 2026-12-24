@@ -1,6 +1,6 @@
 import { IncomingCalls } from "./calls/IncomingCalls";
 import { watchTables } from "./stackTables";
-import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api, type ApiError, isRestricted, onRestricted, setCsrf, setUnauthorizedHandler, type Me, type Profile } from "./api";
 import RestrictedPage from "./pages/RestrictedPage";
@@ -28,9 +28,11 @@ import { ChatHost, ChatNavButton } from "./chat/ChatNav";
 import ChatsPage from "./pages/ChatsPage";
 import { chats } from "./chat/chatStore";
 import { onDesktopCommand } from "./desktop";
+import { MFA_PATH, parseReturn, readPending } from "./mfa";
 import { watchMeetings } from "./desktopMeetings";
 
 // Тяжёлые части (livekit-client, админка) и страницы, до которых доходит не каждый, грузятся только когда нужны.
+const MfaReturnPage = lazy(() => import("./pages/MfaReturnPage"));
 const GuestPage = lazy(() => import("./pages/GuestPage"));
 const HistoryPage = lazy(() => import("./pages/HistoryPage"));
 const MeetingPage = lazy(() => import("./pages/MeetingPage"));
@@ -266,7 +268,8 @@ export default function App() {
 }
 
 function Pages() {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
+  const mfaRet = useMemo(() => parseReturn(hash), [hash]);
   const site = useSite();
   useEffect(() => { if (pathname === "/privacy" || pathname.startsWith("/guest/")) document.title = pageTitle(pathname, false, site.name); }, [pathname, site.name]);
   if (pathname === "/rec/template") return <Suspense fallback={null}><RecorderTemplate /></Suspense>;          // страница для службы записи видео (Egress): без входа, по подписанному токену встречи
@@ -274,6 +277,8 @@ function Pages() {
   if (pathname === "/outlook" || pathname === "/outlook/") return <Routes><Route path="*" element={<Suspense fallback={null}><OutlookCenter /></Suspense>} /></Routes>;          // центр установки надстройки: открывается без входа
   if (pathname.startsWith("/live/")) return <LiveApp />;          // страница зрителя трансляции: открывается без входа
   if (pathname.startsWith("/m/")) return <Routes><Route path="/m/:code" element={<Suspense fallback={null}><MeetPage /></Suspense>} /></Routes>;          // страница конференции из календаря: открывается без входа
+  // подтверждение входа вернулось в браузер, где пароль не вводили (или это проверка администратора); своё подтверждение принимает форма входа
+  if (pathname === MFA_PATH && !readPending()) return <Suspense fallback={null}><MfaReturnPage ret={mfaRet} /></Suspense>;
   if (pathname === "/privacy") return <><PrivacyPage /><CookieNotice /></>;          // открывается без входа (ссылка «Подробнее» на странице входа)
   return pathname.startsWith("/guest/") ? <GuestApp /> : <StaffApp />;
 }

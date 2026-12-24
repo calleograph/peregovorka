@@ -17,7 +17,12 @@ import { solveCaptcha, type CaptchaChallenge } from "./captcha";
 import { askCaptcha, captchaNote, isImageChallenge, type CaptchaAnswer } from "./captchaPrompt";
 export interface Me { user: User; csrf_token: string; local?: boolean; must_change_password?: boolean; must_enroll_totp?: boolean }
 export interface TotpChallenge { totp_required: true; challenge: string }
-export interface TotpStatus { available: boolean; policy: string; enabled: boolean; required: boolean; backup_left: number; enabled_at: string | null }
+/** Пароль принят, вход подтверждает MULTIFACTOR (src/mfa.ts). */
+export interface MfaChallenge { multifactor_required: true; challenge: string; url: string; expires_in: number }
+export interface MfaInfo { login: string; device: string; ip: string; at: number }
+export interface MfaCheck { ok: boolean; steps: BitrixStep[]; ms: number }
+export interface MfaTest { challenge: string; url: string; identity: string; display_name: string; covered: boolean }
+export interface TotpStatus { multifactor?: boolean; available: boolean; policy: string; enabled: boolean; required: boolean; backup_left: number; enabled_at: string | null }
 export interface ActiveMeeting { id: string; started_at: string; participants: number }
 /** std — буквы названия, но своего цвета; hue — оттенок плитки 0–359 (null — по названию). */
 export interface RoomIconInfo { kind: "library" | "image" | "std"; key: string | null; url: string | null; hue?: number | null }
@@ -253,7 +258,7 @@ export interface AdminUser {
   last_login_at: string | null; ad_guid: string; totp_enabled?: boolean;
 }
 export interface DirHit { kind: "group" | "user"; ref: string; name: string; sam?: string; email?: string; description?: string }
-export type SettingsGroup = "video" | "live" | "chats" | "autoupdate" | "auth_security" | "captcha" | "login_protection" | "net_trust" | "ip_access" | "waf" | "security_log" | "profile_policy" | "outlook" | "sip_policy" | "privacy" | "access" | "mail_policy" | "storage_sync" | "storage" | "audio_storage" | "chat_files" | "anonymizer" | "llm" | "protocol" | "screen" | "general" | "asr" | "journal" | "bitrix24" | "api" | "site";
+export type SettingsGroup = "video" | "live" | "chats" | "autoupdate" | "auth_security" | "multifactor" | "captcha" | "login_protection" | "net_trust" | "ip_access" | "waf" | "security_log" | "profile_policy" | "outlook" | "sip_policy" | "privacy" | "access" | "mail_policy" | "storage_sync" | "storage" | "audio_storage" | "chat_files" | "anonymizer" | "llm" | "protocol" | "screen" | "general" | "asr" | "journal" | "bitrix24" | "api" | "site";
 export interface BitrixLookup { ok: boolean; message: string; fields?: Record<string, string>; external_id?: string | null; has_photo?: boolean }
 export interface BitrixStep { name: string; ok: boolean; message: string }
 export interface BitrixDiagnose { ok: boolean; who: string | null; scopes: string[] | null; steps: BitrixStep[]; will_use: Record<string, boolean>; ms: number }
@@ -1058,7 +1063,11 @@ export interface MediaNet {
 export interface NetworkProbe { checks: { id: string; host: string; port: number; what: string; ok: boolean; ms?: number; error?: string }[]; not_checked: { id: string; proto: string; port: string; reason: string }[]; disclaimer: string }
 
 export const api = {
-  login: (login: string, password: string) => request<Me | TotpChallenge>("POST", "/auth/login", { login, password }),
+  login: (login: string, password: string) => request<Me | TotpChallenge | MfaChallenge>("POST", "/auth/login", { login, password }),
+  loginMultifactor: (challenge: string, code?: string) => request<Me | { pending: true }>("POST", "/auth/login/multifactor", { challenge, code: code ?? null }),
+  cancelMultifactor: (challenge: string) => request<void>("POST", "/auth/multifactor/cancel", { challenge }),
+  mfaInfo: (code: string) => request<MfaInfo>("POST", "/auth/multifactor/info", { code }),
+  mfaDecide: (code: string, approve: boolean) => request<void>("POST", "/auth/multifactor/decide", { code, approve }),
   freeSlot: (free_token: string, session_id: string) => request<Me>("POST", "/auth/login/free-slot", { free_token, session_id }),
   mySessions: () => request<{ items: SessionInfo[] }>("GET", "/auth/sessions"),
   endSession: (id: string) => request<void>("DELETE", `/auth/sessions/${id}`),
@@ -1588,6 +1597,9 @@ export const api = {
     },
     bitrixLookup: (email: string) => request<BitrixLookup>("POST", "/admin/bitrix24/lookup", { email }),
     bitrixSync: () => request<BitrixSync>("POST", "/admin/bitrix24/sync"),
+    mfaCheck: () => request<MfaCheck>("POST", "/admin/multifactor/check"),
+    mfaTest: (login: string) => request<MfaTest>("POST", "/admin/multifactor/test", { login }),
+    mfaTestStatus: (challenge: string) => request<{ status: string }>("POST", "/admin/multifactor/test/status", { challenge }),
     bitrixDiagnose: () => request<BitrixDiagnose>("POST", "/admin/bitrix24/diagnose"),
     bitrixSyncUser: (user: string, apply: boolean) => request<BitrixUserSync>("POST", "/admin/bitrix24/sync-user", { user, apply }),
     asrTest: (modelId?: string, force = false) => request<AsrTestResult>("POST", "/admin/asr/test", { model_id: modelId, force }),

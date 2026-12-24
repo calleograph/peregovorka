@@ -76,6 +76,8 @@ async def put_settings(group: str, request: Request, body: dict[str, Any] = Body
                 if not new.profile_id:  # type: ignore[attr-defined]
                     raise SettingsError("Выберите файловое хранилище для видеозаписей или вариант «Как аудиозаписи».")
                 await request.app.state.files.row(db, new.profile_id)   # type: ignore[attr-defined]
+        if group == "multifactor" and (why := (await svc.preview(db, group, body)).problem()):  # type: ignore[attr-defined]
+            raise SettingsError(why)
         changed = await svc.update(db, group, body, actor=su.display_name)
         if group == "api":
             request.app.state.api_cfg_cache = None      # публичный API читает настройки с коротким кэшем; изменение действует сразу

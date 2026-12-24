@@ -118,6 +118,12 @@ async def _run(args: argparse.Namespace) -> int:
                     user.totp_enabled, user.totp_secret_enc, user.totp_last_step = False, None, None      # утерянное устройство 2FA не должно закрывать доступ навсегда
                     await db.execute(sa_delete(UserBackupCode).where(UserBackupCode.user_id == user.id))
                     action = "local_admin.reset_by_console"
+                    from .security.secretbox import SecretBox                 # noqa: PLC0415
+                    from .services.settings import SettingsService            # noqa: PLC0415
+                    # запасной вход не должен зависеть от внешней службы: снимаем и её требование к локальному администратору
+                    svc = SettingsService(SecretBox(s.app_master_key) if s.app_master_key else None, ttl=0)
+                    if (await svc.get(db, "multifactor")).local_admin:
+                        await svc.update(db, "multifactor", {"local_admin": False}, actor="console")
                 la.audit(db, f"console:{args.actor or 'server'}", action, str(user.id), {"user": user.sam_account_name})
                 await db.commit()
                 killed = await _drop_sessions(redis, str(user.id))

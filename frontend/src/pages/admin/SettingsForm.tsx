@@ -9,8 +9,8 @@ export interface Field {
   name: string;
   /** Полное название поля — по нему администратор ориентируется в форме. */
   label: string;
-  /** groups — список групп каталога с поиском (значение — DN через «;», как хранит сервер). */
-  type: "text" | "number" | "bool" | "select" | "textarea" | "secret" | "headers" | "groups";
+  /** groups — список групп каталога с поиском (значение — DN через «;», как хранит сервер); people — группы и люди каталога вместе (значение — список AclEntry). */
+  type: "text" | "number" | "bool" | "select" | "textarea" | "secret" | "headers" | "groups" | "people";
   options?: [string, string][];
   /** Пояснение текстом под полем (не во всплывающей подсказке) — для настроек, которые без него непонятны. */
   note?: string;

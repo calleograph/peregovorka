@@ -62,6 +62,10 @@ async def collect_outbound(settings_svc: Any, db: AsyncSession) -> tuple[list[di
             hp = _hostport(outlook.ews_url, 443)
             if hp:
                 out.append({"what": "Exchange (EWS)", "host": hp[0], "port": hp[1], "proto": "TCP", "why": "сверка календаря Outlook"})
+        ext = await settings_svc.get(db, "multifactor")
+        hp = _hostport(ext.api_url, 443) if ext.enabled else None
+        if hp:
+            out.append({"what": "MULTIFACTOR", "host": hp[0], "port": hp[1], "proto": "TCP", "why": "второй фактор при входе; устройствам сотрудников нужен ещё https://access.multifactor.ru"})
         for kind, title in (("llm", "Языковая модель"),):
             for r in (await db.execute(select(ApiProfile).where(ApiProfile.kind == kind))).scalars():
                 hp = _hostport(str((r.config or {}).get("base_url") or ""), 443)

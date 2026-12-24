@@ -1,19 +1,33 @@
-import { FormEvent, KeyboardEvent, useState } from "react";
-import { api, ApiError, type Me, type SessionLimitInfo, type TotpChallenge } from "../api";
+import { FormEvent, KeyboardEvent, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, ApiError, type Me, type MfaChallenge, type SessionLimitInfo, type TotpChallenge } from "../api";
+import { MFA_PATH, mfaError, parseReturn, readPending, safeUrl, savePending, type MfaPending } from "../mfa";
+import MfaWait from "./MfaWait";
 import { fmt } from "../util";
 import { Icon } from "./Icons";
 import { magnet } from "../fx";
 import { isValidLogin, LOGIN_HINT } from "../loginRules";
 import { useSite } from "../site";
 
-/** Форма входа со всеми шагами (пароль, код подтверждения, лишние сеансы): на странице входа и поверх встречи, если сеанс истёк во время звонка. */
-export default function LoginForm({ onLogin }: { onLogin: (m: Me) => void }) {
+/** Форма входа со всеми шагами (пароль, код подтверждения или MULTIFACTOR, лишние сеансы): на странице входа и поверх встречи, если сеанс истёк во время звонка.
+ *  `inCall` — страницу покидать нельзя (идёт разговор): MULTIFACTOR открывается в новой вкладке по кнопке. */
+export default function LoginForm({ onLogin, inCall = false }: { onLogin: (m: Me) => void; inCall?: boolean }) {
+  const navigate = useNavigate();
+  const [back] = useState(() => (window.location.pathname === MFA_PATH ? parseReturn(window.location.hash) : {}));      // вернулись со страницы MULTIFACTOR
+  const [mfa, setMfa] = useState<MfaPending | null>(() => (back.error ? null : readPending()));
   const site = useSite();
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [caps, setCaps] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(back.error ? mfaError(back.error) : "");
+  useEffect(() => {
+    if (window.location.pathname !== MFA_PATH) return;
+    // Адрес, с которого начинали вход, возвращается сразу, а не после входа: ссылка на комнату не теряется, одноразовый код не остаётся в адресе
+    const p = readPending();
+    if (back.error) { savePending(null); if (p) void api.cancelMultifactor(p.challenge).catch(() => undefined); }
+    navigate(p?.path ?? "/", { replace: true });
+  }, [back.error, navigate]);
   const [busy, setBusy] = useState(false);
   const [challenge, setChallenge] = useState("");
   const [code, setCode] = useState("");
@@ -37,7 +51,13 @@ export default function LoginForm({ onLogin }: { onLogin: (m: Me) => void }) {
     setError("");
     try {
       const r = await api.login(login.trim(), password);
-      if ((r as TotpChallenge).totp_required) { setChallenge((r as TotpChallenge).challenge); setPassword(""); } else onLogin(r as Me);
+      if ((r as TotpChallenge).totp_required) { setChallenge((r as TotpChallenge).challenge); setPassword(""); }
+      else if ((r as MfaChallenge).multifactor_required) {
+        const c = r as MfaChallenge;
+        const p = { challenge: c.challenge, url: c.url, until: Date.now() + c.expires_in * 1000, path: window.location.pathname + window.location.search };
+        setPassword(""); savePending(p); setMfa(p);
+        if (!inCall && safeUrl(c.url)) window.location.assign(c.url);        // браузер уходит на страницу MULTIFACTOR, приложения открывают её в браузере системы и остаются здесь
+      } else onLogin(r as Me);
     } catch (err) {
       const ae = err as ApiError;
       if (onFail(ae)) return;
@@ -62,6 +82,10 @@ export default function LoginForm({ onLogin }: { onLogin: (m: Me) => void }) {
   };
   const checkCaps = (e: KeyboardEvent<HTMLInputElement>) => setCaps(e.getModifierState?.("CapsLock") ?? false);
 
+  if (mfa && !limit) {
+    return <MfaWait pending={mfa} code={back.code} newTab={inCall} onLogin={onLogin}
+                    onFail={(e) => { if (!onFail(e)) setError(e.message); setMfa(null); }} />;
+  }
   return limit ? (
     <div className="login-card px-form" role="dialog" aria-label="Слишком много активных сеансов">
       <p className="px-welcome">{limit.message}</p>

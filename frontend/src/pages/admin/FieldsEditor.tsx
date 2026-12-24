@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
-import type { SettingsValues } from "../../api";
+import { api, type AclEntry, type SettingsValues } from "../../api";
+import AclPicker from "../../components/AclPicker";
 import type { Field } from "./SettingsForm";
 import HeadersEditor, { type HeaderRow } from "./HeadersEditor";
 import InfoTip from "../../components/InfoTip";
@@ -34,6 +35,11 @@ export default function FieldsEditor({ fields, values, onChange, secrets, onSecr
     <div key={f.name} id={`f-${f.name}`} className="field-block">
       <GroupList title={f.label} help={f.note ?? f.help ?? ""} empty={f.empty ?? "Групп нет"}
                  value={String(values[f.name] ?? "").split(";").filter(Boolean)} onChange={(v) => set(f.name, v.join(";"))} />
+    </div>
+  ) : f.type === "people" ? (
+    <div key={f.name} id={`f-${f.name}`} className="field-block">
+      <AclPicker search={api.admin.search} onChange={(_, items) => set(f.name, items as unknown as string)}
+                 lists={[{ key: f.name, title: f.label, help: f.note ?? "", empty: f.empty ?? "Пока никого", add: "＋ Добавить", items: (values[f.name] as unknown as AclEntry[] | undefined) ?? [] }]} />
     </div>
   ) : f.type === "headers" ? (
     <div key={f.name} id={`f-${f.name}`} className="field-block">
@@ -89,7 +95,7 @@ export default function FieldsEditor({ fields, values, onChange, secrets, onSecr
       run = [];
     };
     for (const f of items) {
-      const k = f.type === "bool" ? "bool" : f.type === "textarea" || f.type === "headers" || f.type === "groups" || f.optionNotes ? "wide" : "short";
+      const k = f.type === "bool" ? "bool" : f.type === "textarea" || f.type === "headers" || f.type === "groups" || f.type === "people" || f.optionNotes ? "wide" : "short";
       if (k !== kind) { flush(); kind = k; }
       run.push(f);
     }

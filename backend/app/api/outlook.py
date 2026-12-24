@@ -27,6 +27,7 @@ from ..services import outlook_compat as compat
 from ..services import outlook_diag as od
 from ..services import storage_encryption as se
 from ..services.audit import write_audit
+from ..services.multifactor import NAME as MULTIFACTOR
 from ..services.temp_rooms import TempRoomError
 
 router = APIRouter(prefix="/outlook", tags=["outlook"])
@@ -165,6 +166,8 @@ async def refresh(request: Request, db: AsyncSession = Depends(get_db)):
     cfg = await _cfg(request, db)
     if not cfg.enabled or not ol.allowed(cfg, su):
         raise HTTPException(status_code=403, detail="Создавать конференции из Outlook вам не разрешено.")
+    if su.mfa != MULTIFACTOR and await request.app.state.auth.multifactor_cfg(db, ad_guid=su.ad_guid, groups=su.groups, local=su.local) is not None:
+        raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Теперь вход нужно подтверждать через MULTIFACTOR: войдите снова."})
     new = await ol.refresh_token(request.app.state.redis, _bearer(request), cfg.token_ttl_hours, su=su)
     if new is None:
         raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Срок входа истёк: войдите снова."})

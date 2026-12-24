@@ -693,6 +693,59 @@ class AuthSecuritySettings(_Group):
         return {g for g in self.totp_groups.split(";") if g}
 
 
+class MultifactorSettings(_Group):
+    """Второй фактор через MULTIFACTOR (services/multifactor.py): для выбранных сотрудников заменяет встроенные коды. По умолчанию выключен.
+    Полноту настроек проверяет `problem()` при сохранении, а НЕ валидатор модели: иначе потерянный секрет превращал бы сохранённое enabled=True в значение по умолчанию,
+    то есть молча снимал бы второй фактор."""
+
+    SECRETS: ClassVar[tuple[str, ...]] = ("api_secret",)
+    enabled: bool = False
+    api_url: str = "https://api.multifactor.ru"
+    api_key: str = Field(default="", max_length=200)
+    api_secret: str = Field(default="", max_length=500)
+    identity: Literal["login", "upn", "email"] = "login"           # как человек назван в MULTIFACTOR
+    netbios: str = ""                                              # для identity=login: домен перед логином (CORP\\ivanov); пусто — только логин
+    scope: Literal["selected", "all"] = "selected"
+    members: list[dict[str, str]] = Field(default_factory=list, max_length=500)       # scope=selected: {subject_type: group|user, subject_ref: DN|objectGUID, display_name}
+    local_admin: bool = False                                      # и локальному администратору; снимается admin-reset.sh
+
+    @field_validator("api_url")
+    @classmethod
+    def _api(cls, v: str) -> str:
+        v = v.strip().rstrip("/")
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?", v):
+            raise ValueError("Адрес API: https:// и имя сервера без пути, например https://api.multifactor.ru")
+        return v
+
+    @field_validator("api_key", "api_secret")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("netbios")
+    @classmethod
+    def _netbios(cls, v: str) -> str:
+        v = v.strip().rstrip("\\")
+        if v and not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", v):
+            raise ValueError("Домен перед логином: латинские буквы и цифры, например CORP")
+        return v
+
+    @field_validator("members")
+    @classmethod
+    def _members(cls, v: list[dict[str, str]]) -> list[dict[str, str]]:
+        out: dict[tuple[str, str], dict[str, str]] = {}
+        for m in v:
+            kind, ref = m.get("subject_type"), str(m.get("subject_ref") or "").strip()
+            if kind not in ("group", "user") or not ref or len(ref) > 1000:
+                raise ValueError("Список сотрудников и групп: у каждой записи нужен вид (group или user) и ссылка на объект каталога")
+            out[(kind, ref.lower())] = {"subject_type": kind, "subject_ref": ref, "display_name": str(m.get("display_name") or "")[:300]}
+        return list(out.values())
+
+    def problem(self) -> str:
+        """Почему интеграцию с такими настройками нельзя включить; пусто — можно."""
+        return "Чтобы включить MULTIFACTOR, укажите API Key и API Secret ресурса." if self.enabled and not (self.api_key and self.api_secret) else ""
+
+
 class CaptchaSettings(_Group):
     """CAPTCHA (локальная, без внешних сервисов): вход, вход гостя по ссылке, создание временной переговорки.
     kind: image — пользователь видит картинку и вводит символы (основной режим); pow — браузер молча решает вычислительную задачу (слабая защита: её решает и бот)."""
@@ -1372,6 +1425,7 @@ GROUPS: dict[str, type[_Group]] = {
     "autoupdate": AutoUpdateSettings,
     "auto_backup": AutoBackupSettings,
     "auth_security": AuthSecuritySettings,
+    "multifactor": MultifactorSettings,
     "captcha": CaptchaSettings,
     "login_protection": LoginProtectionSettings,
     "net_trust": NetTrustSettings,

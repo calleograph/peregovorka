@@ -403,6 +403,29 @@ export const netTrustFields: Field[] = [
     help: "Сеть контейнеров и узлы, от которых backend вообще слушает заголовки. Пусто — частные и локальные адреса. Прямое подключение к backend из других сетей заголовки не меняет." },
 ]
 
+const MFA_WHO = "Кто подтверждает вход через MULTIFACTOR", MFA_RES = "Ресурс в MULTIFACTOR";
+export const multifactorFields: Field[] = [
+  { name: "enabled", label: "Подтверждать вход через MULTIFACTOR", type: "bool" },
+  { section: MFA_RES, name: "api_url", label: "Адрес API", type: "text", placeholder: "https://api.multifactor.ru",
+    note: "Серверу нужен исходящий HTTPS к этому адресу, устройствам сотрудников — к https://access.multifactor.ru." },
+  { section: MFA_RES, name: "api_key", label: "API Key", type: "text", note: "Из параметров ресурса типа «Сайт» в личном кабинете MULTIFACTOR." },
+  { section: MFA_RES, name: "api_secret", label: "API Secret", type: "secret" },
+  { section: MFA_RES, name: "identity", label: "Как сотрудник назван в MULTIFACTOR", type: "select",
+    options: [["login", "Логин"], ["upn", "UPN"], ["email", "Электронная почта из каталога"]],
+    optionNotes: {
+      login: "Например ivanov. Выберите тот вид, под которым сотрудники уже записаны в MULTIFACTOR, иначе им придётся подключать телефон заново.",
+      upn: "Например ivanov@example.org. У кого в каталоге нет UPN, тот не войдёт.",
+      email: "Адрес берётся из каталога, а не из личного кабинета. У кого он не заполнен, тот не войдёт.",
+    } },
+  { section: MFA_RES, name: "netbios", label: "Домен перед логином", type: "text", placeholder: "не нужен", showIf: (v) => v.identity === "login",
+    note: "Заполните, если в MULTIFACTOR сотрудники записаны как CORP\\ivanov. Обычно поле пустое." },
+  { section: MFA_WHO, name: "scope", label: "На кого действует", type: "select", options: [["selected", "Выбранные группы и сотрудники"], ["all", "Все сотрудники"]],
+    optionNotes: { selected: "Остальные входят по прежним правилам. Начните с себя, затем добавьте тестовую группу.", all: "Все, кто входит по учётной записи каталога. Встроенные коды у них больше не спрашиваются." } },
+  { section: MFA_WHO, name: "members", label: "Группы и сотрудники", type: "people", showIf: (v) => v.scope !== "all", note: "Достаточно одного совпадения. Вложенные группы учитываются.", empty: "Пока никого — MULTIFACTOR не спрашивается ни у кого." },
+  { section: MFA_WHO, name: "local_admin", label: "И локальному администратору", type: "bool",
+    help: "Без этой отметки локальный администратор остаётся запасным входом на случай, если MULTIFACTOR недоступен: для него действует правило кодов из блока выше. Отметку снимает и scripts/admin-reset.sh на сервере." },
+];
+
 const TFA = "Второй фактор: код из приложения на телефоне";
 export const authSecurityFields: Field[] = [
   { section: TFA, name: "totp_policy", label: "Кто вводит код при входе", type: "select",

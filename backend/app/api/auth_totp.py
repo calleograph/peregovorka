@@ -14,7 +14,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser, client_ip, get_db, require_admin, require_user
-from ..auth.service import AuthError, totp_required
+from ..auth.service import AuthError
+from ..auth.service import totp_required as _policy_requires
 from ..models import User, UserBackupCode, utcnow
 from ..services import totp
 from ..services.audit import write_audit
@@ -38,6 +39,11 @@ class PasswordCodeIn(PasswordIn, CodeIn):
 
 async def _cfg(request: Request, db: AsyncSession):
     return await request.app.state.settings_svc.get(db, "auth_security")
+
+
+async def _external(request: Request, db: AsyncSession, su: SessionUser) -> bool:
+    """Вход этого человека подтверждает MULTIFACTOR: встроенные коды для него не действуют."""
+    return await request.app.state.auth.multifactor_cfg(db, ad_guid=su.ad_guid, groups=su.groups, local=su.local) is not None
 
 
 def _box(request: Request):
@@ -91,10 +97,11 @@ async def _new_codes(db: AsyncSession, user: User) -> list[str]:
 
 @router.get("/auth/totp/status")
 async def status(request: Request, su: SessionUser = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    ext = await _external(request, db, su)
     cfg, user = await _cfg(request, db), await _user(db, su)
     left = (await db.execute(select(func.count()).select_from(UserBackupCode).where(UserBackupCode.user_id == user.id, UserBackupCode.used_at.is_(None)))).scalar_one()
     return {"available": cfg.totp_policy != "off" and request.app.state.settings_svc.box is not None, "policy": cfg.totp_policy, "enabled": user.totp_enabled,
-            "required": cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local), "backup_left": left if user.totp_enabled else 0,
+            "required": not ext and cfg.totp_policy != "off" and _policy_requires(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local), "multifactor": ext, "backup_left": left if user.totp_enabled else 0,
             "enabled_at": user.totp_enabled_at}
 
 
@@ -103,6 +110,8 @@ async def setup(body: PasswordIn, request: Request, su: SessionUser = Depends(re
     cfg, user = await _cfg(request, db), await _user(db, su)
     if cfg.totp_policy == "off":
         raise HTTPException(status_code=403, detail="Двухфакторная аутентификация отключена администратором.")
+    if await _external(request, db, su):
+        raise HTTPException(status_code=409, detail="Ваш вход подтверждается через MULTIFACTOR: коды из приложения не нужны.")
     _box(request)
     if user.totp_enabled:
         raise HTTPException(status_code=409, detail="Двухфакторная аутентификация уже включена.")
@@ -145,7 +154,7 @@ async def disable(body: PasswordCodeIn, request: Request, su: SessionUser = Depe
     cfg, user = await _cfg(request, db), await _user(db, su)
     if not user.totp_enabled:
         return
-    if cfg.totp_policy != "off" and totp_required(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local):
+    if cfg.totp_policy != "off" and _policy_requires(cfg, is_admin=su.is_admin, groups=su.groups, local=su.local) and not await _external(request, db, su):
         raise HTTPException(status_code=403, detail="Политика безопасности требует двухфакторную аутентификацию: отключить её нельзя.")
     await _reauth(request, db, su, body.password)
     ok, _ = await _code_ok(request, db, su, user, body.code)
