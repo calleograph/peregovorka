@@ -509,7 +509,7 @@ def create_app(
 
     from .security.gate_mw import SecurityGate  # noqa: PLC0415
 
-    app.add_middleware(SecurityGate, settings=settings)                  # подсети → блокировки анонимных запросов → WAF (внутри RequestContext: отказы получают X-Request-ID и заголовки безопасности)
+    app.add_middleware(SecurityGate)                  # подсети → блокировки анонимных запросов → WAF (внутри RequestContext: отказы получают X-Request-ID и заголовки безопасности)
     app.add_middleware(RequestContext, settings=settings)
 
     from fastapi.responses import JSONResponse as _JSON

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 
@@ -105,6 +106,43 @@ def test_probe_rule_blocks_an_address_that_enumerates_paths_but_not_a_shared_one
     admin(c, "198.51.100.7")
     c.headers["X-PG-Peer"] = "203.0.113.77"
     assert c.get("/api/v1/rooms").status_code == 200
+
+
+def test_made_up_credentials_do_not_lift_the_block(c):
+    """Блокировку и правила обходят только действующие сессия и гостевой токен, а не заголовок с любым значением."""
+    from app.auth.guests import GuestSessionStore  # noqa: PLC0415
+
+    set_waf(c, mode="protect", rules={"api_probe": "block"}, probe_threshold=10, probe_block_minutes=5)
+    s, ip = c.app_obj.state, "203.0.113.9"
+    fakes = ({"Authorization": "Bearer x"}, {"X-API-Key": "x"}, {"X-Guest-Token": "x"}, {"Cookie": f"{s.settings.cookie_name}=x"})
+    for i in range(12):
+        anon(c, f"/api/v1/nope-{i}", ip="203.0.113.77", headers=fakes[0])
+    for h in fakes:
+        assert anon(c, "/api/.env", headers=h).status_code == 403, h
+    c.portal.call(lambda: s.login_guard.block_ip(ip, 10, "проверка", rule="manual", manual=True))
+    refresh_policies(c)
+    page = "/api/v1/captcha/challenge"
+    assert anon(c, page, ip="203.0.113.77").status_code == 429, "перебор путей с поддельным заголовком блокирует адрес"
+    for h in ({}, *fakes):
+        assert anon(c, page, ip=ip, headers=h).status_code == 429, h
+    assert anon(c, "/api/v1/outlook/me", ip=ip, headers=fakes[0]).status_code == 429
+    assert anon(c, "/api/public/v1/me", ip=ip, headers=fakes[0]).status_code in (401, 503), "ключ API проверяет сам публичный API"
+    guest = c.portal.call(lambda: GuestSessionStore(s.redis).create(guest_id=uuid.uuid4(), meeting_id=uuid.uuid4(), room_id=uuid.uuid4(), display_name="Гость"))
+    assert anon(c, page, ip=ip, headers={"X-Guest-Token": guest}).status_code == 200, "гость, вошедший до блокировки, остаётся во встрече"
+
+
+def test_ordinary_requests_do_not_check_credentials_in_the_gate(c, monkeypatch):
+    from app.security import gate_mw  # noqa: PLC0415
+
+    async def boom(*_a):
+        raise AssertionError("лишнее обращение к Redis")
+    set_waf(c, mode="protect")
+    c.portal.call(lambda: c.app_obj.state.login_guard.block_ip("203.0.113.9", 10, "проверка", rule="manual", manual=True))
+    refresh_policies(c)
+    seen = []
+    monkeypatch.setattr(gate_mw, "_has_credentials", lambda *a: seen.append(a) or boom())
+    assert anon(c, "/api/v1/captcha/challenge").status_code == 200 and anon(c, "/api/v1/nope").status_code == 404
+    assert seen == []
 
 
 def test_waf_off_and_validation(c):
