@@ -406,8 +406,8 @@ export const netTrustFields: Field[] = [
 const MFA_WHO = "Кто подтверждает вход через MULTIFACTOR", MFA_RES = "Ресурс в MULTIFACTOR";
 export const multifactorFields: Field[] = [
   { name: "enabled", label: "Подтверждать вход через MULTIFACTOR", type: "bool" },
-  { section: MFA_RES, name: "api_url", label: "Адрес API", type: "text", placeholder: "https://api.multifactor.ru",
-    note: "Серверу нужен исходящий HTTPS к этому адресу, устройствам сотрудников — к https://access.multifactor.ru." },
+  { section: MFA_RES, name: "api_url", label: "Адрес API", type: "text", placeholder: "api.multifactor.ru",
+    note: "Менять обычно не нужно. Серверу нужен исходящий HTTPS к этому адресу, устройствам сотрудников — к https://access.multifactor.ru." },
   { section: MFA_RES, name: "api_key", label: "API Key", type: "text", note: "Из параметров ресурса типа «Сайт» в личном кабинете MULTIFACTOR." },
   { section: MFA_RES, name: "api_secret", label: "API Secret", type: "secret" },
   { section: MFA_RES, name: "identity", label: "Как сотрудник назван в MULTIFACTOR", type: "select",

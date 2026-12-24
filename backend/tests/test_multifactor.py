@@ -161,6 +161,7 @@ def test_enabling_needs_keys_and_the_secret_is_never_shown(client):
     r = client.put(f"{API}/admin/settings/multifactor", json={"enabled": True})
     assert r.status_code == 422 and "API Key" in r.json()["detail"]
     assert client.put(f"{API}/admin/settings/multifactor", json={"api_url": "http://api.example.org"}).status_code == 422
+    assert client.put(f"{API}/admin/settings/multifactor", json={"api_url": "api.example.org"}).json()["api_url"] == "https://api.example.org"      # без схемы: её WAF не пропускает
     on(client)
     login(client, "root")
     r = client.get(f"{API}/admin/settings/multifactor")

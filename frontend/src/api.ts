@@ -861,6 +861,11 @@ try {
 export interface SessionInfo { id: string; device: string; ip: string; created_at: number | null; last_seen: number | null; current: boolean }
 export interface SessionLimitInfo { free_token: string; limit: number; sessions: SessionInfo[]; message: string }
 
+/** Ответ без нашего пояснения. Свои отказы Peregovorka всегда объясняет, поэтому 403 без текста — ответ WAF или прокси перед сервером. */
+export const httpError = (status: number): string => status === 403
+  ? "Запрос отклонил WAF или прокси перед сервером Peregovorka (403). Администратору: найдите этот запрос в журнале WAF и добавьте исключение для сработавшего правила."
+  : `Ошибка ${status}`;
+
 let csrfToken = "";
 export const setCsrf = (t: string) => { csrfToken = t; };
 
@@ -911,7 +916,7 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
   if (!res.ok) {
     const d = data?.detail;
     const code = typeof d === "object" && d ? d.code ?? "error" : "error";
-    const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : `Ошибка ${res.status}`;
+    const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : httpError(res.status);
     const ra = Number(res.headers.get("Retry-After")) || undefined;
     if (res.status === 403 && code === "access_restricted") markRestricted();
     if (res.status === 428 && code === "captcha_required" && typeof d === "object" && d?.challenge) {
@@ -930,7 +935,7 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
         if (solved) return request<T>(method, path, body, solved, attempt + 1, guestSession);
       }
     }
-    throw new ApiError(res.status, code, message ?? `Ошибка ${res.status}`, ra, typeof d === "object" && d ? (d as Record<string, unknown>) : undefined);
+    throw new ApiError(res.status, code, message ?? httpError(res.status), ra, typeof d === "object" && d ? (d as Record<string, unknown>) : undefined);
   }
   return data as T;
 }
@@ -938,8 +943,8 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
 function errorFrom(res: Response, data: { detail?: unknown } | null): ApiError {
   const d = data?.detail as { code?: string; message?: string } | string | undefined;
   const code = typeof d === "object" && d ? d.code ?? "error" : "error";
-  const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : `Ошибка ${res.status}`;
-  return new ApiError(res.status, code, message ?? `Ошибка ${res.status}`, Number(res.headers.get("Retry-After")) || undefined);
+  const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : httpError(res.status);
+  return new ApiError(res.status, code, message ?? httpError(res.status), Number(res.headers.get("Retry-After")) || undefined);
 }
 
 function authHeaders(method: string): Record<string, string> {
@@ -975,7 +980,7 @@ async function configRequest<T>(path: string, body: BodyInit | undefined, header
   if (!res.ok) {
     const d = await res.json().catch(() => null);
     const det = d?.detail;
-    const message = typeof det === "string" ? det : det?.message ?? `Ошибка ${res.status}`;
+    const message = typeof det === "string" ? det : det?.message ?? httpError(res.status);
     const extra = Array.isArray(det?.details) && det.details.length ? `\n${det.details.join("\n")}` : "";
     throw new ApiError(res.status, (typeof det === "object" && det?.code) || "error", message + extra, Number(res.headers.get("Retry-After")) || undefined);
   }

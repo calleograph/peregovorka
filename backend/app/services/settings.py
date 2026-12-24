@@ -713,6 +713,8 @@ class MultifactorSettings(_Group):
     @classmethod
     def _api(cls, v: str) -> str:
         v = v.strip().rstrip("/")
+        if "://" not in v:                      # адрес со схемой в теле запроса WAF принимает за чужую ссылку (931130), имя сервера — нет
+            v = f"https://{v}"
         if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?", v):
             raise ValueError("Адрес API: https:// и имя сервера без пути, например https://api.multifactor.ru")
         return v

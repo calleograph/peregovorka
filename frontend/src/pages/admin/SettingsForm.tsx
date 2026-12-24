@@ -51,6 +51,19 @@ interface Props {
   onSaved?: () => void;
 }
 
+/** Тело сохранения — только изменённые поля: сервер принимает часть группы, а WAF перед ним отклоняет запрос из-за любого адреса в теле (правило 931130 OWASP CRS), даже нетронутого. */
+export function changedSettings(fields: Field[], values: SettingsValues, headers: HeaderRow[], secrets: Record<string, string>, base: string): SettingsValues {
+  const [was, wasHeaders] = JSON.parse(base) as [SettingsValues, HeaderRow[]];
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const body: SettingsValues = {};
+  for (const f of fields) {
+    if (f.type === "headers") { if (!same(headers, wasHeaders)) Object.assign(body, headersPayload(headers) as unknown as SettingsValues); }
+    else if (f.type === "secret") { if (f.name in secrets) body[f.name] = secrets[f.name]; }
+    else if (!same(values[f.name], was[f.name])) body[f.name] = values[f.name] as string | number | boolean | null;
+  }
+  return body;
+}
+
 /** Универсальная форма настроек группы. Секреты никогда не приходят с сервера: показывается только «задан/не задан». */
 export default function SettingsForm({ group, title, intro, fields, testable, note, onSaved }: Props) {
   const [values, setValues] = useState<SettingsValues | null>(null);
@@ -79,12 +92,7 @@ export default function SettingsForm({ group, title, intro, fields, testable, no
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true); setMsg(null); setTest(null);
-    const body: SettingsValues = {};
-    for (const f of fields) {
-      if (f.type === "headers") Object.assign(body, headersPayload(headers) as unknown as SettingsValues);
-      else if (f.type === "secret") { if (f.name in secrets) body[f.name] = secrets[f.name]; }
-      else body[f.name] = values[f.name] as string | number | boolean | null;
-    }
+    const body = changedSettings(fields, values, headers, secrets, base);
     try { const saved = await api.admin.saveSettings(group, body); setValues(saved); setSecrets({}); const h = headersFromValues(saved); setHeaders(h); setBase(JSON.stringify([saved, h])); setMsg({ ok: true, text: "Сохранено" }); onSaved?.(); }
     catch (err) { setMsg({ ok: false, text: (err as ApiError).message }); }
     finally { setBusy(false); }
