@@ -811,6 +811,8 @@ def test_download_link_is_short_lived_signed_keyless_and_rechecked_on_use(tmp_pa
         c.patch(f"/api/v1/admin/public-api/clients/{cl['id']}", json={"name": "dl", "scopes": ["recordings:download"], "enabled": False})
         assert c.get(out["url"]).status_code == 403
         c.patch(f"/api/v1/admin/public-api/clients/{cl['id']}", json={"name": "dl", "scopes": ["recordings:download"], "enabled": True})
+        assert c.get(out["url"]).status_code == 404, "сужение комнат остаётся, пока его не снимут явно"
+        c.patch(f"/api/v1/admin/public-api/clients/{cl['id']}", json={"rooms": None})
         assert c.get(out["url"]).status_code == 200
 
         async def revoke():
