@@ -94,4 +94,12 @@ t "release push: красный CI — отказ" bash -c '! rel_push 1'
 t "release push: ветка отправлена, тег нет" bash -c '[ -n "$(git -C "$RP/remote.git" rev-parse -q --verify refs/heads/main)" ] && [ -z "$(git -C "$RP/remote.git" tag -l v1.0.0)" ]'
 t "release push: зелёный CI — тег отправлен" bash -c 'rel_push 0 && [ -n "$(git -C "$RP/remote.git" tag -l v1.0.0)" ]'
 t "ci_wait: идущий запуск не считается зелёным" python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import ci_wait as c; assert c.verdict([{'name': 'CI', 'status': 'in_progress'}]) is None and c.verdict([]) is None"
+t "ci_wait: отменённый прогон не мешает зелёному того же коммита, но сам зелёным не считается" python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import ci_wait as c; r = lambda *a: c.verdict([{'name': 'CI', 'status': 'completed', 'conclusion': x} for x in a]); assert r('cancelled', 'success') == 'green' and r('cancelled') == 'red' and r('success', 'cancelled', 'failure') == 'red'"
+gate() { # gate СТРОКИ — решение шага ci-gate из release.yml на подставном ответе gh
+  sed -n '/for i in $(seq 1 120)/,/завершился за час/p' "$ROOT/.github/workflows/release.yml" > "$TMP/gate.sh"
+  GITHUB_SHA=0123456789 GITHUB_REPOSITORY=o/r RUNS="$1" bash -c 'gh() { printf "%b" "$RUNS"; }; sleep() { exit 9; }; source "$1"' _ "$TMP/gate.sh" >/dev/null; echo "$?"
+}
+t "release.yml: зелёный с отменённым рядом — публикуется; только отменённые или с проваленным — нет; идущий — ожидание" bash -c '[ "$1" = "0 1 1 9" ]' _ "$(gate 'completed:success\ncompleted:cancelled') $(gate 'completed:cancelled') $(gate 'completed:success\ncompleted:failure') $(gate 'in_progress:\ncompleted:success')"
+t "CI: на ветку один прогон (push и pull request вместе), теги выпуска и ручной запуск не отменяются" bash -c 'cd "$1/.github/workflows"; for f in $(grep -l "^  pull_request:" ./*.yml); do
+  grep -qF "github.event.pull_request.head.label || format('"'"'{0}:{1}'"'"', github.repository_owner, github.ref_name)" "$f" && grep -qF "github.event_name == '"'"'workflow_dispatch'"'"' && github.run_id" "$f" && grep -qxF "  cancel-in-progress: \${{ github.ref_type != '"'"'tag'"'"' }}" "$f" || exit 1; done' _ "$ROOT"
 t "ci_wait: красный и зелёный" python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import ci_wait as c; assert c.verdict([{'name': 'CI', 'status': 'completed', 'conclusion': 'failure'}]) == 'red' and c.verdict([{'name': 'CI', 'status': 'completed', 'conclusion': 'success'}, {'name': 'Other', 'status': 'in_progress'}]) == 'green'"
