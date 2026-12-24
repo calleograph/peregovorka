@@ -489,6 +489,73 @@ def test_text_retention_removes_map_and_storage_copies_retries_failures_and_keep
         assert sorted((p.kind, p.status) for p in prots) == [("protocol", "ready"), ("transcript", "ready")]
 
 
+def test_text_retention_deletes_copies_only_in_the_storage_they_were_exported_to(tmp_path, directory, monkeypatch):
+    """Документы выгружали в одно хранилище, затем выбрали другое: копии удаляются в прежнем. Хранилище неизвестно — файлы не трогаем и предупреждаем."""
+    from app.services.storage import LocalStorage, StorageError
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    s = make_settings(tmp_path)
+    with running_app(s, directory) as client:
+        login(client, "root")
+        ids = [client.post("/api/v1/admin/storages", json={"name": p.name, "kind": "local", "config": {"local_path": str(p)}}).json()["id"] for p in (first, second)]
+        put_settings(client, "storage", enabled=True, profile_id=ids[1])
+        app = client.app_obj
+        rid = uuid.UUID(make_room(client, name="Срок", text_retention_days=30)["id"])
+        old = utcnow() - timedelta(days=40)
+
+        def file(root, d: str):
+            f = root / "Transcripts" / d / "protocol.txt"
+            f.parent.mkdir(parents=True)
+            f.write_text("текст", encoding="utf8")
+            return f
+
+        metas = {
+            "named": {"profile": ids[0], "location": "x"},                                         # профиль записан
+            "moved": {"location": str(first / "Transcripts" / "moved" / "protocol.txt")},          # документ до 0.92: профиль виден по адресу
+            "nowhere": {"location": "/прежний-сервер/Transcripts/nowhere/protocol.txt"},
+            "retired": {"profile": ids[0], "location": "x"}}
+        files = {d: file(first, d) for d in metas}
+        foreign = file(second, "named")
+
+        async def seed():
+            async with app.state.session_maker() as db:
+                for d, meta in metas.items():
+                    m = Meeting(room_id=rid, livekit_room=f"m-{uuid.uuid4().hex}", started_at=old, ended_at=old, end_reason="manual")
+                    db.add(m)
+                    await db.flush()
+                    db.add(Protocol(meeting_id=m.id, kind="transcript", status="ready", meta={"dir": d, **meta}, file_state="archived" if d == "retired" else "ok"))
+                await db.commit()
+        client.portal.call(seed)
+
+        def purge():
+            return client.portal.call(lambda: run_retention_once(app.state.session_maker, app.state.protocols))
+
+        async def rows():
+            async with app.state.session_maker() as db:
+                return [(p.status, p.meta) for p in (await db.execute(select(Protocol).order_by(Protocol.created_at))).scalars()]
+
+        asked = []
+
+        def offline(self):
+            asked.append(self)
+            raise StorageError("нет ответа")
+        with monkeypatch.context() as mp:
+            mp.setattr(LocalStorage, "probe", offline)
+            mp.setattr(LocalStorage, "delete", lambda self, rel: offline(self))
+            assert purge()["text_copies_deferred"] == 2
+        assert len(asked) == 2, "первое же удаление показало, что хранилище не отвечает: остальные каталоги его не ждут"
+        left = client.portal.call(rows)
+        assert sorted(m["dir"] for _s, m in left) == ["moved", "named"] and {(s, m["profile"]) for s, m in left} == {("deleting", ids[0])}
+        assert all(f.exists() for f in files.values())
+        assert client.delete(f"/api/v1/admin/storages/{ids[0]}").status_code == 409, "хранилище с неудалёнными копиями удалить нельзя"
+
+        assert purge()["text_copies"] == 2 and client.portal.call(rows) == []
+        assert {d for d, f in files.items() if f.exists()} == {"nowhere", "retired"} and foreign.exists()
+        client.portal.call(app.state.journal.flush)
+        events = client.get("/api/v1/admin/journal", params={"limit": 200, "category": "storage"}).json()["items"]
+        assert [e["data"]["folders"] for e in events if e["event"] == "retention_copies_unknown"] == [["nowhere"]]
+
+
 def test_audio_recording_is_finalized_registered_and_admin_only(tmp_path, directory):
     from pathlib import Path
 

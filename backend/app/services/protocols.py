@@ -40,11 +40,12 @@ from .api_profiles import ProfileService
 from .filestore import AUDIO, BOARDS, CHAT, PROTOCOLS, TRANSCRIPTS, VIDEO, FileStore
 from .materials import SOURCES_PROMPT, build_materials, chat_files_map, chat_messages, render_chat
 from . import mixdown
+from .reconcile import doc_owner, doc_owners
 from .recordings import delete_recording_file, drop_pcm, finalize_pcm_files
 from .segments import author_name
 from .settings import SettingsError, SettingsService
 from .manifest import FILENAME as MANIFEST_FILE, classify
-from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, storage_call, unique_meeting_dir
+from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, storage_call, storage_down, unique_meeting_dir
 
 DELETE_BACKOFF_S = (60, 300, 900, 3600, 6 * 3600)        # пауза перед повтором удаления файла записи (по номеру попытки; дальше — раз в 6 часов)
 log = logging.getLogger("app.protocols")
@@ -861,6 +862,8 @@ class ProtocolService:
             for rec in recs:
                 await self.export_recording(db, rec)
                 n += rec.export_status == "exported"
+                if rec.export_status == "failed" and ((storage := await self.storage_for(db, area=area)) is None or await storage_down(storage)):
+                    break
         return n
 
     async def read_recording(self, db: AsyncSession, rec: Recording) -> bytes:
@@ -1340,14 +1343,6 @@ class ProtocolService:
             await db.commit()
             log.error("Выгрузка протокола не удалась, будет повтор", extra={"protocol": str(rec.id), "error": str(exc)})
 
-    async def _storage_down(self, storage: StorageBackend) -> bool:
-        """После сбоя одного файла: виноват файл или не отвечает всё хранилище (тогда остальных ждёт тот же тайм-аут, и проход прекращают)."""
-        try:
-            await storage_call(storage.probe)
-        except (StorageError, OSError):
-            return True
-        return False
-
     async def retry_text_exports(self, db: AsyncSession) -> int:
         """Стенограммы с чатом и доской и документы, которые не удалось записать в хранилище сразу."""
         storage = await self._open(db, "storage", TRANSCRIPTS)
@@ -1369,7 +1364,7 @@ class ProtocolService:
             if rec.status == "ready" and rec.error is None:
                 n += 1
                 await self._mark_manifest(rec.meeting_id)
-            elif await self._storage_down(storage):
+            elif await storage_down(storage):
                 break
         return n
 
@@ -1384,25 +1379,49 @@ class ProtocolService:
         if not any(classify(n) for n in storage.list_dir(directory)):
             storage.delete(f"{directory}/{MANIFEST_FILE}")
 
-    async def purge_text_copies(self, db: AsyncSession, meeting_ids: list[uuid.UUID]) -> tuple[int, dict[tuple[uuid.UUID, str], str]]:
-        """Удаление по сроку текста: копии стенограммы, протокола, резюме, чата и доски в хранилище документов. Ответ — (сколько каталогов очищено, {(встреча, каталог): причина сбоя}).
-        Встречи, восстановленные из хранилища, не трогаем: их исходные файлы обещано не менять, а срок от старой даты завершения истёк бы сразу после восстановления."""
-        rows = (await db.execute(select(Protocol.meeting_id, Protocol.meta).where(Protocol.meeting_id.in_(meeting_ids)))).all()
-        pairs = {(mid, meta["dir"]) for mid, meta in rows if meta and meta.get("dir") and not meta.get("restored")}
-        if not pairs:
-            return 0, {}
-        backends = {folder: await self._open(db, "storage", folder) for folder, _names in TEXT_COPIES}
-        await release(db)                                  # удаление в хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
-        cleared, failed = 0, {}
-        for mid, directory in pairs:
+    @staticmethod
+    def _has_text_copies(stores: list[tuple[StorageBackend, tuple[str, ...]]], directory: str) -> bool:
+        return any(storage.exists(f"{directory}/{name}") for storage, names in stores for name in names)
+
+    async def purge_text_copies(self, db: AsyncSession, meeting_ids: list[uuid.UUID]) -> tuple[int, dict[tuple[uuid.UUID, str, str], str]]:
+        """Удаление по сроку текста: копии стенограммы, протокола, резюме, чата и доски в том хранилище, куда их выгрузили.
+        Ответ — (сколько каталогов очищено, {(встреча, каталог, профиль): причина сбоя}).
+        Встречи, восстановленные из хранилища, не трогаем: их исходные файлы обещано не менять, а срок от старой даты завершения истёк бы сразу после восстановления.
+        Не трогаем и файлы хранилища, выведенного из работы (archived)."""
+        rows = (await db.execute(select(Protocol.meeting_id, Protocol.meta, Protocol.file_state).where(Protocol.meeting_id.in_(meeting_ids)))).all()
+        current, prefixes = await doc_owners(db, self.files)
+        # пустой profile — выгрузка со старыми настройками без профиля: если теперь профиль есть, хранилище находим по адресу файла
+        pairs = {(mid, meta["dir"], doc_owner({**meta, "profile": meta.get("profile") or None}, "", prefixes))
+                 for mid, meta, state in rows if meta and meta.get("dir") and not meta.get("restored") and state != "archived"}
+        cleared, failed, unknown = 0, {}, []
+        stores: dict[str, list] = {}
+        down: dict[str, str] = {}
+        for key in pairs:
+            mid, directory, pid = key
             try:
-                for folder, names in TEXT_COPIES:
-                    if backends[folder] is None:
-                        raise StorageError("хранилище документов выключено или недоступно — файлы могли остаться в нём")
-                    await storage_call(self._drop_text_copies, backends[folder], directory, names)
+                if pid in down:
+                    raise StorageError(down[pid])
+                if pid not in stores:
+                    stores[pid] = [(await self._docs_storage(db, pid, folder), names) for folder, names in TEXT_COPIES]
+                    await release(db)                      # удаление в хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
+                if any(storage is None for storage, _names in stores[pid]):
+                    raise StorageError("хранилище документов выключено или недоступно — файлы могли остаться в нём")
+                if not pid and current and not await storage_call(self._has_text_copies, stores[pid], directory):
+                    unknown.append(directory)              # в нынешнем хранилище файлов нет, а в каком они — неизвестно
+                    continue
+                for storage, names in stores[pid]:
+                    await storage_call(self._drop_text_copies, storage, directory, names)
                 cleared += 1
             except (StorageError, OSError) as exc:
-                failed[(mid, directory)] = (str(exc) or type(exc).__name__)[:300]
+                failed[key] = (str(exc) or type(exc).__name__)[:300]
+                storage = stores[pid][0][0] if pid in stores else None
+                if pid not in down and (storage is None or await storage_down(storage)):
+                    down[pid] = failed[key]
+        if unknown:
+            log.warning("Копии текстов не удалены: неизвестно, в какое хранилище их выгрузили", extra={"folders": unknown[:20], "count": len(unknown)})
+            if self.journal is not None:
+                self.journal.emit("storage", "retention_copies_unknown", level="warn", data={"count": len(unknown), "folders": unknown[:20]},
+                                  message=f"Срок текста истёк, но копии {len(unknown)} встреч не удалены из хранилища документов: неизвестно, в какое хранилище их выгрузили")
         return cleared, failed
 
     async def purge_recording(self, db: AsyncSession, rec: Recording) -> bool:

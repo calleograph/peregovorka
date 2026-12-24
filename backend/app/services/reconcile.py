@@ -63,6 +63,19 @@ def doc_owner(meta: dict, current: str, prefixes: list[tuple[str, str]]) -> str:
     return next((p for pre, p in prefixes if loc.startswith(pre + "/")), current)
 
 
+async def doc_owners(db: AsyncSession, files: FileStore) -> tuple[str, list[tuple[str, str]]]:
+    """Нынешний профиль документов и адреса всех профилей (самые длинные первыми; при равных — нынешний)."""
+    cur = await files.current_profile(db, "documents")
+    current = str(cur) if cur else ""
+    rows = (await db.execute(select(StorageProfile.id, StorageProfile.kind, StorageProfile.config))).all()
+    # в адресе выгруженного файла нет «:порт» сервера SMB (SmbStorage._unc), в адресе профиля — есть
+    prefixes = [(_norm(str((c or {}).get("local_path", "") if k == "local" else
+                           FileStore.address(k, {**(c or {}), "smb_server": re.sub(r":\d+$", "", str((c or {}).get("smb_server", "")))}))), str(i)) for i, k, c in rows]
+    prefixes = [(pre, pid) for pre, pid in prefixes if pre.strip("/")]
+    prefixes.sort(key=lambda x: (len(x[0]), x[1] == current), reverse=True)
+    return current, prefixes
+
+
 def _own_manifest(storage: StorageBackend, directory: str, meeting_id: str, key: str) -> bool:
     """manifest.json в папке встречи — паспорт этой установки (подпись верна, та же папка, встреча из базы); чужой или повреждённый остаётся «неизвестным»."""
     try:
@@ -195,7 +208,7 @@ class Reconciler:
                 area = f"profile:{r.export_profile_id}:{area}"       # файл там, куда его выгрузили (как storage_for), а не в нынешнем хранилище функции
             out.append(Obj("recording", r, area, d, n, local_ok=local, label=r.path.rsplit("/", 1)[-1]))
         prots = (await db.execute(select(Protocol).where(Protocol.meeting_id.in_(meeting_ids), Protocol.status == "ready"))).scalars().all()
-        owners = await self._doc_owners(db) if prots else ("", [])
+        owners = await doc_owners(db, self._files) if prots else ("", [])
 
         def docs(meta: dict, folder: str) -> str:
             pid = doc_owner(meta, *owners)
@@ -223,18 +236,6 @@ class Reconciler:
             d, n = split_key(a.storage_key)
             out.append(Obj("attachment", a, f"chat:{a.profile_id or ''}", d, n, label=a.name))
         return archived_filter(out)
-
-    async def _doc_owners(self, db: AsyncSession) -> tuple[str, list[tuple[str, str]]]:
-        """Нынешний профиль документов и адреса всех профилей (самые длинные первыми; при равных — нынешний)."""
-        cur = await self._files.current_profile(db, "documents")
-        current = str(cur) if cur else ""
-        rows = (await db.execute(select(StorageProfile.id, StorageProfile.kind, StorageProfile.config))).all()
-        # в адресе выгруженного файла нет «:порт» сервера SMB (SmbStorage._unc), в адресе профиля — есть
-        prefixes = [(_norm(str((c or {}).get("local_path", "") if k == "local" else
-                               FileStore.address(k, {**(c or {}), "smb_server": re.sub(r":\d+$", "", str((c or {}).get("smb_server", "")))}))), str(i)) for i, k, c in rows]
-        prefixes = [(pre, pid) for pre, pid in prefixes if pre.strip("/")]
-        prefixes.sort(key=lambda x: (len(x[0]), x[1] == current), reverse=True)
-        return current, prefixes
 
     # ------------------------------------------------------------------------------- проверка
     async def run(self, trigger: str, actor: str | None = None, *, force: bool = False, batch_meetings: int = 200, guard_percent: int = 95,

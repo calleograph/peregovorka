@@ -47,6 +47,15 @@ class StorageError(Exception):
     pass
 
 
+async def storage_down(storage: StorageBackend) -> bool:
+    """После сбоя одного файла: виноват сам файл или не отвечает всё хранилище (тогда остальные файлы ждал бы тот же тайм-аут, и проход прекращают)."""
+    try:
+        await storage_call(storage.probe)
+    except (StorageError, OSError):
+        return True
+    return False
+
+
 class StreamStopped(Exception):
     """Источник кусков для write_stream прерван намеренно: файл не дописан, это не ошибка хранилища."""
 

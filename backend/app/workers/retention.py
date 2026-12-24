@@ -2,7 +2,7 @@
 
  * текст: реплики, сообщения чата, доска (схема), протоколы (стенограмма/краткий), карта разговора и их копии в хранилище документов у встречи, завершённой раньше срока;
    сама встреча (метаданные: комната, время, участники) остаётся в истории. Если хранилище недоступно, текст в базе всё равно удаляется, а от копий остаётся строка status="deleting"
-   только с путём к каталогу: следующая очистка повторяет удаление, и каждая такая очистка пишет предупреждение в журнал;
+   только с путём к каталогу и профилем хранилища: следующая очистка повторяет удаление, и каждая такая очистка пишет предупреждение в журнал;
  * аудио: файлы записей и строки recordings старше срока (по дате создания записи);
  * срок 0 = удалить после обработки (встреча завершена не менее RETENTION_GRACE назад — успеть выгрузить);
  * пустой срок (NULL) = бессрочно.
@@ -50,10 +50,6 @@ async def run_retention_once(session_maker: async_sessionmaker[AsyncSession], pr
     stats = {"segments": 0, "protocols": 0, "recordings": 0, "chat": 0, "whiteboards": 0}
     deferred: dict[tuple, str] = {}
     async with session_maker() as db:
-        try:
-            await protocols.retry_pending_exports(db)  # повтор выгрузки записей, не дошедших до внешнего хранилища
-        except Exception:  # noqa: BLE001
-            log.exception("Ошибка повторной выгрузки записей")
         # Сведение, прерванное перезапуском сервера, не должно блокировать очистку навсегда: старше MIX_STALE — считаем неудавшимся.
         stuck = (await db.execute(select(Recording).where(Recording.kind == "mix_audio", Recording.status == "processing"))).scalars().all()
         mixing: set = set()
@@ -143,8 +139,8 @@ async def _purge_text(db: AsyncSession, protocols: ProtocolService, ids: list, s
     copies, failed = await protocols.purge_text_copies(db, ids)     # сначала файлы: пути к ним лежат в строках протоколов
     r1 = await db.execute(delete(TranscriptSegment).where(TranscriptSegment.meeting_id.in_(ids)))
     r2 = await db.execute(delete(Protocol).where(Protocol.meeting_id.in_(ids), Protocol.kind.in_(("summary", "protocol", "transcript"))))
-    for (mid, directory), why in failed.items():                          # вид transcript не показывается в списках документов и не мешает сверке
-        db.add(Protocol(meeting_id=mid, kind="transcript", status="deleting", created_by="system", error=why, meta={"dir": directory}))
+    for (mid, directory, pid), why in failed.items():                          # вид transcript не показывается в списках документов и не мешает сверке
+        db.add(Protocol(meeting_id=mid, kind="transcript", status="deleting", created_by="system", error=why, meta={"dir": directory, "profile": pid}))
     deferred.update(failed)
     stats["segments"] += r1.rowcount or 0
     stats["protocols"] += r2.rowcount or 0
@@ -192,6 +188,25 @@ async def run_deletions(session_maker: async_sessionmaker[AsyncSession], protoco
             raise
         except Exception:  # noqa: BLE001
             log.exception("Ошибка повтора удаления записей")
+        await asyncio.sleep(interval)
+
+
+async def run_exports_once(session_maker: async_sessionmaker[AsyncSession], protocols: ProtocolService) -> int:
+    """Повтор выгрузок, не дошедших до внешнего хранилища. Отдельно от очистки: она не должна ждать тайм-аутов недоступного хранилища."""
+    n = 0
+    for retry in (protocols.retry_pending_exports, protocols.retry_text_exports):
+        try:
+            async with session_maker() as db:
+                n += await retry(db)
+        except Exception:  # noqa: BLE001 — сбой выгрузки записей не отменяет выгрузку текстов
+            log.exception("Ошибка повторной выгрузки")
+    return n
+
+
+async def run_exports(session_maker: async_sessionmaker[AsyncSession], protocols: ProtocolService, interval: float = 3600.0) -> None:
+    await asyncio.sleep(30)
+    while True:
+        await run_exports_once(session_maker, protocols)
         await asyncio.sleep(interval)
 
 

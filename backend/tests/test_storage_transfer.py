@@ -332,6 +332,36 @@ def test_export_on_meeting_end_does_not_write_to_an_unmounted_folder(tmp_path, d
         fixed(c, s)
 
 
+def test_export_retry_stops_at_the_first_failure_of_an_unreachable_storage(tmp_path, directory, monkeypatch):
+    """Каждая попытка — контрольная сумма большого файла и тайм-аут подключения: с сотней записей проход занимал бы часы."""
+    from app.workers.retention import run_exports_once
+
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        world(c, s)
+
+        async def pending(db):
+            await db.execute(update(Recording).values(export_status="pending"))
+            await db.commit()
+        db_run(c, pending)
+
+        def retry() -> int:
+            return c.portal.call(lambda: run_exports_once(c.app_obj.state.session_maker, c.app_obj.state.protocols))
+
+        def offline(self, *a):
+            raise StorageError("нет ответа")
+        with monkeypatch.context() as mp:
+            mp.setattr(LocalStorage, "copy_in", offline)
+            mp.setattr(LocalStorage, "probe", offline)
+            assert retry() == 0
+            assert sorted(r.export_status for r in recs(c)) == ["failed", "pending"]
+        with monkeypatch.context() as mp:                            # виноват один файл, хранилище отвечает: остальные выгружаются
+            real, bad = LocalStorage.copy_in, recs(c)[0].path
+            mp.setattr(LocalStorage, "copy_in", lambda self, rel, src: offline(self) if rel.endswith(bad) else real(self, rel, src))
+            assert retry() == 1
+        assert retry() == 1 and {r.export_status for r in recs(c)} == {"exported"}
+
+
 def test_no_space_stops_the_job_without_copying_anything(tmp_path, directory, monkeypatch):
     s = make_settings(tmp_path, meeting_mix_enabled=False)
     with running_app(s, directory) as c:
