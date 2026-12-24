@@ -242,7 +242,7 @@ async def rtc_v1_check(url: str) -> dict:
 
 
 async def livekit_checks(settings: Settings) -> dict:
-    """/rtc/v1 без 404 (иначе SDK уходит в медленный fallback), WebSocket напрямую и через публичный адрес, RTC TCP/UDP."""
+    """/rtc/v1 без 404 (иначе SDK уходит в медленный fallback), WebSocket внутри Docker, замечания к публичному адресу по его виду, RTC TCP."""
     out: dict[str, Any] = {}
     room = f"diag-{secrets.token_hex(4)}"
     try:
@@ -254,24 +254,18 @@ async def livekit_checks(settings: Settings) -> dict:
     # /rtc/v1 только проверяет маршрут (без входа), поэтому идёт параллельно с подключением; два подключения /rtc одним участником — по очереди
     out["rtc_v1_internal"], out["rtc_ws_internal"] = await asyncio.gather(rtc_v1_check(ws_url(settings.livekit_http_url, "/rtc/v1" + q)),
                                                                           ws_handshake(ws_url(settings.livekit_http_url, "/rtc" + q)))
-    if settings.livekit_public_url:
-        pub = settings.livekit_public_url.rstrip("/")
-        out["rtc_v1_public"], out["rtc_ws_public"] = await asyncio.gather(rtc_v1_check(ws_url(pub, "/rtc/v1" + q)), ws_handshake(ws_url(pub, "/rtc" + q)))
-        out["rtc_v1_public"]["url"] = out["rtc_ws_public"]["url"] = pub
-        out["rtc_ws_public"]["note"] = "проверено из контейнера backend: набор доверенных сертификатов на устройствах пользователей может отличаться"
+    # Внешний адрес сервер сам не запрашивает: WAF отклоняет обращения сервера к самому себе. Его подтверждают подключения участников (setup_check.last_call).
     out["public_url_review"] = public_url_review(settings)
     tcp = {"configured": bool(settings.livekit_rtc_tcp_port), "port": settings.livekit_rtc_tcp_port or None,
            "node_ip": settings.livekit_node_ip or None}
-    if tcp["configured"] and settings.livekit_node_ip:
+    if tcp["configured"]:                                       # внутри Docker, а не по IP сервера: порт LiveKit снаружи и внутри один и тот же
         try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(settings.livekit_node_ip, settings.livekit_rtc_tcp_port), timeout=3,
-            )
+            _, writer = await asyncio.wait_for(asyncio.open_connection(urlsplit(settings.livekit_http_url).hostname, settings.livekit_rtc_tcp_port), timeout=3)
             writer.close()
             tcp["ok"] = True
         except OSError as exc:
             tcp.update(ok=False, error=type(exc).__name__)
-        tcp["note"] = "проверено из контейнера backend; доступность с компьютеров пользователей проверяйте отдельно"
+        tcp["note"] = "проверено внутри Docker; доступность с компьютеров пользователей проверяйте отдельно"
     out["rtc_tcp"] = tcp
     out["rtc_udp"] = {"configured": bool(settings.livekit_rtc_udp_port), "port": settings.livekit_rtc_udp_port or None,
                       "note": "UDP не проверяется без клиента: убедитесь, что порт открыт клиентам (см. docs/DEPLOYMENT.md)"}
@@ -390,25 +384,14 @@ def verdict(rep: dict) -> list[str]:
     def why(r: dict) -> str:
         return str(r.get("hint") or r.get("error") or r.get("status"))
 
-    d_route, p_route, d_ws, p_ws = lk.get("rtc_v1_internal"), lk.get("rtc_v1_public"), lk.get("rtc_ws_internal"), lk.get("rtc_ws_public")
+    d_route, d_ws = lk.get("rtc_v1_internal"), lk.get("rtc_ws_internal")
     if d_route and not d_route.get("ok"):
         out.append(f"LiveKit напрямую: маршрут /rtc/v1 недоступен ({why(d_route)}) — это ответ самого LiveKit, прокси здесь ни при чём")
     if d_ws and not d_ws.get("ok"):
         out.append(f"LiveKit напрямую: WebSocket на /rtc не установлен ({why(d_ws)}) — это ответ самого LiveKit (токен, ключи, версия), прокси здесь ни при чём")
-    # Через публичный адрес виноват прокси только если напрямую тот же запрос проходит
-    lower_stage = p_ws.get("stage") if p_ws and not p_ws.get("ok") else None
-    if lower_stage in ("dns", "tcp", "tls", "auth"):      # причина названа точно — общий вывод «виноват прокси» тут не нужен
-        out.append(f"Публичный адрес звонков ({lower_stage.upper()}): {why(p_ws)}")
-        p_route = p_ws = None
     for r in lk.get("public_url_review", []):
         if r.get("level") == "warn":
             out.append("Адрес звонков: " + str(r.get("text")))
-    if p_route and not p_route.get("ok"):
-        out.append("Через публичный адрес маршрут /rtc/v1 недоступен (" + why(p_route) + ")"
-                   + (": напрямую LiveKit его отдаёт — проблема в прокси или в пути /livekit/" if d_route and d_route.get("ok") else ": напрямую тоже не работает — искать в LiveKit"))
-    if p_ws and not p_ws.get("ok"):
-        out.append("Через публичный адрес WebSocket на /rtc не установлен (" + why(p_ws) + ")"
-                   + (": напрямую LiveKit отвечает 101 — проблема в прокси (нужны proxy_http_version 1.1, Upgrade, Connection upgrade)" if d_ws and d_ws.get("ok") else ": напрямую тоже не работает — искать в LiveKit, а не в прокси"))
     if lk.get("rtc_tcp", {}).get("ok") is False:
         out.append("RTC TCP-порт недоступен")
     if not rep.get("asr", {}).get("ready"):

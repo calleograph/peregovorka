@@ -62,3 +62,9 @@ describe("failStage", () => {
     expect(failStage(new Error("что-то странное"))).toBe("unknown");
   });
 });
+
+it("частные адреса не уходят в запросах, внешние остаются", () => {
+  const ip = (...n: number[]) => n.join(".");
+  for (const a of [ip(10, 1, 2, 3), ip(192, 168, 0, 5), ip(172, 20, 0, 2), ip(169, 254, 1, 1), ip(100, 64, 1, 1)]) expect(redactSecrets(`udp ${a}:50000`)).toBe("udp частный-адрес:50000");
+  for (const a of ["192.0.2.2", ip(172, 32, 0, 1), ip(110, 1, 2, 3), ip(100, 63, 0, 1)]) expect(redactSecrets(`udp ${a}:17882`)).toBe(`udp ${a}:17882`);
+});

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # smoke-test.sh — сквозная проверка работающего экземпляра (не только Docker healthcheck) с итоговой таблицей.
-#   scripts/smoke-test.sh [--env FILE] [--login ЛОГИН] [--no-public]
+#   scripts/smoke-test.sh [--env FILE] [--login ЛОГИН] [--public]
 #
 # Проверяется: Frontend; Backend; PostgreSQL; Redis; LDAP/LDAPS (bind сервисной учётки); ASR (процесс, модель, тестовый
 # инференс на 1 с тишины); LiveKit HTTP; LiveKit: (а) маршрут /rtc/v1 существует (без параметров SDK LiveKit отвечает 400 «join_request is required» —
@@ -9,6 +9,7 @@
 # RTC TCP (подключение); RTC UDP (статус «configured»: наличие слушающего порта; доступность с клиентов проверить нельзя);
 # параметры ядра (UDP-буферы); TLS публичного URL (без -k: доверие к цепочке, имя хоста, срок, полнота цепочки);
 # тестовая комната (внутренняя сессия без реального пользователя).
+# Публичный адрес проверяется только с --public: обращения сервера к самому себе через внешний адрес отклоняет WAF.
 # С --login ЛОГИН: реальная аутентификация через AD (пароль без эха, нигде не сохраняется/не логируется).
 # Токены и пароли в вывод не попадают. Код возврата: 0 — ошибок нет (предупреждения допустимы); 1 — сбой самой системы (сервисы, БД, ASR, LiveKit, web);
 # 3 — система работает, но не прошли проверки ВНЕШНЕГО окружения: интеграции (каталог LDAP) и публичный адрес (прокси/WAF перед сервисом, сертификат).
@@ -16,12 +17,13 @@
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/verifylib.sh"
-LOGIN_USER=""; NO_PUBLIC=0
+LOGIN_USER=""; NO_PUBLIC=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_FILE="$2"; shift 2 ;;
     --login) LOGIN_USER="$2"; shift 2 ;;
-    --no-public) NO_PUBLIC=1; shift ;;
+    --public) NO_PUBLIC=0; shift ;;
+    --no-public) NO_PUBLIC=1; shift ;;      # прежний ключ: теперь так по умолчанию
     *) die "Неизвестный аргумент: $1" ;;
   esac
 done
@@ -128,7 +130,7 @@ if [ -n "$TOKEN" ]; then
   ws_upgrade_probe "${BASE}/livekit/rtc/v1${QV1}"; ws_route_verdict "$WS_CODE" proxy "${BASE}/livekit/rtc/v1${QV1}"; rec "LiveKit /rtc/v1: маршрут (через web)" "$WS_STATUS" "$WS_NOTE"
   ws_upgrade_probe "${BASE}/livekit/rtc${Q}"; ws_verdict "$WS_CODE" proxy; rec "LiveKit WebSocket /rtc (через web)" "$WS_STATUS" "$WS_NOTE"
   PUB="${LIVEKIT_PUBLIC_URL:-}"
-  if [ "$NO_PUBLIC" = 1 ] || [ -z "$PUB" ]; then rec "LiveKit WebSocket /rtc (публичный URL)" SKIP "не проверялся"
+  if [ "$NO_PUBLIC" = 1 ] || [ -z "$PUB" ]; then rec "LiveKit WebSocket /rtc (публичный URL)" SKIP "сервер к своему внешнему адресу не обращается (проверить: --public)"
   else
     purl="$(printf '%s' "$PUB" | sed -e 's#^wss://#https://#' -e 's#^ws://#http://#')"
     ws_upgrade_probe "${purl%/}/rtc/v1${QV1}" 8; ws_route_verdict "$WS_CODE" proxy "${purl%/}/rtc/v1${QV1}"; rec "LiveKit /rtc/v1: маршрут (публичный URL)" "$WS_STATUS" "${PUB}: $WS_NOTE"
@@ -138,8 +140,7 @@ else rec "LiveKit WebSocket" WARNING "не удалось получить те�
 TOKEN=""
 # RTC TCP / UDP
 if _listening tcp "${LIVEKIT_TCP_PORT:-0}"; then
-  if timeout 3 bash -c "exec 3<>/dev/tcp/${LIVEKIT_NODE_IP:-127.0.0.1}/${LIVEKIT_TCP_PORT}" 2>/dev/null; then rec "RTC TCP" OK "${LIVEKIT_NODE_IP:-127.0.0.1}:${LIVEKIT_TCP_PORT} принимает подключения"
-  else rec "RTC TCP" WARNING "порт слушается, но ${LIVEKIT_NODE_IP:-?}:${LIVEKIT_TCP_PORT} не отвечает с этого сервера (NAT/файрвол?) — проверьте с компьютера пользователя"; fi
+  rec "RTC TCP" OK "порт ${LIVEKIT_TCP_PORT} слушается; доступность проверяйте с компьютера пользователя"
 else rec "RTC TCP" FAIL "порт ${LIVEKIT_TCP_PORT:-?} не слушается"; fi
 if _listening udp "${LIVEKIT_UDP_PORT:-0}"; then rec "RTC UDP" configured "порт ${LIVEKIT_UDP_PORT} слушается на хосте; доступность UDP с клиентов автоматически проверить нельзя"
 else rec "RTC UDP" FAIL "порт ${LIVEKIT_UDP_PORT:-?} не слушается"; fi
@@ -148,7 +149,8 @@ kernel_tuning_check : kern_warn 2>/dev/null
 if [ -z "$kv" ]; then rec "Параметры ядра (UDP-буферы)" OK "рекомендации выполнены"; else rec "Параметры ядра (UDP-буферы)" WARNING "ниже рекомендаций (scripts/tune-kernel.sh покажет команды; sysctl на shared-host вручную)"; fi
 
 log "-- TLS --"
-tls_check "${APP_PUBLIC_URL:-}"; rec "TLS (публичный URL)" "$TLS_STATUS" "$TLS_NOTE"
+if [ "$NO_PUBLIC" = 1 ]; then rec "TLS (публичный URL)" SKIP "сертификат проверяет браузер (проверить с сервера: --public)"
+else tls_check "${APP_PUBLIC_URL:-}"; rec "TLS (публичный URL)" "$TLS_STATUS" "$TLS_NOTE"; fi
 
 log "-- тестовая комната (внутренняя сессия без реального пользователя) --"
 SMOKE="$(bexec "

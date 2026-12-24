@@ -100,59 +100,45 @@ def test_mail_policy_link_base_accepts_a_domain_and_refuses_a_path():
             MailPolicySettings(link_base=bad)
 
 
-def test_403_from_a_waf_in_front_of_the_public_address_is_named_as_such(monkeypatch):
-    """Стенд в DMZ: обращение сервера к собственному внешнему адресу отклоняет WAF (HTTP 403). Сообщение указывает на WAF, а не на «не отвечает»."""
-    import httpx
-    from types import SimpleNamespace
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(sc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda req: httpx.Response(403)), **kw))
-    app = SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(app_public_url="https://meet.example.org")))
-    (r,) = asyncio.run(sc.check_public_url(app, None, {}))
-    assert r["status"] == "warn" and "сертификат принят" in r["detail"] and "WAF" in r["detail"]
-
-    ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": {"ok": False, "status": 403, "stage": "ws", "hint": "доступ запрещён"}}}
-    items = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}
-    assert items["livekit"]["status"] == "ok"
-    assert items["livekit_public"]["status"] == "warn" and "WAF" in items["livekit_public"]["detail"] and "пробную встречу" in items["livekit_public"]["detail"]
-    ctx["lk"]["rtc_ws_internal"]["ok"] = False                  # сам LiveKit не отвечает — причина не в WAF
-    pub = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]
-    assert pub["status"] == "fail" and "WAF" not in pub["detail"]
-
-
-def test_server_blocked_from_its_own_address_is_ok_when_people_reach_it(monkeypatch):
-    """WAF пускает к внешнему адресу всех, кроме самого сервера. Сбоя нет, если адрес работает у людей: администратор открыл проверку по этому адресу,
-    участники подключались к звонкам. Без таких доказательств — «внимание» с понятным следующим шагом, а не «сбой»."""
+def test_the_server_never_calls_its_own_external_address(monkeypatch):
+    """Обращения сервера к своему внешнему адресу отклоняет WAF. Адрес подтверждают браузер администратора и подключения людей к звонкам."""
     import datetime
-
     import httpx
     from types import SimpleNamespace
 
-    real = httpx.AsyncClient
+    from app.services import diagnostics
+
+    def forbidden(*a, **kw):
+        raise AssertionError("сервер обратился к сети")
+    monkeypatch.setattr(httpx.AsyncClient, "send", forbidden)
     app = SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(app_public_url="https://meet.example.org")))
-    def no_loop(req):                                         # как настоящий httpx: исходная причина — в __cause__
-        try:
-            raise TimeoutError("timed out")
-        except TimeoutError as exc:
-            raise httpx.ConnectTimeout("timed out", request=req) from exc
+    (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://MEET.example.org:443"}))
+    assert r["status"] == "ok" and "в вашем браузере" in r["detail"]
+    (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://192.0.2.10"}))      # открыто по IP: браузер этот адрес не проверял
+    assert r["status"] == "warn" and "Откройте администрирование по адресу https://meet.example.org" in r["detail"]
 
-    for answer in (lambda req: httpx.Response(403), no_loop):
-        monkeypatch.setattr(sc.httpx, "AsyncClient", lambda answer=answer, **kw: real(transport=httpx.MockTransport(answer), **kw))
-        (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://MEET.example.org:443"}))
-        assert r["status"] == "ok" and "в вашем браузере" in r["detail"], r
-        (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://192.0.2.10"}))      # открыто по IP: браузер этот адрес не проверял
-        assert r["status"] == "warn" and "Откройте администрирование по адресу https://meet.example.org" in r["detail"], r
-    monkeypatch.setattr(sc.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(lambda req: httpx.Response(502)), **kw))
-    (r,) = asyncio.run(sc.check_public_url(app, None, {"origin": "https://meet.example.org"}))
-    assert r["status"] == "warn", "502 от прокси — не особенность сети, а сбой: браузер администратора его не отменяет"
+    ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "public_url_review": []}}
+    pub = lambda c: {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, c))}["livekit_public"]          # noqa: E731
+    assert pub(ctx)["status"] == "warn" and "пробную встречу" in pub(ctx)["detail"]
+    ctx["last_call"] = sc.utcnow() - datetime.timedelta(hours=3)
+    assert pub(ctx)["status"] == "ok" and "3 ч назад" in pub(ctx)["detail"]
 
-    hour_ago = sc.utcnow() - datetime.timedelta(hours=3)
-    for pub in ({"ok": False, "status": 403, "stage": "auth"}, {"ok": False, "status": None, "stage": "tcp", "hint": "нет ответа"}):
-        ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": pub}, "last_call": hour_ago}
-        item = {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]
-        assert item["status"] == "ok" and "3 ч назад" in item["detail"], item
-    ctx = {"lk": {"rtc_ws_internal": {"ok": True}, "rtc_ws_public": {"ok": False, "stage": "tls", "hint": "сертификат истёк"}}, "last_call": hour_ago}
-    assert {i["id"]: i for i in asyncio.run(sc.check_livekit(app, None, ctx))}["livekit_public"]["status"] == "fail", "сертификат — не особенность сети"
+    asked: list[str] = []
+
+    async def ws(url, **kw):
+        asked.append(url)
+        return {"ok": True, "status": 101}
+
+    async def conn(host, port):
+        asked.append(f"{host}:{port}")
+        raise OSError
+    monkeypatch.setattr(diagnostics, "ws_handshake", ws)
+    monkeypatch.setattr(diagnostics.asyncio, "open_connection", conn)
+    from app.config import Settings
+    out = asyncio.run(diagnostics.livekit_checks(Settings(app_public_url="https://meet.example.org", livekit_public_url="wss://meet.example.org/livekit", livekit_internal_url="ws://livekit:7880",
+                                                          livekit_api_key="k", livekit_api_secret="s" * 40, livekit_node_ip="192.0.2.10", livekit_rtc_tcp_port=17881)))
+    assert "livekit:17881" in asked and len(asked) >= 3 and not any("meet.example.org" in a or "192.0.2.10" in a for a in asked), asked
+    assert out["rtc_ws_internal"]["ok"]
 
 
 def test_the_check_counts_calls_of_the_last_week_and_the_page_address(client):

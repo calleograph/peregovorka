@@ -21,7 +21,6 @@ import shutil
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
-import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,8 +37,6 @@ REDIS_KEY = "setup:last_check"
 CHECK_TIMEOUT_S = 30.0
 DISK_WARN_BYTES, DISK_FAIL_BYTES = 5 * 1024**3, 1024**3
 CALL_EVIDENCE_DAYS = 7          # подключения участников за этот срок доказывают, что внешний адрес звонков работает у людей
-SELF_BLOCKED = ("С самого сервера проверить внешний адрес нельзя: сеть организации не пускает сервер к собственному внешнему адресу "
-                "(WAF или прокси отклоняет такие обращения, либо в сети нет «петли»). Людям это не мешает.")
 
 
 def item(id_: str, title: str, status: str, detail: str, page: str) -> dict:
@@ -104,13 +101,10 @@ async def last_call(db: AsyncSession) -> datetime.datetime | None:
 
 
 async def check_public_url(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
-    """Публичный адрес приложения: HTTPS (иначе браузер не даст микрофон) и доверие к сертификату — по ответу самого сервера.
-    Если сервер к собственному внешнему адресу не пускают, достаточно того, что администратор открыл проверку в браузере по этому адресу."""
+    """Публичный адрес приложения: HTTPS (иначе браузер не даст микрофон) и доверие к сертификату — по браузеру администратора.
+    Сервер к собственному внешнему адресу не обращается: такие запросы отклоняет WAF."""
     url = app.state.settings.app_public_url
     in_browser = bool(ctx.get("origin")) and normalize_origin(ctx["origin"]) == normalize_origin(url)
-    seen = f"{url}: адрес открывается в вашем браузере — вы проверяете сервер через него. "
-    open_here = f" Откройте администрирование по адресу {url} и нажмите «Проверить повторно»: проверка засчитает ваш браузер."
-
     parts = urlsplit(url)
     local = (parts.hostname or "") in ("localhost", "127.0.0.1", "::1")
     if parts.scheme != "https" and not local:
@@ -121,24 +115,10 @@ async def check_public_url(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
     if _host_is_ip(parts.hostname):
         return [item("public_url", "Публичный адрес и TLS", WARN, f"APP_PUBLIC_URL ({url}) — IP-адрес: ссылки в письмах и приглашениях будут с IP, а браузер покажет ошибку сертификата. "
                      "Задайте в APP_PUBLIC_URL DNS-имя сервера (IP оставьте в ALLOWED_ORIGINS, если нужен вход и по нему) и перезапустите службы", "system")]
-    try:
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as c:
-            r = await c.get(url.rstrip("/") + "/api/v1/health/live")
-        if r.status_code == 403:
-            if in_browser:
-                return [item("public_url", "Публичный адрес и TLS", OK, seen + "Сертификат принят и сервером. Запрос с самого сервера отклонён (HTTP 403): "
-                             "WAF или прокси не пускает сервер к собственному внешнему адресу, людям это не мешает.", "system")]
-            return [item("public_url", "Публичный адрес и TLS", WARN, f"{url}: сертификат принят, но запрос с самого сервера к /api/v1/health/live отклонён (HTTP 403). "
-                         "Так отвечает WAF или прокси перед приложением на обращения сервера к собственному внешнему адресу." + open_here, "system")]
-        if r.status_code == 200:
-            return [item("public_url", "Публичный адрес и TLS", OK, f"{url} отвечает, сертификат принят сервером (проверка с самого сервера)", "system")]
-        return [item("public_url", "Публичный адрес и TLS", WARN, f"{url} ответил HTTP {r.status_code}: проверьте прокси и nginx", "system")]
-    except Exception as exc:  # noqa: BLE001
-        stage, why = diagnostics.classify_failure(exc, None)
-        if in_browser and stage in ("tcp", "dns"):                # сеть, а не сертификат: в сети нет «петли» или чужой DNS у сервера
-            return [item("public_url", "Публичный адрес и TLS", OK, seen + f"С самого сервера адрес не открылся ({stage.upper()}): {why}. " + SELF_BLOCKED, "system")]
-        return [item("public_url", "Публичный адрес и TLS", WARN, f"С самого сервера адрес не открылся ({stage.upper()}): {why}. Проверка идёт с сервера, "
-                     "а не с устройства пользователя: с устройства убедитесь отдельно." + (open_here if stage in ("tcp", "dns") else ""), "system")]
+    if in_browser:
+        return [item("public_url", "Публичный адрес и TLS", OK, f"{url}: адрес открывается в вашем браузере, сертификат принят", "system")]
+    return [item("public_url", "Публичный адрес и TLS", WARN, f"Откройте администрирование по адресу {url} и нажмите «Проверить повторно»: адрес проверяется вашим браузером, "
+                 "сам сервер к своему внешнему адресу не обращается", "system")]
 
 
 async def check_livekit(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
@@ -149,26 +129,15 @@ async def check_livekit(app, db: AsyncSession, ctx: Ctx) -> list[dict]:
     internal = lk.get("rtc_ws_internal") or {}
     out.append(item("livekit", "Звонки: сервер LiveKit", OK if internal.get("ok") else FAIL,
                     "WebSocket сервера звонков отвечает" if internal.get("ok") else str(internal.get("hint") or internal.get("error") or "сервер не ответил"), "system"))
-    pub = lk.get("rtc_ws_public")
-    review = [r for r in lk.get("public_url_review", []) if r.get("level") == "warn"]
-    if pub is None:
-        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", FAIL, "Публичный адрес LiveKit (LIVEKIT_PUBLIC_URL) не задан", "system"))
-    elif not pub.get("ok") and internal.get("ok") and (pub.get("status") == 403 or pub.get("stage") in ("tcp", "dns")):
-        # сам LiveKit работает, а с сервера внешний адрес недоступен: решают подключения людей, а не запрос сервера к самому себе
-        why = "ответил HTTP 403 (WAF или прокси)" if pub.get("status") == 403 else f"недоступен ({pub.get('hint') or pub.get('error') or 'сеть'})"
-        if ctx.get("last_call"):
-            out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", OK, f"Участники подключаются к звонкам через внешний адрес: последнее подключение — "
-                            f"{_ago(ctx['last_call'])}. С самого сервера внешний адрес {why}: сеть не пускает сервер к собственному внешнему адресу, людям это не мешает.", "system"))
-        else:
-            out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", WARN, f"С самого сервера внешний адрес LiveKit {why}, а сам LiveKit подключение принимает. "
-                            "Так бывает, когда сеть не пускает сервер к собственному внешнему адресу. Проведите пробную встречу с компьютера сотрудника: "
-                            "после первого подключения к звонку пункт станет зелёным. Если люди не могут подключиться, проверьте правила WAF или прокси для /livekit/rtc (WebSocket).", "system"))
-    elif not pub.get("ok"):
-        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", FAIL, f"[{str(pub.get('stage') or 'ws').upper()}] {pub.get('hint') or pub.get('error') or 'не отвечает'}", "system"))
-    elif review:
-        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", WARN, " ".join(str(r["text"]) for r in review), "system"))
+    review = lk.get("public_url_review", [])
+    warn = " ".join(str(r["text"]) for r in review if r.get("level") == "warn")
+    if warn:
+        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", WARN, warn, "system"))
+    elif ctx.get("last_call"):
+        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", OK, f"Участники подключаются к звонкам: последнее подключение — {_ago(ctx['last_call'])}", "system"))
     else:
-        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", OK, "Публичный адрес принимает WebSocket (проверка с сервера; устройства пользователей проверьте отдельно)", "system"))
+        out.append(item("livekit_public", "Звонки: публичный адрес LiveKit", WARN, "Подключений к звонкам за последнюю неделю не было. Проведите пробную встречу с компьютера сотрудника: "
+                        "после первого подключения пункт станет зелёным. Если люди не могут подключиться, проверьте правила WAF или прокси для /livekit/rtc (WebSocket).", "system"))
     tcp = lk.get("rtc_tcp") or {}
     if tcp.get("ok") is False:
         out.append(item("rtc_ports", "Медиапорты (TCP/UDP)", FAIL, f"TCP-порт {tcp.get('port')} недоступен ({tcp.get('error') or 'нет соединения'}): без него звук и видео не пойдут, если UDP закрыт", "system"))

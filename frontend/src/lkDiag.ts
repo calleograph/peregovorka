@@ -4,12 +4,17 @@
 // Токен доступа и join_request живут только в запросе браузера к серверу; в наши журналы, события и текст ошибок они не попадают:
 // всё, что уходит на сервер или показывается, проходит redactSecrets().
 
-/** Удаляет токены и длинные служебные значения из текста (URL с access_token/join_request, JWT, Bearer) и укорачивает результат. */
+/** Частные адреса компьютера и сервера не уходят в запросах: внешний WAF принимает их за попытку обратиться во внутреннюю сеть. */
+export const maskPrivate = (t: string): string =>
+  t.replace(/(?<![\d.])(?:10(?:\.\d{1,3}){3}|(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d{1,3}){2})(?![\d.])/g, "частный-адрес");
+
+/** Удаляет токены, частные адреса и длинные служебные значения из текста (URL с access_token/join_request, JWT, Bearer) и укорачивает результат. */
 export function redactSecrets(text: unknown, max = 400): string {
   let t = String(text ?? "");
   t = t.replace(/(access_token|token|join_request|authorization|auth)=([^&\s"'<>]*)/gi, (_m, k: string, v: string) => `${k}=<скрыто, ${v.length} симв.>`);
   t = t.replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, "<jwt скрыт>");
   t = t.replace(/Bearer\s+\S+/gi, "Bearer <скрыто>");
+  t = maskPrivate(t);
   return t.length > max ? `${t.slice(0, max)}… (+${t.length - max} симв.)` : t;
 }
 
@@ -84,7 +89,7 @@ export async function describeConnection(room: unknown): Promise<Partial<Connect
       const l = byId.get(pair.localCandidateId as string), r = byId.get(pair.remoteCandidateId as string);
       const fmt = (c?: Record<string, unknown>) => (c ? `${c.candidateType ?? "?"} ${c.address ?? c.ip ?? "?"}:${c.port ?? "?"}` : undefined);
       out.transport = String(l?.protocol ?? r?.protocol ?? "");
-      out.local = fmt(l); out.remote = fmt(r);
+      out.local = fmt(l) && maskPrivate(fmt(l)!); out.remote = fmt(r) && maskPrivate(fmt(r)!);
       const rtt = pair.currentRoundTripTime;
       out.rtt_ms = typeof rtt === "number" ? Math.round(rtt * 1000) : null;
     }

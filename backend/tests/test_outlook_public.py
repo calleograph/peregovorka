@@ -95,8 +95,11 @@ def test_waf_blocking_the_server_from_its_own_address_is_not_a_failure(tmp_path,
     проверяются внутри Docker, а у обоих пунктов есть адрес для проверки из браузера рабочего места."""
     from .conftest import make_settings, running_app
 
+    asked: list[str] = []
+
     def net(req: httpx.Request) -> httpx.Response:
         if req.url.host == "meet.example.org":
+            asked.append(str(req.url))
             return httpx.Response(403, text="Forbidden by policy")
         return httpx.Response(200, json={}) if req.url.path.startswith("/api/") else httpx.Response(200, text="ok")
 
@@ -104,8 +107,9 @@ def test_waf_blocking_the_server_from_its_own_address_is_not_a_failure(tmp_path,
         login(c, "root")
         assert c.put("/api/v1/admin/settings/outlook", json={"enabled": True}).status_code == 200
         checks = {x["key"]: x for x in c.get("/api/v1/admin/outlook/status").json()["checks"]}
+        assert asked == [], "сервер не обращается к собственному внешнему адресу"
         assert checks["api_internal"]["ok"] is True
-        assert checks["api"]["ok"] is None and "WAF" in checks["api"]["message"]
+        assert checks["api"]["ok"] is None and "из вашего браузера" in checks["api"]["message"]
         assert checks["api"]["client_check"] == "https://meet.example.org/api/v1/outlook/config"
         assert checks["files"]["ok"] is True and "внутри Docker" in checks["files"]["message"]
         assert checks["files"]["client_check"] == "https://meet.example.org/outlook/taskpane.html"

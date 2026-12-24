@@ -127,21 +127,15 @@ async def test_rtc_v1_400_without_join_request_is_rechecked_with_invalid_token()
 def _lk(**kw):
     ok = {"ok": True, "status": 101}
     bad = {"ok": False, "status": 400, "hint": "HTTP 400: boom", "body": "boom"}
-    base = {"rtc_v1_internal": ok, "rtc_ws_internal": ok, "rtc_v1_public": ok, "rtc_ws_public": ok}
+    base = {"rtc_v1_internal": ok, "rtc_ws_internal": ok}
     base.update({k: (bad if v == "bad" else ok) for k, v in kw.items()})
     return {"checks": {"livekit": base}, "asr": {"ready": True}, "kernel": {"ok": True}}
 
 
-def test_verdict_tells_livekit_failures_from_proxy_failures():
+def test_verdict_names_livekit_failures():
     assert diagnostics.verdict(_lk()) == []
-    only_proxy = diagnostics.verdict(_lk(rtc_ws_public="bad"))
-    assert len(only_proxy) == 1 and "проблема в прокси" in only_proxy[0] and "напрямую LiveKit отвечает 101" in only_proxy[0]
-    both = diagnostics.verdict(_lk(rtc_ws_public="bad", rtc_ws_internal="bad"))
-    assert any("ответ самого LiveKit" in v and "прокси здесь ни при чём" in v for v in both)
-    assert any("искать в LiveKit, а не в прокси" in v for v in both), "тот же сбой напрямую — прокси не виноват"
-    assert not any("проблема в прокси" in v for v in both)
-    route_proxy = diagnostics.verdict(_lk(rtc_v1_public="bad"))
-    assert len(route_proxy) == 1 and "проблема в прокси или в пути /livekit/" in route_proxy[0]
+    broken = diagnostics.verdict(_lk(rtc_ws_internal="bad", rtc_v1_internal="bad"))
+    assert len(broken) == 2 and all("ответ самого LiveKit" in v and "прокси здесь ни при чём" in v for v in broken)
 
 
 # ------------------------------------------------------------------------------ отчёт для админа

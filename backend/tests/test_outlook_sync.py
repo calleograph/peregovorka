@@ -285,7 +285,7 @@ def test_status_with_https_url_uses_fake_transport(tmp_path, directory):
         c.put("/api/v1/admin/settings/outlook", json={"enabled": True})
         st = c.get("/api/v1/admin/outlook/status").json()
         by = {x["key"]: x for x in st["checks"]}
-        assert by["url"]["ok"] is True and by["api"]["ok"] is True and by["files"]["ok"] is False and "icon-64.png" in by["files"]["message"] and by["manifest"]["ok"] is True
+        assert by["url"]["ok"] is True and by["api"]["ok"] is None and by["files"]["ok"] is False and "icon-64.png" in by["files"]["message"] and by["manifest"]["ok"] is True
 
 
 def test_status_tls_mode_proxy_is_detected_without_local_certificate(tmp_path, directory):

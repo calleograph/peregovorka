@@ -8,7 +8,6 @@ import asyncio
 import json
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,7 +21,6 @@ from ..models import Meeting, Room
 from ..services import outlook as ol
 from ..services import ews_auth
 from ..services import outlook_diag as od
-from ..services import tls_chain
 from ..services import outlook_sync as osync
 from ..services.audit import write_audit
 from ..services.outlook_package import build_package
@@ -104,7 +102,6 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
             f"{topo['label']}{' (определено автоматически)' if topo['auto'] and not topo['needs_choice'] else ''}." + (" Признаки: " + "; ".join(topo["evidence"]) + "." if topo["evidence"] else "")
             + (" Выберите схему вручную в настройках («Где завершается HTTPS»)." if topo["needs_choice"] else ""))
         checks[-1]["topology"] = topo
-        verify = tls_chain.system_context(st.settings.check_ca or None)
 
         async def tls_probe() -> dict:
             if transport:
@@ -112,9 +109,9 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
             return await od.tls_snapshot(request.app, base, fetch_aia=True, force=True, extra_ca=st.settings.check_ca)
 
         # пробы независимы (сеть, без общей сессии базы): параллельно — время ответа по самой долгой, а не по сумме
-        tls_res, internal, web, pub = await asyncio.gather(
-            tls_probe(), _internal_api(request), od.probe_json("http://web:8080/api/v1/outlook/config", transport=transport, timeout=3.0),
-            od.probe_json(f"{base}/api/v1/outlook/config", transport=transport, verify=verify))
+        # HTTP-запросов к собственному внешнему адресу сервер не делает (их отклоняет WAF): API и файлы проверяются внутри Docker, внешний адрес — браузером администратора
+        tls_res, internal, web = await asyncio.gather(
+            tls_probe(), _internal_api(request), od.probe_json("http://web:8080/api/v1/outlook/config", transport=transport, timeout=3.0))
         reach = tls_res["state"] == "unreachable"
         add("tls", "Внешняя проверка с сервера недоступна" if reach else "Сертификат HTTPS", tls_res["ok"], tls_res["message"])
         checks[-1]["tls"] = {**od.public_tls_view(tls_res), "mode": topo["mode"], "client_check_url": f"{base}/api/v1/outlook/config",
@@ -123,31 +120,20 @@ async def status(request: Request, su: SessionUser = Depends(require_admin), db:
         add("api_internal", "API внутри приложения", internal["ok"], internal["message"])
         if web["code"] not in ("dns", "skip", "network", "timeout", "refused"):
             add("api_web", "API через web-контейнер", web["ok"], "Маршрут web → backend внутри Docker: " + web["message"])
-        # WAF или прокси отклоняет обращения сервера к собственному внешнему адресу (HTTP 403), а приложение работает: решает проверка из браузера
-        self_blocked = pub["code"] == "forbidden" and internal["ok"] is True
-        if self_blocked:
-            add("api", "API надстройки (публичный адрес)", None, "С самого сервера запрос к внешнему адресу отклонён (HTTP 403): так WAF или прокси отвечает "
-                "на обращения сервера к самому себе, а приложение работает (см. «API внутри приложения»). Для рабочих мест решает проверка из браузера.")
-            checks[-1]["client_check"] = f"{base}/api/v1/outlook/config"
-        elif pub["ok"] is not None or pub["code"] == "forbidden":
-            add("api", "API надстройки (публичный адрес)", pub["ok"], pub["message"])
-        else:
-            inside_ok = internal["ok"] is True
-            add("api", "API надстройки (публичный адрес)", None, pub["message"] + (" Приложение при этом работает (см. «API внутри приложения») — это особенность внутренней маршрутизации, а не отказ надстройки: "
-                "доступность клиентам проверьте кнопкой «Проверить с этого компьютера»." if inside_ok else ""))
+        add("api", "API надстройки (публичный адрес)", None, "Проверяется из вашего браузера: сервер к своему внешнему адресу не обращается.")
+        checks[-1]["client_check"] = f"{base}/api/v1/outlook/config"
         bad: list[str] = []
-        unreachable_files = self_blocked or pub["code"] in ("dns", "refused", "timeout", "network", "tls_untrusted")
-        files_base = base if not unreachable_files else "http://web:8080"
+        files_base = "http://web:8080"
         try:
-            async with httpx.AsyncClient(transport=transport, verify=verify, timeout=httpx.Timeout(8.0, connect=5.0), follow_redirects=False) as c:
+            async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(8.0, connect=5.0), follow_redirects=False) as c:
                 for path in ASSETS:
                     rr = await c.get(files_base + path)
                     if rr.status_code != 200:
                         bad.append(f"{path}: HTTP {rr.status_code}")
                 local = await _officejs_local(c, files_base)
-            add("files", "Файлы надстройки", not bad if not bad else False, ("Страницы и значки надстройки доступны" + (" (проверено внутри Docker: публичный адрес с сервера недоступен)." if unreachable_files else " по адресу сервера."))
+            add("files", "Файлы надстройки", not bad if not bad else False, "Страницы и значки надстройки доступны (проверено внутри Docker)."
                 if not bad else "Недоступны: " + "; ".join(bad) + ". Проверьте обратный прокси (путь /outlook/).")
-            if unreachable_files and not bad:
+            if not bad:
                 checks[-1]["client_check"] = f"{base}{ASSETS[0]}"
             add("officejs", "Библиотека Microsoft Office.js", *_officejs_verdict(cfg.officejs_source, local))
         except httpx.HTTPError as exc:

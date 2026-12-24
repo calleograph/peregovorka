@@ -229,14 +229,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         except OSError:
             continue
     p = mn.plan(env, probe)
-    hp = None
-    if p["mode"] != "lan" and p["public_ip"] and p["ports"]["tcp"]:
-        try:
-            with socket.create_connection((p["public_ip"], int(p["ports"]["tcp"])), timeout=3):
-                hp = {"ok": True}
-        except OSError as e:
-            hp = {"ok": False, "error": e.strerror or str(e)}
-    d = mn.diagnose(env, probe=probe, hops=hops, hairpin=hp)
+    # к собственному внешнему адресу не подключаемся: такие обращения отклоняет WAF
+    d = mn.diagnose(env, probe=probe, hops=hops)
     if not a.network_only:
         d["checks"] = d["checks"][:1] + host_checks(env, p) + d["checks"][1:]
     if a.json:

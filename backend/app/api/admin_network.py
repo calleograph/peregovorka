@@ -164,8 +164,8 @@ async def probe(request: Request, su: SessionUser = Depends(require_admin), db: 
     res = await current(request, db)
     s = request.app.state.settings
     targets: list[tuple[str, str, int, str]] = []
-    if res["node_ip"] and s.livekit_rtc_tcp_port:
-        targets.append(("rtc-tcp", res["node_ip"], int(s.livekit_rtc_tcp_port), "LiveKit TCP по адресу LIVEKIT_NODE_IP (путь с сервера до своего адреса)"))
+    if s.livekit_rtc_tcp_port:
+        targets.append(("rtc-tcp", urlsplit(s.livekit_http_url).hostname, int(s.livekit_rtc_tcp_port), "LiveKit TCP внутри сети проекта"))
     lh = _hostport(s.livekit_internal_url, 7880)
     if lh:
         targets.append(("livekit-internal", lh[0], lh[1], "LiveKit внутри сети проекта"))

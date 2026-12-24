@@ -27,7 +27,7 @@ async def test_rtc_tcp_probe_closes_connection_and_reports_failure(monkeypatch, 
 
     report = (await diagnostics.livekit_checks(settings))["rtc_tcp"]
 
-    connect.assert_awaited_once_with("203.0.113.9", 7881)
+    connect.assert_awaited_once_with("livekit", 7881)
     assert report["ok"] is (failure is None)
     if failure:
         writer.close.assert_not_called()
@@ -127,12 +127,3 @@ def test_public_url_review(app, lk, warns, infos):
 def test_empty_or_malformed_public_url_is_reported():
     assert diagnostics.public_url_review(Settings(app_public_url="https://meet.example.org", livekit_public_url=""))[0]["level"] == "warn"
     assert diagnostics.public_url_review(Settings(app_public_url="https://meet.example.org", livekit_public_url="https://meet.example.org"))[0]["level"] == "warn"
-
-
-def test_verdict_names_the_tls_stage_instead_of_blaming_the_proxy():
-    ok = {"ok": True, "status": 101}
-    bad = {"ok": False, "stage": "tls", "hint": "самоподписанный сертификат: устройства ему не доверяют, и звонки не подключатся"}
-    rep = {"checks": {"livekit": {"rtc_v1_internal": ok, "rtc_ws_internal": ok, "rtc_v1_public": bad, "rtc_ws_public": bad,
-                                  "public_url_review": [{"level": "warn", "text": "Адрес задан IP-адресом при wss://"}]}}, "asr": {"ready": True}}
-    text = "\n".join(diagnostics.verdict(rep))
-    assert "TLS" in text and "самоподписанный" in text and "прокси" not in text.lower() and "IP-адресом" in text

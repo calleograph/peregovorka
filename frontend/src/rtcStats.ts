@@ -1,3 +1,4 @@
+import { maskPrivate } from "./lkDiag";
 /**
  * Разбор WebRTC-статистики (RTCStatsReport) в плоские метрики для панели диагностики и сервера.
  * Чистые функции: принимают итерируемый набор отчётов, поэтому полностью тестируются без браузера.
@@ -87,7 +88,7 @@ export function parsePath(report: Parameters<typeof entries>[0]): PathStats {
   const addr = (r?.address ?? r?.ip) as string | undefined, port = r?.port as number | undefined;
   const avail = num(pair.availableOutgoingBitrate);
   return { ...(avail !== undefined ? { availOutKbps: Math.round(avail / 1000) } : {}), localType: lt, remoteType: rt, protocol: pr, candidate: lt || pr ? `${pr ?? "?"}/${lt ?? "?"}→${rt ?? "?"}` : undefined, rttMs: ms(pair.currentRoundTripTime),
-    ...(addr && port ? { remote: `${pr ?? "?"} ${addr}:${port}` } : {}) };
+    ...(addr && port ? { remote: maskPrivate(`${pr ?? "?"} ${addr}:${port}`) } : {}) };
 }
 
 /** Битрейт по приращению счётчика байт между вызовами (ключ — поток). */

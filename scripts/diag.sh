@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 # diag.sh — безопасный диагностический пакет (bundle) для разбора проблем без «ручного» сбора по docker/sysctl/DevTools.
-#   scripts/diag.sh [--out DIR] [--tail N] [--env FILE] [--no-public]
+#   scripts/diag.sh [--out DIR] [--tail N] [--env FILE] [--public]
 # Только чтение: ничего не перезапускает и не меняет. Собирает: версии (приложение, commit, Docker, LiveKit/SDK), состояние
 # контейнеров, `docker compose config` и .env (ТОЛЬКО через маскирование), хвосты журналов сервисов, параметры хоста и ядра
 # (UDP-буферы), ресурсы (память и swap, диск и inode, размер каталогов данных, docker stats), состояние Docker, ответ API
-# локально и через публичный адрес (версия, commit), цепочку TLS публичного адреса, состояние обновлений, отчёт backend
-# (WebSocket /rtc/v1, RTC-порты, LDAP, БД, Redis, ASR, тайминги). --no-public — не обращаться к публичному адресу.
+# локально (версия, commit), состояние обновлений, отчёт backend
+# (WebSocket /rtc/v1, RTC-порты, LDAP, БД, Redis, ASR, тайминги). --public — ещё и ответ и цепочка TLS публичного адреса
+# (по умолчанию нет: обращения сервера к самому себе ловит WAF).
 # Содержимое встреч (стенограммы, чаты, записи, документы) не читается: только размеры каталогов. Пароли, токены, ключи,
 # access_token в URL, LDAP bind password и креды LiveKit заменяются на ***. В конце пакет ПРОВЕРЯЕТСЯ на утечки значений
 # секретов из .env: при находке архив не создаётся. Рядом с архивом — контрольная сумма SHA-256 для передачи поддержке.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/mask.sh"
-OUTDIR="$REPO_ROOT/diagnostics"; TAIL=500; PUBLIC=1
+OUTDIR="$REPO_ROOT/diagnostics"; TAIL=500; PUBLIC=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_FILE="$2"; shift 2 ;;
     --out) OUTDIR="$2"; shift 2 ;;
     --tail) TAIL="$2"; shift 2 ;;
+    --public) PUBLIC=1; shift ;;
     --no-public) PUBLIC=0; shift ;;
     *) die "Неизвестный аргумент: $1" ;;
   esac
@@ -112,7 +114,7 @@ for s in postgres redis livekit backend asr web livekit-sip livekit-egress media
       grep -E '^ *[0-9]+ s:|^ *i:|Verify return code' "$W/tls.txt" 2>/dev/null | head -12
       awk '/BEGIN CERTIFICATE/{p=1} p{print} /END CERTIFICATE/{exit}' "$W/tls.txt" 2>/dev/null | openssl x509 -noout -subject -enddate -ext subjectAltName 2>/dev/null || echo "сертификат не получен" ;;
     esac
-  else echo "публичная проверка пропущена (--no-public или APP_PUBLIC_URL не задан)"; fi
+  else echo "публичная проверка пропущена (включается ключом --public)"; fi
 } 2>&1 | mask_stream > "$B/network.txt"
 
 # отчёт backend: глубокая проверка (реальный WebSocket Upgrade на /rtc/v1, RTC TCP, LDAP, БД, Redis, ASR)
