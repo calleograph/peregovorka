@@ -51,6 +51,10 @@ class ClientIn(BaseModel):
             raise ValueError("Адреса и сети — в формате 192.0.2.10 или 192.0.2.0/24") from None
 
 
+class ClientPatch(ClientIn):
+    name: str = Field("", min_length=1, max_length=120)
+
+
 class KeyIn(BaseModel):
     label: str | None = Field(None, max_length=120)
     expires_in_days: int | None = Field(None, ge=1, le=3650, description="None — бессрочно")
@@ -116,13 +120,17 @@ async def create_client(request: Request, body: ClientIn, su: SessionUser = Depe
 
 
 @router.patch("/clients/{client_id}")
-async def update_client(client_id: uuid.UUID, request: Request, body: ClientIn, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+async def update_client(client_id: uuid.UUID, request: Request, body: ClientPatch, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """Меняются только присланные поля: пропущенный список комнат или адресов — не то же, что «без ограничения» (null)."""
     c = await _client(db, client_id)
-    if body.name.lower() != c.name.lower() and (await db.execute(select(func.count()).select_from(ApiClient).where(func.lower(ApiClient.name) == body.name.lower()))).scalar_one():
+    sent = body.model_dump(exclude_unset=True)
+    if "name" in sent and body.name.lower() != c.name.lower() and (await db.execute(select(func.count()).select_from(ApiClient).where(func.lower(ApiClient.name) == body.name.lower()))).scalar_one():
         raise HTTPException(status_code=409, detail="Учётная запись с таким названием уже есть")
     before = {"scopes": c.scopes, "rooms": c.rooms, "ip_allowlist": c.ip_allowlist, "enabled": c.enabled}
-    c.name, c.description, c.enabled, c.scopes = body.name, body.description, body.enabled, body.scopes
-    c.rooms, c.ip_allowlist = await _check_rooms(db, body.rooms), body.ip_allowlist
+    if "rooms" in sent:
+        sent["rooms"] = await _check_rooms(db, body.rooms)
+    for field, value in sent.items():
+        setattr(c, field, value)
     await _audit(request, db, su, "api_client.update", str(c.id), {"name": c.name, "before": before, "after": {"scopes": c.scopes, "rooms": c.rooms, "ip_allowlist": c.ip_allowlist, "enabled": c.enabled}})
     await db.commit()
     return _client_out(c)

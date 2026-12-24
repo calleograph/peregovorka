@@ -45,6 +45,11 @@ class WebhookIn(BaseModel):
         return sorted(set(v))
 
 
+class WebhookPatch(WebhookIn):
+    name: str = Field("", min_length=1, max_length=120)
+    url: str = Field("", min_length=1, max_length=500)
+
+
 class RotateIn(BaseModel):
     grace_hours: int = Field(24, ge=0, le=24 * 14, description="Сколько часов прежний секрет ещё подписывает события (получатель успевает перейти).")
 
@@ -106,11 +111,16 @@ async def create_webhook(request: Request, body: WebhookIn, su: SessionUser = De
 
 
 @router.patch("/webhooks/{endpoint_id}")
-async def update_webhook(endpoint_id: uuid.UUID, request: Request, body: WebhookIn, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+async def update_webhook(endpoint_id: uuid.UUID, request: Request, body: WebhookPatch, su: SessionUser = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """Меняются только присланные поля: пропущенный список комнат — не то же, что «все комнаты» (null)."""
     e = await _get(db, endpoint_id)
-    if body.url != e.url:
+    sent = body.model_dump(exclude_unset=True)
+    if "url" in sent and body.url != e.url:
         await _check_url(request, db, body.url)
-    e.name, e.url, e.events, e.rooms, e.enabled = body.name, body.url, body.events, await _check_rooms(db, body.rooms), body.enabled
+    if "rooms" in sent:
+        sent["rooms"] = await _check_rooms(db, body.rooms)
+    for field, value in sent.items():
+        setattr(e, field, value)
     await _audit(request, db, su, "webhook.update", e, {"events": e.events, "rooms": e.rooms, "enabled": e.enabled})
     await db.commit()
     return _out(e)
