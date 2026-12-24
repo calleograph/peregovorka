@@ -285,7 +285,7 @@ scripts/smoke-test.sh
 контейнеров, `docker compose down` чужих проектов, изменение Apache, PHP,
 PHP-FPM, Moodle, `sites-available/projects`, системного файрвола.
 
-При нехватке места `update.sh` выполняет `docker builder prune` и `docker image prune -f`. Это глобальные операции: они затрагивают кэш сборки и образы без тега всего сервера.
+При нехватке места `update.sh` выполняет `docker builder prune`. Это глобальная операция: она затрагивает кэш сборки всего сервера. Образы, в том числе образы прежних версий, не удаляются.
 
 Мастер `scripts/setup.sh` без `--auto` требует данные каталога (LDAPS-серверы, Base DN, служебная запись, группа администраторов, CA). Если каталога нет, используйте ручной порядок выше. Проверка `scripts/prereq.sh --check --profile shared-host` Docker и nginx не проверяет, их проверяет `preflight.sh`.
 
