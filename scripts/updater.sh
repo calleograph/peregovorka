@@ -404,7 +404,7 @@ handle_request() {
 # После обновления файл этого скрипта мог измениться (git merge): запущенный процесс помнит старый код, поэтому перезапускаем себя новой версией
 # (иначе новые исправления и проверки заработали бы только после перезапуска службы). Блокировка снимается перед exec.
 SELF_SUM=""
-self_sum() { sha256sum "${BASH_SOURCE[0]}" "$REPO_ROOT/scripts/lib/repairlib.sh" "$REPO_ROOT/scripts/lib/prereqlib.sh" "$REPO_ROOT/scripts/lib/complib.sh" "$REPO_ROOT/scripts/lib/vollib.sh" "$REPO_ROOT/scripts/lib/dockerrecovery.sh" 2>/dev/null | cut -d' ' -f1 | tr -d '\n'; }
+self_sum() { cat "${BASH_SOURCE[0]}" "$REPO_ROOT"/scripts/lib/*.sh 2>/dev/null | sha256sum | cut -d' ' -f1; }      # одна сумма на всё: helper.json показывает её начало
 reload_if_changed() {
   [ -n "$SELF_SUM" ] || return 0
   [ "$(self_sum)" = "$SELF_SUM" ] && return 0
@@ -432,7 +432,7 @@ cmd_run() {
   local last_check=0 last_scan=0 last_vol=0 now
   start_pulse
   STATE="idle"; write_status
-  resume_update
+  resume_update; reload_if_changed      # не удалось — код на диске снова прежний
   do_scan || true; auto_repair; last_scan="$(date +%s)"
   ( fresh_env; vol_reconcile ) || true; last_vol="$(date +%s)"             # после перезагрузки сервера: сетевой ресурс мог появиться позже, следующие проверки подхватят его
   while :; do

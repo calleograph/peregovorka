@@ -77,5 +77,5 @@ rst 0; t "автопродолжение: приложение не остана
 rst 1 0000; t "автопродолжение: код уже не той версии (откат) — новое обновление само не запускается" eq "$(ru)" ""
 rst; ol 'op_lock "восстановление"; sleep 5' & sleep 1
 t "автопродолжение: идёт другая операция — не запускается, попытка не тратится" bash -c '[ -z "$1" ] && [ ! -s "$2/state/update-in-progress" ]' _ "$(ru)" "$OL"; wait "$!"
-t "автопродолжение: проверяется при запуске помощника, до поиска проблем" bash -c 'sed -n "/^cmd_run()/,/^}/p" "$1/scripts/updater.sh" | grep -A1 "^  resume_update$" | grep -q do_scan' _ "$ROOT"
+t "автопродолжение: проверяется при запуске помощника, до поиска проблем" bash -c 'sed -n "/^cmd_run()/,/^}/p" "$1/scripts/updater.sh" | grep -A1 "^  resume_update; reload_if_changed" | grep -q do_scan' _ "$ROOT"
 unset FAKE_DB
