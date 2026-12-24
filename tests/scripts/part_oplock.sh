@@ -48,6 +48,7 @@ t "обрыв SSH (SIGHUP группе) посреди миграции: обн�
 
 oinit; : > "$OL/out"; ou MIG_SLEEP=3 & in_migration; sleep 0.5; kill -9 "$(upid)"; { wait "$!"; } 2>/dev/null; sleep 3.5
 t "обновление убито посреди миграции: приложение выключено, метка на месте, схема уже новая" bash -c '[ -e "$1/stopped" ] && [ -f "$2/upd-data/state/update-in-progress" ] && [ "$(cat "$3")" = 0002 ]' _ "$OL" "$TMP" "$FAKE_DB"
+t "обновление убито: в состоянии «идёт», а не прежнее «успешно»" grep -qx "update_status=in_progress" "$TMP/upd-data/state/last-update.state"
 ohelper() { # помощник, как после перезагрузки сервера; продолжение остановится раньше шага миграции: .env стенда не проходит Preflight
   env PATH="$OL/bin:$PATH" HEALTHY_DB=1 UPDATER_UNIT_DIR="$OL/units" UPDATER_PASS_ENV="OL UBIN FAKE_DB HEALTHY_DB UPD_POLL" UPD_POLL=0 \
     bash "$TMP/cl/scripts/updater.sh" run --env "$TMP/cl/.env" --interval 1 > "$OL/helper" 2>&1 &
