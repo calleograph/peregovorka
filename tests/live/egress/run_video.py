@@ -115,7 +115,7 @@ async def main():
             S.check("итог после остановки ≤ 30 с", time.time() - t_stop < 30, f"{time.time() - t_stop:.0f} с")
             row = (await api(R, "GET", f"/meetings/{mid}/media"))["j"]["mixes"][-1]
             files = subprocess.run(["find", REC, "-name", "video-*.mp4", "-newer", "/tmp/claude-1000/egress_marker"], capture_output=True, text=True).stdout.split("\n")
-            path = [f for f in files if f][-1]
+            path = max((f for f in files if f), key=os.path.getmtime)
             pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,width,height,r_frame_rate,bit_rate,sample_rate:format=duration,size,bit_rate", "-of", "json", path], capture_output=True, text=True)
             info = json.loads(pr.stdout)
             v = next(s for s in info["streams"] if s["codec_type"] == "video"); a = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)

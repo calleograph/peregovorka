@@ -129,4 +129,5 @@ async def main():
     print(f"\nИТОГО: {len([r for r in S.results if r[1]])} из {len(S.results)}")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

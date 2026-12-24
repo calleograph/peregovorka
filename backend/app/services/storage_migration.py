@@ -252,11 +252,11 @@ class StorageMigrations:
             raise MigrationError("Очистка доступна только после переноса и переключения.")
         if confirm.strip() != job.source_name:
             raise MigrationError("Для подтверждения введите название исходного хранилища.")
-        if (utcnow() - job.switched_at).total_seconds() < self.clean_grace_s:
-            raise MigrationError("Подождите несколько минут после переключения: уже идущие воспроизведения ещё читают файлы с исходного хранилища.")
         problem = await self._source_in_use(db, job)
         if problem:
             raise MigrationError(problem)
+        if (utcnow() - job.switched_at).total_seconds() < self.clean_grace_s:
+            raise MigrationError("Подождите несколько минут после переключения: уже идущие воспроизведения ещё читают файлы с исходного хранилища.")
         job.state = "cleaning"
         self._note(job, f"Очистка исходного хранилища подтверждена ({actor})")
         if self._audit is not None:
@@ -302,15 +302,19 @@ class StorageMigrations:
             job = next((j for j in jobs if (at := (j.switched or {}).get("clean_at")) and datetime.fromisoformat(at) <= now), None)
             if job is None or (await db.execute(select(StorageMigration.id).where(StorageMigration.state.in_(BUSY)).limit(1))).first():
                 return False
-            undo = job.state == "cancelled"
+            state, planned = job.state, job.switched["clean_at"]
+            undo = state == "cancelled"
             extra = job.target_id if undo else job.source_id
-            job.switched = {**job.switched, "clean_at": None, "undo": undo}
             try:
                 src, dst = [PrefixedStorage(await storage_call(self._files.build, await self._files.row(db, i)), "") for i in (job.source_id, job.target_id)]
                 await self._probe(src, dst)
                 down = None
             except (SettingsError, StorageError, Unavailable) as exc:
                 down = str(exc)
+            await db.refresh(job, with_for_update=True)       # пока проверялись хранилища, администратор мог нажать «Не удалять» или начать очистку сам
+            if job.state != state or job.switched.get("clean_at") != planned:
+                return False
+            job.switched = {**job.switched, "clean_at": None, "undo": undo}
             if await self._used_by(db, list(job.groups), extra):
                 self._note(job, "Автоматическая очистка отменена: хранилище используется для этих данных", "warn")
             elif down:                                    # старое хранилище после переезда часто выключают: задание не должно зависнуть в ожидании и мешать новым переносам

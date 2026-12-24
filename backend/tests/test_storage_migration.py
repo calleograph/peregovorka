@@ -584,3 +584,16 @@ def test_recording_deleted_during_the_move_leaves_no_copy_on_the_target(b, monke
     lost.unlink()
     b.run(("switched",))
     assert not (b.root_b / "Audio/gone.wav").exists() and (b.root_b / "Audio/lost.wav").exists() and (b.root_b / "Protocols/p.pdf").exists()
+
+
+def test_keep_pressed_while_the_storages_are_being_checked_wins(b, monkeypatch):
+    p = moved(b)
+    due(b)
+
+    async def slow(src, dst):
+        async with b.svc._sm() as db:
+            await b.svc.keep(db, uuid.UUID(b.id), "root")
+    monkeypatch.setattr(b.svc, "_probe", slow)
+    b.c.portal.call(b.svc.step)
+    j = b.job()
+    assert p.exists() and j["state"] == "switched" and j["clean_at"] is None
