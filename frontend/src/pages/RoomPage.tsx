@@ -3,7 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import MeetingClock from "../components/MeetingClock";
 import { useNavigate, useParams } from "react-router-dom";
 import { ConnectionQuality, ConnectionState, DisconnectReason, ExternalE2EEKeyProvider, LogLevel, Participant, Room as LkRoom, RoomEvent, Track, TrackEvent, createLocalAudioTrack, isE2EESupported, setLogLevel, type LocalAudioTrack, type LocalVideoTrack } from "livekit-client";
-import { describeConnection, describeProbe, failStage, probeSignal, redactSecrets, safeUrl, type FailStage, type SignalProbe } from "../lkDiag";
+import { describeConnection, describeProbe, failStage, probeSignal, safeUrl, type FailStage, type SignalProbe } from "../lkDiag";
 import { LiveDialog, showLiveQuestions, useLive } from "../components/LiveControl";
 import { api, ApiError, leaveOnUnload, renewClientId, type GuestJoinInfo, type HandInfo, type JoinInfo, type Room, type VideoState } from "../api";
 import Whiteboard from "../board/Whiteboard";
@@ -24,7 +24,7 @@ import RoundButton from "../components/room/RoundButton";
 import { ConfirmDialog } from "../components/Dialogs";
 import DevicePanel from "../components/DevicePanel";
 import TranscriptPanel from "../components/TranscriptPanel";
-import { FreezeDetector, JoinTimeline, RateMeter, metricsBody, publisherStats, newInstanceId, reportEvent, reportRoomPhase, reportScreenPhase, sampleRoom, type RoomPhase, type ScreenPhase, type Snapshot, type Stage } from "../diagnostics";
+import { FreezeDetector, JoinTimeline, RateMeter, metricsBody, publisherStats, newInstanceId, reportEvent, reportRoomPhase, reportScreenPhase, sampleRoom, type RoomPhase, type ScreenPhase, type Stage } from "../diagnostics";
 import { buildRoomOptions } from "../roomOptions";
 import { captureOptions, loadMicPrefs, saveMicPrefs, type MicPrefs } from "../micPrefs";
 import { MicGuard, type MicGuardState } from "../micGuard";
@@ -239,9 +239,6 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const [withAudio, setWithAudio] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [rejoin, setRejoin] = useState<{ attempt: number } | null>(null);
-  const [, setSocket] = useState<SocketStatus>({ state: "connecting", attempt: 0 });
-  const [, setSnapshot] = useState<Snapshot | null>(null);          // статистика уходит в журнал сервера; в комнате её не показываем — диагностика во «Встречи» администратора
-  const [, setLog] = useState<string[]>([]);
   const [tw, setTw] = useState(() => clamp(Number(lsGet("room.tw")) || TW_DEFAULT, TW_MIN, TW_MAX));
   // Широкое окно — запомненный выбор; узкое (≤1000 px) — панель выезжает поверх сцены, поэтому по умолчанию свёрнута и не наследует «развёрнуто» с широкого окна. Выбор в узком окне не запоминается.
   const [tCollapsed, setTCollapsed] = useState(() => { const v = lsGet("room.tcollapsed"); return window.innerWidth <= 1000 ? true : v === null ? false : v === "1"; });
@@ -264,8 +261,6 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   }, [stage]);                                                                                                             // eslint-disable-line react-hooks/exhaustive-deps
   const [redirectIn, setRedirectIn] = useState<number | null>(null);
   const [asrLost, setAsrLost] = useState(false);
-  const [, setRoomsCreated] = useState(0);
-  const [, setInstance] = useState("");
   const [micPrefs, setMicPrefs] = useState<MicPrefs>(() => loadMicPrefs());
   const qualityRef = useRef<QualityManager | null>(null);
   const e2eeWorkerRef = useRef<Worker | null>(null);
@@ -349,19 +344,14 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const asrWasReadyRef = useRef(false);
   const signalReachedRef = useRef(false);   // в текущей попытке сигнальное соединение (WebSocket) установилось — значит, дальше этап ICE
 
-  const dlog = useCallback((msg: string) => {
-    setLog((l) => [...l.slice(-79), `${new Date().toLocaleTimeString("ru-RU")}  ${redactSecrets(msg, 300)}`]);
-  }, []);
   const setErr = useCallback((k: CtlKey, msg?: string) => setCtlErr((e) => ({ ...e, [k]: msg })), []);
   /** Жизненный цикл Room: каждая фаза — в журнал комнаты и на сервер с идентификатором объекта (видно, создан ли НОВЫЙ Room). */
   const phase = useCallback((ph: RoomPhase, extra = "") => {
     reportRoomPhase(ph, instanceRef.current, meetingRef.current ?? undefined, extra);
-    dlog(`[${ph}] instance=${instanceRef.current}${extra ? ` ${extra}` : ""}`);
-  }, [dlog]);
+  }, []);
   const screenPhase = useCallback((ph: ScreenPhase, extra = "") => {
     reportScreenPhase(ph, instanceRef.current, meetingRef.current ?? undefined, extra);
-    dlog(`[${ph}]${extra ? ` ${extra}` : ""}`);
-  }, [dlog]);
+  }, []);
 
   const refreshNow = useCallback(() => {
     const r = roomRef.current;
@@ -397,10 +387,9 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
   const fail = useCallback((action: MediaAction, key: CtlKey, event: string, e: unknown, emit = true) => {
     const info = describeMediaError(e, action);
     if (!info.benign) setErr(key, info.message);
-    dlog(`${action}: ${info.reason}${info.benign ? " (отмена пользователем)" : ""} — ${String((e as Error)?.message ?? e).slice(0, 140)}`);
     if (emit && !info.benign) reportEvent(event, { meetingId: meetingRef.current ?? undefined, reason: info.reason, detail: String((e as Error)?.message ?? e) });
     return info;
-  }, [dlog, setErr]);
+  }, [setErr]);
 
   const stopScreenBookkeeping = useCallback((reason: ScreenStopReason) => {
     if (!screenIntendedRef.current) return;
@@ -411,9 +400,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     reportEvent("screen_track_unpublished", { meetingId: mid, reason });
     if (reason === "browser_stop") reportEvent("screen_share_ended_by_browser", { meetingId: mid, reason });
     else reportEvent("screen_share_stopped", { meetingId: mid, reason });
-    dlog(`экран остановлен: ${reason}`);
     if (reason !== "user_button") setErr("screen", SCREEN_STOP_TEXT[reason]);
-  }, [dlog, setErr]);
+  }, [setErr]);
 
   const disposePreparedMic = useCallback(() => {
     const prep = prepMicRef.current;
@@ -463,8 +451,8 @@ export default function RoomPage({ guest, selfName, roomIdOverride, roomInfo, ex
     setActiveMeeting(null);
     setRejoin(null);
     setParticipants([]);
-    await disconnect;
-    if (notify && mid) await releaseRoster(mid);
+    // выход не ждёт пропавшую сеть: запрос уйдёт или нет сам по себе, а человек уже вышел
+    await Promise.race([(async () => { await disconnect; if (notify && mid) await releaseRoster(mid); })(), new Promise((done) => window.setTimeout(done, 2000))]);
   }, [joinKey, releaseRoster, setMicWanted, screenCapture]);
 
   const onMeetingEnded = useCallback(() => {
@@ -791,8 +779,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
     const room = new LkRoom(opts);
     rc.bind(room);
     instanceRef.current = newInstanceId();
-    setInstance(instanceRef.current);
-    setRoomsCreated((n) => n + 1);
     playbackRef.current?.clear();
     void screenCapture.stop();
     const playback = new RemotePlayback(() => audioBox.current, (id) => isSilenced(id, localMutedRef.current, room.localParticipant.identity, soundOffRef.current));
@@ -818,7 +804,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
         refresh();
         if (pub.source === Track.Source.Microphone && pub.audioTrack) {
           tl.mark("micPublished");
-          dlog("микрофон опубликован");
           watchMic(room, pub.audioTrack);
         }
         if (pub.source === Track.Source.Camera) void qualityRef.current?.onCameraPublished();
@@ -826,9 +811,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
           screenIntendedRef.current = true;
           reportEvent("screen_track_published", { meetingId: meetingRef.current ?? undefined });
           screenPhase("SCREEN_PUBLISH_OK");
-          const ms = pub.track?.mediaStreamTrack;
-          const st = ms?.getSettings?.();
-          dlog(`экран опубликован ${st?.width ?? "?"}×${st?.height ?? "?"}@${Math.round(st?.frameRate ?? 0) || "?"} звук=${pub.track && room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio) ? "да" : "нет"}`);
         }
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub) => {
@@ -848,13 +830,11 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
       .on(RoomEvent.TrackSubscribed, (track, pub, participant) => {
         if (roomRef.current !== room || pub.track !== track) return;
         playback.subscribe(track, pub, participant.identity);
-        if (pub.source === Track.Source.ScreenShare) dlog("получен экран участника");
         refresh();
       })
       .on(RoomEvent.TrackUnsubscribed, (track, pub) => {
         if (roomRef.current !== room) return;
         if (track.kind === Track.Kind.Audio) playback.unsubscribe(pub.trackSid, track);
-        if (pub.source === Track.Source.ScreenShare) dlog("экран участника больше не приходит");
         refresh();
       })
       .on(RoomEvent.ActiveSpeakersChanged, refresh)
@@ -958,7 +938,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
     void playback.start(room).catch(() => undefined).then(() => { if (roomRef.current === room) setAudioBlocked(!room.canPlaybackAudio); });
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dlog, fail, isCurrentJoin, isCurrentRoom, phase, refresh, screenPhase, setErr, setMicWanted, stopScreenBookkeeping, watchMic]);
+  }, [fail, isCurrentJoin, isCurrentRoom, phase, refresh, screenPhase, setErr, setMicWanted, stopScreenBookkeeping, watchMic]);
 
   /** Права на публикацию и доску приходят вместе с токеном; после повторного входа применяются заново (слово сохраняется на сервере). */
   const applyClient = useCallback((info: JoinInfo) => {
@@ -997,7 +977,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
     }
     setRejoin({ attempt: attempt + 1 });
     const delay = backoffDelay(attempt);
-    dlog(`повторный вход: попытка ${attempt + 1} через ${Math.round(delay / 100) / 10} с`);
     rejoinTimer.current = window.setTimeout(async () => {
       if (!isCurrentJoin(generation)) return;
       reportEvent("rejoin_started", { meetingId: mid, reason: String(attempt + 1) });
@@ -1018,13 +997,17 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
         if (micWantedRef.current && (info.client.sources ?? ALL_SOURCES).includes("microphone")) void enableMic();
         setRejoin(null);
         setErr("general", undefined);
-        dlog("повторный вход выполнен");
       } catch (e) {
         if (!isCurrentJoin(generation)) return;
         const ae = e as ApiError;
         if (ae instanceof ApiError && ae.status >= 400 && ae.status < 500 && ae.status !== 429) {
           setRejoin(null);
           if (ae.code === "meeting_ended" || ae.code === "room_closed") { onMeetingEnded(); return; }
+          if (ae.status === 401 && !guestRef.current) {
+            setErr("general", "Сеанс входа истёк. Войдите снова — соединение со встречей восстановится само.");
+            window.addEventListener("pg:relogin", () => scheduleRejoin(0), { once: true });
+            return;
+          }
           setErr("general", `Повторный вход невозможен: ${ae.message}`);
           reportEvent("rejoin_failed", { meetingId: mid, reason: ae.code, detail: ae.message });
           return;
@@ -1032,7 +1015,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
         scheduleRejoin(attempt + 1);
       }
     }, delay);
-  }, [applyClient, connectLivekit, disposePreparedMic, dlog, enableMic, fetchJoin, isCurrentJoin, onMeetingEnded, setErr]);
+  }, [applyClient, connectLivekit, disposePreparedMic, enableMic, fetchJoin, isCurrentJoin, onMeetingEnded, setErr]);
   rejoinNowRef.current = () => scheduleRejoin(0);
 
   const connect = async (pw?: string) => {
@@ -1112,7 +1095,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
           const m = describeMediaError(e, "connect", { stage: signalReachedRef.current ? "media" : "server" });
           if (attempt >= MAX_CONNECT_TRIES || !isTransientConnectError(e) || leavingRef.current) throw e;
           reportEvent("connect_retry", { meetingId: info.meeting_id, room: info.room.name, reason: m.reason, detail: String((e as Error)?.message ?? e), data: { attempt, fail_stage: stage, livekit_url: safeUrl(info.livekit_url) } });
-          dlog(`подключение не удалось на этапе «${stage === "ice" ? "ICE" : "сигнал/WebSocket"}» (${m.reason}), попытка ${attempt + 1} из ${MAX_CONNECT_TRIES}`);
           setConnectTry({ attempt: attempt + 1, max: MAX_CONNECT_TRIES });
           const failed = roomRef.current;
           roomRef.current = null;
@@ -1186,8 +1168,8 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
       const lp = room.localParticipant;
       if (join.client.presentation && !join.client.can_manage && !(lp.isMicrophoneEnabled || lp.isCameraEnabled || lp.isScreenShareEnabled) && statBucket(join.identity) !== 0) return;
       const snap = await sampleRoom(room, meter.current, freezeRef.current);
-      setSnapshot(snap);
-      if (snap.screenFrozen) { dlog("показ экрана участника «завис»: framesDecoded не растёт"); reportEvent("screen_frozen", { meetingId: meetingRef.current ?? undefined, reason: "framesDecoded_stalled" }); }
+      if (liveRef.current) setTick((x) => x + 1);                            // «эфир завершится через N мин.» считается по часам
+      if (snap.screenFrozen) { reportEvent("screen_frozen", { meetingId: meetingRef.current ?? undefined, reason: "framesDecoded_stalled" }); }
       if (++n % 6 === 0 && meetingRef.current) api.clientMetrics(metricsBody(meetingRef.current, snap));
       if (n % 2 === 0 && meetingRef.current && liveRef.current) void api.liveDiagClient(meetingRef.current, publisherStats({ ...snap, ladder: qualityRef.current?.getScreenLevel() })).catch(() => undefined);      // источник эфира — для диагностики; раз в 10 с и только пока идёт эфир
     }, 5000);
@@ -1209,7 +1191,12 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
         if (micGuardRef.current?.active || (room && micIsLive(room))) await disableMic();
         else await enableMic(true);
       }
-      if (what === "cam") await lp.setCameraEnabled(!lp.isCameraEnabled);
+      if (what === "cam") {
+        const on = !lp.isCameraEnabled, again = !!lp.getTrackPublication(Track.Source.Camera);
+        if (!on) qualityRef.current?.cameraStopped();
+        await lp.setCameraEnabled(on);
+        if (on && again) await qualityRef.current?.onCameraPublished();        // камеру включили повторно: новой публикации нет, а уровень качества («Только звук») применить нужно
+      }
       if (what === "screen") {
         if (lp.isScreenShareEnabled) {
           userStopRef.current = true;
@@ -1229,7 +1216,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
             if (roomRef.current?.localParticipant !== lp) return;
             reportEvent("screen_track_ended", { meetingId: join.meeting_id, reason: "browser_or_source_closed" });
             screenPhase("SCREEN_TRACK_ENDED", "reason=browser_or_source_closed");
-            dlog("трек экрана завершён (ended)");
           });
           if (!started || roomRef.current?.localParticipant !== lp) return;
           // SDK для VP9 ставит подсказку «движение»: тогда при узком канале браузер уменьшает разрешение (текст «кубиками»), а не частоту кадров
@@ -1367,7 +1353,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
     for (const kind of ["audioinput", "audiooutput"] as const) {
       const id = preferredDevice(kind, all);
       if (!id || !isCurrentRoom(room) || room.getActiveDevice(kind) === id) continue;
-      dlog(`устройство снова подключено (${kind}) — переключаемся на него`);
       await chooseDevice(room, kind, id).catch((e) => reportEvent("device_restore_failed", { meetingId: meetingRef.current ?? undefined, reason: kind, detail: String(e) }));
     }
   };
@@ -1457,6 +1442,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
       const lp = roomRef.current?.localParticipant;
       if (lp) {   // новые публикации сервер уже запретил; активные выключаем сами, не дожидаясь отзыва
         userStopRef.current = true;
+        qualityRef.current?.cameraStopped();
         void Promise.allSettled([disableMic(), lp.setCameraEnabled(false), screenCapture.stop()]).then(refresh);
       }
       if (!lp) setMicWanted(false);
@@ -1475,7 +1461,6 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
   };
 
   const onSocketStatus = useCallback((st: SocketStatus) => {
-    setSocket(st);
     if (st.state === "connecting") timeline.current.mark("wsStart");
     if (st.state === "online") timeline.current.mark("wsOpen");
   }, []);
@@ -1540,6 +1525,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
       }
     }
     else if (e.type === "camera_stopped" && e.identity === infoRef.current?.identity) {
+      qualityRef.current?.cameraStopped();
       void roomRef.current?.localParticipant.setCameraEnabled(false).catch(() => undefined).then(refresh);
       setNotice({ kind: "warn", text: `${e.by || "Руководитель"} выключил вашу камеру. Её можно включить снова кнопкой «Камера».` });
     }
@@ -1584,8 +1570,8 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
     return () => { a(); b(); };
   }, []);
   const endForAll = async () => {
-    if (meetingRef.current) await api.endMeeting(meetingRef.current).catch((e) => setErr("general", (e as ApiError).message));
     const mid = meetingRef.current;
+    if (mid) await api.endMeeting(mid);                     // не завершилась — окно подтверждения покажет причину, а руководитель останется во встрече
     endedRef.current = true;
     await teardown(false);
     if (mid) navigate(`/history/${mid}`); else navigate("/");
@@ -1875,7 +1861,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
 
         {ended && (
           <div className="alert ok ended" role="status">
-            Встреча завершена.{!guest && redirectIn !== null && redirectIn > 0 ? ` Переход к протоколу через ${redirectIn} с…` : ""}
+            Встреча завершена.{!guest && redirectIn !== null && redirectIn > 0 && <span aria-hidden> Переход к протоколу через {redirectIn} с…</span>}
             {guest
               ? <button className="btn primary mini" onClick={() => guest.onLeft("ended")}>Закрыть</button>
               : <button className="btn primary mini" onClick={() => navigate(`/history/${join.meeting_id}`)}>Перейти к протоколу</button>}
@@ -1958,7 +1944,7 @@ const SILENT_MIC_TEXT = "Звук с микрофона не поступает.
                        )}
                        {idle.left !== null && !ended && (
                          <div className="alert warn idle-warn" role="alert">
-                           <span>Похоже, встреча больше не используется. Она завершится через {idle.left > 60 ? `${Math.ceil(idle.left / 60)} минуты` : `${idle.left} с`}.</span>
+                           <span>Похоже, встреча больше не используется.<span className="sr-only"> Скоро она завершится.</span><span aria-hidden> Она завершится через {idle.left > 60 ? `${Math.ceil(idle.left / 60)} минуты` : `${idle.left} с`}.</span></span>
                            <span className="row"><button className="btn mini primary" onClick={idle.keep}>Продолжить встречу</button><button className="btn mini ghost" onClick={() => void idleEnd(idle.quietS())}>Завершить сейчас</button></span>
                          </div>
                        )}

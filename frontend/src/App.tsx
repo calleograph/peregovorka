@@ -2,7 +2,7 @@ import { IncomingCalls } from "./calls/IncomingCalls";
 import { watchTables } from "./stackTables";
 import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { api, isRestricted, onRestricted, setCsrf, setUnauthorizedHandler, type Me, type Profile } from "./api";
+import { api, type ApiError, isRestricted, onRestricted, setCsrf, setUnauthorizedHandler, type Me, type Profile } from "./api";
 import RestrictedPage from "./pages/RestrictedPage";
 import Avatar from "./components/Avatar";
 import { AppFooter, CookieNotice, type BuildInfo } from "./components/ProductInfo";
@@ -18,14 +18,11 @@ import NavMenu from "./components/NavMenu";
 import AppRail from "./components/AppRail";
 import ThemeMenu from "./components/ThemeMenu";
 import { adminHref, type MenuItem } from "./navMenu";
-import { useActiveMeeting } from "./activeMeeting";
-import GuestPage from "./pages/GuestPage";
-import HistoryPage from "./pages/HistoryPage";
+import { getActiveMeeting, useActiveMeeting } from "./activeMeeting";
 import LoginPage from "./pages/LoginPage";
+import ReloginNotice from "./components/ReloginNotice";
 import TotpEnrollGate from "./components/TotpEnrollGate";
 import ChangePasswordPage from "./pages/ChangePasswordPage";
-import SetupWizard from "./components/SetupWizard";
-import MeetingPage from "./pages/MeetingPage";
 import RoomsPage from "./pages/RoomsPage";
 import { ChatHost, ChatNavButton } from "./chat/ChatNav";
 import ChatsPage from "./pages/ChatsPage";
@@ -33,8 +30,13 @@ import { chats } from "./chat/chatStore";
 import { onDesktopCommand } from "./desktop";
 import { watchMeetings } from "./desktopMeetings";
 
-// Тяжёлые части (livekit-client, админка) грузятся только когда нужны.
-import OutlookCenter from "./pages/OutlookCenter";
+// Тяжёлые части (livekit-client, админка) и страницы, до которых доходит не каждый, грузятся только когда нужны.
+const GuestPage = lazy(() => import("./pages/GuestPage"));
+const HistoryPage = lazy(() => import("./pages/HistoryPage"));
+const MeetingPage = lazy(() => import("./pages/MeetingPage"));
+const MeetPage = lazy(() => import("./pages/MeetPage"));
+const OutlookCenter = lazy(() => import("./pages/OutlookCenter"));
+const SetupWizard = lazy(() => import("./components/SetupWizard"));
 const RoomRoute = lazy(() => import("./pages/RoomRoute"));
 const RecorderTemplate = lazy(() => import("./recorder/RecorderTemplate"));
 const LivePage = lazy(() => import("./pages/LivePage"));
@@ -42,7 +44,6 @@ const CalendarPage = lazy(() => import("./pages/CalendarPage"));
 const HelpPage = lazy(() => import("./pages/HelpPage"));
 const RoomMemoryPage = lazy(() => import("./pages/RoomMemoryPage"));
 import PeerOpenPage from "./pages/PeerOpenPage";
-import MeetPage from "./pages/MeetPage";
 import CaptchaHost from "./components/CaptchaDialog";
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const AdminPage = lazy(() => import("./pages/AdminPage"));
@@ -57,6 +58,8 @@ function NavItem({ to, end, newTab, children }: { to: string; end?: boolean; new
 
 function StaffApp() {
   const [me, setMe] = useState<Me | null | undefined>(undefined); // undefined — ещё проверяем сессию
+  const [offline, setOffline] = useState(false);          // сервер не ответил на проверку сессии: это не «вы не вошли»
+  const [relogin, setRelogin] = useState(false);          // сеанс истёк во время звонка: комната остаётся, вход — поверх неё
   const [version, setVersion] = useState("");
   const [build, setBuild] = useState<BuildInfo | null>(null);
   const [wizard, setWizard] = useState(false);
@@ -90,8 +93,17 @@ function StaffApp() {
   const onProfile = useCallback((p: Profile) => setAvatarUrl(p.avatar_url), []);
 
   useEffect(() => {
-    api.me().then((m) => { setCsrf(m.csrf_token); setMe(m); }).catch(() => setMe(null));
+    let timer: number | undefined, alive = true;
+    const check = () => {
+      api.me().then((m) => { if (alive) { setCsrf(m.csrf_token); setMe(m); } }).catch((e) => {
+        if (!alive) return;
+        if ((e as ApiError).status === 401) { setMe(null); return; }
+        setOffline(true); timer = window.setTimeout(check, 5000);          // сервер обновляется или нет сети: ждём, а не просим пароль у вошедшего человека
+      });
+    };
+    check();
     api.version().then((v) => { setVersion(versionLabel(v.version, v.commit)); setBuild({ version: v.version, commit: v.commit }); }).catch(() => undefined);
+    return () => { alive = false; window.clearTimeout(timer); };
   }, []);
 
   // подтверждение документов организации (если включено): после входа и при выходе новой редакции; контакты поддержки зависят от входа — перечитываем оформление
@@ -102,7 +114,12 @@ function StaffApp() {
     void api.legal.pending().then((r) => setPending(r.items)).catch(() => undefined);
   }, [myUid]);
 
-  useEffect(() => { setUnauthorizedHandler(() => { setCsrf(""); setMe(null); }); return () => setUnauthorizedHandler(null); }, []);
+  useEffect(() => {
+    // Сеанс кончился посреди встречи: экран входа вместо страницы оборвал бы звонок, хотя звук и видео от сеанса не зависят.
+    setUnauthorizedHandler(() => { if (getActiveMeeting()) setRelogin(true); else { setCsrf(""); setMe(null); } });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+  useEffect(() => { if (relogin && !inMeeting) { setRelogin(false); setCsrf(""); setMe(null); } }, [relogin, inMeeting]);      // вышел из звонка, не войдя заново
 
   const onLogin = useCallback((m: Me) => {
     setCsrf(m.csrf_token); setMe(m);
@@ -112,6 +129,11 @@ function StaffApp() {
     if (/^\/m\/[a-z0-9]{20,32}$/.test(next)) { navigate(next); return; }
     if (!keepsPathAfterLogin(window.location.pathname)) navigate("/");
   }, [navigate]);        // ссылка на равноправную комнату после входа открывается, а не теряется
+  const onRelogin = (m: Me) => {
+    if (m.user.id !== myUid) { window.location.assign("/"); return; }            // вошёл другой человек: чужая комната ему не достаётся
+    setCsrf(m.csrf_token); setMe(m); setRelogin(false);
+    window.dispatchEvent(new Event("pg:relogin"));                              // каналы событий и повторный вход в комнату продолжают с места остановки
+  };
   const logout = async () => { await api.logout().catch(() => undefined); setCsrf(""); setMe(null); navigate("/"); };
 
   // мастер первоначальной настройки — один раз после первого локального входа (пока не завершён и не закрыт)
@@ -125,7 +147,7 @@ function StaffApp() {
     window.setTimeout(() => window.dispatchEvent(new CustomEvent("admin:goto", { detail: page })), 50);
   };
 
-  if (me === undefined) return <div className="center muted">Загрузка…</div>;
+  if (me === undefined) return <div className="center muted" role="status">{offline ? "Нет связи с сервером. Страница откроется сама, как только он ответит." : "Загрузка…"}</div>;
   if (me === null) return <LoginPage onLogin={onLogin} info={build} />;
   if (pending.length > 0 && !me.must_change_password) return <ConsentGate items={pending} onDone={() => setPending([])} onLogout={logout} />;
   if (me.must_enroll_totp && !me.must_change_password) return <TotpEnrollGate onDone={() => { void api.me().then((m) => { setCsrf(m.csrf_token); setMe(m); }); }} onLogout={logout} />;
@@ -172,8 +194,9 @@ function StaffApp() {
           {userMenu}
         </header>
       )}
+      {relogin && <ReloginNotice onLogin={onRelogin} />}
       <main>
-        {wizard && <SetupWizard onGo={goAdmin} onClose={() => setWizard(false)} />}
+        {wizard && <Suspense fallback={null}><SetupWizard onGo={goAdmin} onClose={() => setWizard(false)} /></Suspense>}
         <Suspense fallback={<div className="muted">Загрузка…</div>}>
         <Routes>
           <Route path="/" element={<RoomsPage key={me.user.id} userId={me.user.id} isAdmin={me.user.is_admin} />} />
@@ -210,7 +233,7 @@ function GuestApp() {
       <header className="topbar"><span className="brand"><Brand /></span><span className="muted">Гостевой доступ</span></header>
       <main>
         <Routes>
-          <Route path="/guest/:token" element={<GuestPage />} />
+          <Route path="/guest/:token" element={<Suspense fallback={<div className="muted">Загрузка…</div>}><GuestPage /></Suspense>} />
           <Route path="*" element={<section className="prejoin card"><h1>Страница не найдена</h1><p className="muted">Проверьте гостевую ссылку.</p></section>} />
         </Routes>
       </main>
@@ -248,9 +271,9 @@ function Pages() {
   useEffect(() => { if (pathname === "/privacy" || pathname.startsWith("/guest/")) document.title = pageTitle(pathname, false, site.name); }, [pathname, site.name]);
   if (pathname === "/rec/template") return <Suspense fallback={null}><RecorderTemplate /></Suspense>;          // страница для службы записи видео (Egress): без входа, по подписанному токену встречи
   if (pathname.startsWith("/legal/")) return <><Routes><Route path="/legal/:kind" element={<LegalPage />} /></Routes><CookieNotice /></>;       // документы организации открываются без входа
-  if (pathname === "/outlook" || pathname === "/outlook/") return <Routes><Route path="*" element={<OutlookCenter />} /></Routes>;          // центр установки надстройки: открывается без входа
+  if (pathname === "/outlook" || pathname === "/outlook/") return <Routes><Route path="*" element={<Suspense fallback={null}><OutlookCenter /></Suspense>} /></Routes>;          // центр установки надстройки: открывается без входа
   if (pathname.startsWith("/live/")) return <LiveApp />;          // страница зрителя трансляции: открывается без входа
-  if (pathname.startsWith("/m/")) return <Routes><Route path="/m/:code" element={<MeetPage />} /></Routes>;          // страница конференции из календаря: открывается без входа
+  if (pathname.startsWith("/m/")) return <Routes><Route path="/m/:code" element={<Suspense fallback={null}><MeetPage /></Suspense>} /></Routes>;          // страница конференции из календаря: открывается без входа
   if (pathname === "/privacy") return <><PrivacyPage /><CookieNotice /></>;          // открывается без входа (ссылка «Подробнее» на странице входа)
   return pathname.startsWith("/guest/") ? <GuestApp /> : <StaffApp />;
 }

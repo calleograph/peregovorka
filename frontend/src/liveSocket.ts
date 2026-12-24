@@ -1,4 +1,4 @@
-import type { ChatMessage, Segment, WhiteboardPatch } from "./api";
+import { sessionExpired, type ChatMessage, type Segment, type WhiteboardPatch } from "./api";
 
 /** Тип элемента общей сцены ведущего (camera | screen | board) — см. stage/stageModel.ts. */
 type StageKind = "camera" | "screen" | "board";
@@ -83,6 +83,7 @@ export class LiveSocket {
   start(): void {
     this.closed = false;
     window.addEventListener("online", this.retryNow);
+    window.addEventListener("pg:relogin", this.onRelogin);
     document.addEventListener("visibilitychange", this.onVisible);
     this.open();
   }
@@ -92,6 +93,7 @@ export class LiveSocket {
     window.clearTimeout(this.timer);
     window.clearInterval(this.pinger);
     window.removeEventListener("online", this.retryNow);
+    window.removeEventListener("pg:relogin", this.onRelogin);
     document.removeEventListener("visibilitychange", this.onVisible);
     this.ws?.close();
     this.ws = null;
@@ -99,6 +101,13 @@ export class LiveSocket {
 
   private retryNow = (): void => {
     if (this.closed || (this.ws && this.ws.readyState <= WebSocket.OPEN)) return;
+    window.clearTimeout(this.timer);
+    this.open();
+  };
+  /** Вошли заново: открытый сокет держится за прежний сеанс, и через минуту сервер закрыл бы его — открываем новый сразу. */
+  private onRelogin = (): void => {
+    this.closed = false;
+    this.attempt = 0;
     window.clearTimeout(this.timer);
     this.open();
   };
@@ -146,6 +155,7 @@ export class LiveSocket {
       if (ev.code === 4401 || ev.code === 4403) {
         this.closed = true;
         this.onStatus({ state: "denied", attempt: 0, message: ev.code === 4401 ? "Сессия истекла — войдите снова." : "Соединение отклонено сервером." });
+        if (ev.code === 4401 && !this.guestToken) sessionExpired();
         return;
       }
       const delay = backoffDelay(this.attempt++);

@@ -3,6 +3,7 @@ import { publishRoomCall, userChannelReady, type RoomCall } from "../calls/roomC
 // Один экземпляр на вкладку (useChats). Сокет — тот же /api/v1/ws, личный канал (`subscribe_user`); после обрыва — переподключение
 // с нарастающей паузой и догрузка пропущенного по REST (повторы отбрасываются по id).
 import { useSyncExternalStore } from "react";
+import { sessionExpired } from "../api";
 import { backoffDelay } from "../liveSocket";
 import { playChatSound } from "../chatSound";
 import { chatApi, newClientId, type ChatConfig, type ChatFileInfo, type ChatFolder, type ChatItem, type ChatMsg } from "./chatApi";
@@ -57,6 +58,7 @@ class ChatStore {
     const gen = ++this.gen;
     // Личный канал доставляет вызовы даже сотрудникам с отключёнными чатами.
     window.addEventListener("online", this.retryNow);
+    window.addEventListener("pg:relogin", this.onRelogin);
     this.connect();
     try {
       const config = await chatApi.config();
@@ -84,6 +86,7 @@ class ChatStore {
     for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) window.removeEventListener(ev, this.touch);
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("online", this.retryNow);
+    window.removeEventListener("pg:relogin", this.onRelogin);
     this.set({ items: [], unread: 0, convs: {}, open: false, current: null, ready: false, enabled: false, config: null, toasts: [] });
   }
 
@@ -96,6 +99,16 @@ class ChatStore {
     if (document.visibilityState === "visible") { this.touch(); if (this.state.current && this.state.open) this.scheduleRead(this.state.current); }
   };
   private retryNow = () => { if (!this.ws && !this.stopped) { window.clearTimeout(this.timer); this.connect(); } };
+
+  /** Вошли заново: прежний сокет держится за истёкший сеанс. Новый догружает пропущенное, как после обрыва. */
+  private onRelogin = () => {
+    const old = this.ws;
+    this.ws = null;
+    old?.close(1000);
+    window.clearTimeout(this.timer);
+    this.attempt = 1;
+    this.connect();
+  };
 
   // ------------------------------------------------------------------------------------------ сокет
   private connect(): void {
@@ -128,7 +141,11 @@ class ChatStore {
       if (this.ws !== ws) return;
       this.ws = null;
       window.clearInterval(this.pinger);
-      if (this.stopped || e.code === 4401 || e.code === 4403) { this.set({ status: "offline" }); return; }
+      if (this.stopped || e.code === 4401 || e.code === 4403) {
+        this.set({ status: "offline" });
+        if (!this.stopped && e.code === 4401) sessionExpired();
+        return;
+      }
       this.schedule();
     };
   }

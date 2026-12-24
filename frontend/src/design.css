@@ -421,6 +421,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .check-body .badge { display: inline-block; width: fit-content; align-self: flex-start; margin-left: 6px; }
 
 
+/* сеанс истёк во время звонка: полоса и форма входа поверх всего, в том числе развёрнутого показа экрана (без transform — иначе окно входа привяжется к полосе) */
+.relogin { position: fixed; inset: 8px 12px auto; height: 0; z-index: 1350; display: flex; justify-content: center; align-items: flex-start; }
+.relogin .relogin-bar { max-width: 900px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; box-shadow: var(--shadow-pop); }
+.relogin .relogin-bar .btn { margin: 0; }
+
 /* ---------- контекстное меню ---------- */
 .ctx-menu { position: fixed; z-index: 1500; min-width: 200px; max-width: 300px; padding: 4px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-pop); animation: ctxIn .12s ease-out both; }          /* только прозрачность: transform исказил бы замер размера при расчёте положения */
@@ -669,7 +674,8 @@ button, .btn, a.btn, select, summary { touch-action: manipulation; }
 .st-spotbar { position: absolute; top: 10px; left: 10px; z-index: 6; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px); padding: 5px 8px 5px 12px; border-radius: 999px;
   background: rgba(16, 24, 38, .9); color: #e7ecf3; border: 1px solid #2f4466; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .35); white-space: nowrap; }
 .st-spotbar > span { overflow: hidden; text-overflow: ellipsis; }
-.st-spotbar .btn { margin: 0; }
+.st-spotbar .btn { margin: 0; background: rgba(255, 255, 255, .12); color: #fff; border-color: rgba(255, 255, 255, .28); box-shadow: none; }
+.st-spotbar .btn:hover:not(:disabled) { background: rgba(255, 255, 255, .22); border-color: rgba(255, 255, 255, .4); }
 .st-view .hands-bar ~ .st-spotbar { top: 58px; }
 .st-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #8996a8; }
 .st-toasts { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 7; display: grid; gap: 6px; width: min(640px, calc(100% - 24px)); pointer-events: none; }

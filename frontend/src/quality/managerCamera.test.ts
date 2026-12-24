@@ -9,11 +9,12 @@ function rig() {
     { rid: "f", scaleResolutionDownBy: 1, maxBitrate: 1_500_000, maxFramerate: 24 },
   ];
   const sender = { getParameters: () => ({ encodings: enc.map((e) => ({ ...e })) }), setParameters: async (p: { encodings: Record<string, unknown>[] }) => { p.encodings.forEach((e, i) => Object.assign(enc[i], e)); } };
-  const setCameraEnabled = vi.fn(async () => undefined);
-  const room = { localParticipant: { connectionQuality: "excellent", isCameraEnabled: false, setCameraEnabled, getTrackPublication: (src: string) => (src === "camera" ? { videoTrack: { sender, getSenderStats: async () => [] } } : undefined) } } as unknown as Room;
+  const lp = { connectionQuality: "excellent", isCameraEnabled: false };
+  const setCameraEnabled = vi.fn(async (on: boolean) => { lp.isCameraEnabled = on; });
+  const room = { localParticipant: Object.assign(lp, { setCameraEnabled, getTrackPublication: (src: string) => (src === "camera" ? { videoTrack: { sender, getSenderStats: async () => [] } } : undefined) }) } as unknown as Room;
   const notes: string[] = [];
   const mgr = new QualityManager(room, () => undefined, (t) => notes.push(t));
-  return { mgr, enc, setCameraEnabled, notes };
+  return { mgr, enc, setCameraEnabled, notes, lp };
 }
 
 describe("менеджер качества: камера по умолчанию из настроек комнаты", () => {
@@ -51,5 +52,24 @@ describe("менеджер качества: камера по умолчани�
     await r.mgr.setManual("medium");
     await r.mgr.onCameraPublished();
     expect(r.setCameraEnabled).not.toHaveBeenCalled();
+  });
+
+  it("камеру, которую выключил сам человек, смена качества не включает (раньше она включалась сама)", async () => {
+    const r = rig();
+    r.lp.isCameraEnabled = true;
+    await r.mgr.setManual("off");                         // «Только звук» выключил камеру сам
+    expect(r.lp.isCameraEnabled).toBe(false);
+    r.mgr.cameraStopped();                                // человек (или ведущий) выключил её явно
+    await r.mgr.setManual("min");
+    expect(r.lp.isCameraEnabled).toBe(false);
+  });
+
+  it("камера, выключенная режимом «Только звук», возвращается вместе с видео — и человек об этом узнаёт", async () => {
+    const r = rig();
+    r.lp.isCameraEnabled = true;
+    await r.mgr.setManual("off");
+    await r.mgr.setManual("min");
+    expect(r.lp.isCameraEnabled).toBe(true);
+    expect(r.notes.at(-1)).toMatch(/снова включена/);
   });
 });

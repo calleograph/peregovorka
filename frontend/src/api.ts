@@ -871,6 +871,8 @@ export const isRestricted = () => restricted;
 export const onRestricted = (fn: () => void) => { restrictedListeners.add(fn); return () => { restrictedListeners.delete(fn); }; };
 const markRestricted = () => { if (!restricted) { restricted = true; restrictedListeners.forEach((f) => f()); } };
 export const setUnauthorizedHandler = (fn: (() => void) | null) => { onUnauthorized = fn; };
+/** Канал событий закрыт с кодом 4401: сеанс кончился раньше, чем об этом сказал какой-нибудь запрос. */
+export const sessionExpired = (): void => onUnauthorized?.();
 
 /** keepalive-запрос переживает выгрузку страницы (закрытие вкладки, переход). */
 function keepalivePost(path: string): void {

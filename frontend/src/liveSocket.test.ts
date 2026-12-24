@@ -54,3 +54,30 @@ describe("повтор при закрывающемся сокете", () => {
     }
   });
 });
+
+describe("сеанс истёк во время встречи (код 4401)", () => {
+  it("сокет сообщает об этом один раз и оживает после повторного входа, а после stop() — нет", async () => {
+    const on: Record<string, () => void> = {};
+    const all: { readyState: number; onclose: ((e: { code: number }) => void) | null; close(): void }[] = [];
+    class FakeWs { static OPEN = 1; static CLOSING = 2; readyState = 1; onopen = null; onmessage = null; onclose = null; constructor() { all.push(this); } send() { /* нет */ } close() { this.readyState = 3; } }
+    const { vi } = await import("vitest");
+    vi.stubGlobal("window", { addEventListener: (k: string, f: () => void) => { on[k] = f; }, removeEventListener: (k: string) => { delete on[k]; }, setTimeout, clearTimeout, setInterval, clearInterval });
+    vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {}, visibilityState: "visible" });
+    vi.stubGlobal("location", { protocol: "https:", host: "x" });
+    vi.stubGlobal("WebSocket", FakeWs);
+    try {
+      const { setUnauthorizedHandler } = await import("./api");
+      const { LiveSocket } = await import("./liveSocket");
+      const lost = vi.fn();
+      setUnauthorizedHandler(lost);
+      const s = new LiveSocket("m1", () => undefined, () => undefined);
+      s.start();
+      all[0].readyState = 3; all[0].onclose?.({ code: 4401 });
+      expect(lost).toHaveBeenCalledTimes(1);
+      on.online(); expect(all).toHaveLength(1);              // без входа не стучимся
+      on["pg:relogin"](); expect(all).toHaveLength(2);
+      s.stop(); expect(on["pg:relogin"]).toBeUndefined();
+      setUnauthorizedHandler(null);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { memo, type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { transcriptionStoppedText } from "../recordingNotice";
 import { api, type Segment } from "../api";
 import { LiveBus, LiveSocket, type LiveEvent, type SocketStatus } from "../liveSocket";
@@ -70,6 +70,22 @@ function statusText(s: SocketStatus, now: number): { text: string; cls: "ok" | "
   }
 }
 
+const uttMenu = (s: Segment): MenuItem[] => [
+  { id: "text", label: "Копировать реплику", icon: "copy", onSelect: () => void copyText(s.text) },
+  { id: "full", label: "Копировать с именем и временем", icon: "copy", onSelect: () => void copyText(`[${formatTime(s.started_at)}] ${s.display_name}: ${s.text}`) },
+];
+
+/** Реплики отдельно от панели: комната перерисовывается при каждой смене говорящего, а за два часа реплик набираются тысячи. */
+const Utterances = memo(function Utterances({ segments, onContextMenu }: { segments: Segment[]; onContextMenu: ReturnType<typeof useContextMenu>["onContextMenu"] }) {
+  return <>{segments.map((s) => (
+    <p key={s.uid} className="utt" onContextMenu={onContextMenu(() => uttMenu(s))}>
+      <span className="time">{formatTime(s.started_at)}</span>
+      <strong>{s.display_name}</strong>
+      <span>{s.text}</span>
+    </p>
+  ))}</>;
+});
+
 /** Живая транскрибация: история встречи + новые реплики по WebSocket (без перезагрузки страницы). */
 export default function TranscriptPanel({ meetingId, enabled, paused = false, recording = false, canAttach = true, asrReady = true, asrLost = false, collapsed = false, onToggleCollapsed, onMeetingEnded, onEvent: forward, onStatus, bus: busProp, guestToken = null, selfName, openChatSignal, questions: qProp = false, prep = false }: Props) {
   const guest = !!guestToken;
@@ -98,10 +114,6 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
     setCopied(ok ? "Транскрипция скопирована" : "Не удалось скопировать — выделите текст вручную");
     window.setTimeout(() => setCopied(""), 2200);
   };
-  const uttMenu = (s: { started_at: string; display_name: string; text: string }): MenuItem[] => [
-    { id: "text", label: "Копировать реплику", icon: "copy", onSelect: () => void copyText(s.text) },
-    { id: "full", label: "Копировать с именем и временем", icon: "copy", onSelect: () => void copyText(`[${formatTime(s.started_at)}] ${s.display_name}: ${s.text}`) },
-  ];
   const cb = useRef({ onMeetingEnded, forward, onStatus });
   cb.current = { onMeetingEnded, forward, onStatus };
 
@@ -109,24 +121,31 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
     let cancelled = false;
     let lastId = 0;     // последний id, полученный по REST: после переподключения догружается только новое, а длинная встреча не обрывается на первых 2000 репликах
     setSegments([]);
+    let queue = Promise.resolve();
     const load = () => {
-      bus.resync(); // чат и доска тоже догружают пропущенное
-      if (guest) return Promise.resolve(); // стенограмма гостю не отдаётся
-      return fetchTranscript((after) => api.transcript(meetingId, after), lastId)
-        .then((t) => { if (cancelled) return; lastId = t.lastId; setSegments((cur) => mergeSegments(cur, t.segments)); }).catch(() => undefined);
+      if (guest) return; // стенограмма гостю не отдаётся
+      queue = queue.then(() => cancelled ? undefined : fetchTranscript((after) => api.transcript(meetingId, after), lastId)      // по очереди: подписка на события догоняет первую загрузку и берёт только новое
+        .then((t) => { if (cancelled) return; lastId = t.lastId; setSegments((cur) => mergeSegments(cur, t.segments)); })).catch(() => undefined);
     };
     const sock = new LiveSocket(meetingId, (e) => {
       if (e.type === "segment") setSegments((cur) => mergeSegment(cur, e.segment));
       else if (e.type === "meeting_ended") cb.current.onMeetingEnded?.();
       bus.emit(e);
       cb.current.forward?.(e);
-    }, (s) => { setStatus(s); cb.current.onStatus?.(s); }, () => { void load(); }, guestToken); // после (пере)подключения — догрузка пропущенного
+    }, (s) => { setStatus(s); cb.current.onStatus?.(s); }, () => { bus.resync(); load(); }, guestToken); // после (пере)подключения — догрузка пропущенного: здесь, в чате и на доске
     sock.start();
-    if (!guest) void load();
+    load();
     return () => { cancelled = true; sock.stop(); };
   }, [meetingId, bus, guest, guestToken]);
 
-  useEffect(() => { if (openChatSignal) { setTab("chat"); if (collapsed) onToggleCollapsed?.(); } }, [openChatSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  const showChat = useRef(() => undefined as void);
+  showChat.current = () => { setTab("chat"); setPart((p) => (p === "bottom" ? null : p)); if (collapsed) onToggleCollapsed?.(); };
+  useEffect(() => { if (openChatSignal) showChat.current(); }, [openChatSignal]);
+  useEffect(() => {                       // «Упомянуть в чате»: имя вписывает ChatPanel, а чат при этом должен быть на виду
+    const on = () => showChat.current();
+    window.addEventListener("pg:mention", on);
+    return () => window.removeEventListener("pg:mention", on);
+  }, []);
 
   useEffect(() => {
     if (status.state !== "reconnecting") return;
@@ -145,20 +164,17 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
   };
 
   const st = statusText(status, now);
-  if (collapsed) {
-    return (
-      <aside className="transcript collapsed card" aria-label={guest ? "Чат (свёрнут)" : "Транскрипция и чат (свёрнуты)"}>
-        {/* вся полоса — одна большая кнопка «развернуть»: раньше крошечная стрелка была почти незаметна */}
-        <button type="button" className="rail-btn" onClick={onToggleCollapsed} title={guest ? "Развернуть чат" : "Развернуть транскрипцию и чат"} aria-label={guest ? "Развернуть чат" : "Развернуть транскрипцию и чат"}>
-          <span className="rail-chevron" aria-hidden><Icon name="chevronL" size={20} /></span>
-          {unread > 0 && <span className="unread-dot" aria-label={`Непрочитанных сообщений: ${unread}`}>{unread}</span>}
-          {questions && qNew > 0 && <span className="unread-dot q" aria-label={`Новых вопросов зрителей: ${qNew}`}>?{qNew}</span>}
-          <span className="rail-label">{guest ? "Чат" : "Транскрипция и чат"}{!guest && segments.length ? ` · ${segments.length}` : ""}</span>
-          <span className={`dot ${st.cls}`} title={st.text} />
-        </button>
-      </aside>
-    );
-  }
+  // Свёрнутая панель остаётся на странице (содержимое скрыто стилями): черновик, вложения и счётчик непрочитанного живут в чате, а не в кнопке
+  const rail = collapsed && (
+    <button type="button" className="rail-btn" onClick={onToggleCollapsed} title={guest ? "Развернуть чат" : "Развернуть транскрипцию и чат"} aria-label={guest ? "Развернуть чат" : "Развернуть транскрипцию и чат"}>
+      <span className="rail-chevron" aria-hidden><Icon name="chevronL" size={20} /></span>
+      {unread > 0 && <span className="unread-dot" aria-label={`Непрочитанных сообщений: ${unread}`}>{unread}</span>}
+      {questions && qNew > 0 && <span className="unread-dot q" aria-label={`Новых вопросов зрителей: ${qNew}`}>?{qNew}</span>}
+      <span className="rail-label">{guest ? "Чат" : "Транскрипция и чат"}{!guest && segments.length ? ` · ${segments.length}` : ""}</span>
+      <span className={`dot ${st.cls}`} title={st.text} />
+    </button>
+  );
+  const asideLabel = `${guest ? "Чат" : "Транскрипция и чат"}${collapsed ? " (панель свёрнута)" : ""}`;
   const head = (
     <div className="row side-head">
       {split ? <b className="side-title">{questions ? "Эфир и чат" : "Транскрипция и чат"}</b> : (
@@ -184,18 +200,12 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
       {menuNode}
       <span className="sr-only" role="status" aria-live="polite">{copied}</span>
       {copied && <div className="tp-note small" aria-hidden>{copied}</div>}
-      {!split && <div className="row" style={{ justifyContent: "flex-end" }}>{copyBtn}</div>}
+      {(!split || questions) && <div className="row" style={{ justifyContent: "flex-end" }}>{copyBtn}</div>}
       {!enabled && <p className="muted">В этой комнате транскрибация отключена.</p>}
       {enabled && paused && <div className="alert info" role="status">{prep ? "Подготовка к эфиру: транскрибация начнётся, когда руководитель нажмёт «Выйти в эфир»." : `${transcriptionStoppedText(recording, false)}. Звонок продолжается; реплики за это время в стенограмму не попадут.`}</div>}
       {enabled && !paused && !asrReady && <div className="alert info" role="status">{asrLost ? "Транскрибация временно недоступна — звонок продолжается. Реплики вернутся, когда сервис распознавания восстановится." : "Транскрибация запускается — звонок уже работает. Реплики появятся, как только сервис распознавания будет готов."}</div>}
-      <div className="transcript-list" ref={boxRef} onScroll={onScroll} aria-live="polite">
-        {segments.map((s) => (
-          <p key={s.uid} className="utt" onContextMenu={onContextMenu(() => uttMenu(s))}>
-            <span className="time">{formatTime(s.started_at)}</span>
-            <strong>{s.display_name}</strong>
-            <span>{s.text}</span>
-          </p>
-        ))}
+      <div className="transcript-list" ref={boxRef} onScroll={onScroll} role="log" aria-live="off">
+        {!collapsed && <Utterances segments={segments} onContextMenu={onContextMenu} />}
         {enabled && asrReady && !paused && segments.length === 0 && <p className="muted">Реплики появятся здесь по мере разговора.</p>}
       </div>
     </>
@@ -203,10 +213,11 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
 
   if (!split) {
     return (
-      <aside className="transcript card">
+      <aside className={`transcript card ${collapsed ? "collapsed" : ""}`} aria-label={asideLabel}>
+        {rail}
         {head}
         {st.cls !== "ok" && <div className="muted small">{st.text}</div>}
-        <ChatPanel meetingId={meetingId} bus={bus} visible={tab === "chat"} selfName={selfName} onUnread={setUnread} canAttach={canAttach} />
+        <ChatPanel meetingId={meetingId} bus={bus} visible={!collapsed && tab === "chat"} selfName={selfName} onUnread={setUnread} canAttach={canAttach} />
         {questions && <div hidden={tab !== "questions"} className="tp-q"><LiveQuestionsPanel meetingId={meetingId} bus={bus} onCount={setQNew} /></div>}
         {tab === "transcript" && !guest && transcriptBody}
       </aside>
@@ -242,7 +253,8 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
     </span>
   );
   return (
-    <aside className="transcript card split">
+    <aside className={`transcript card ${collapsed ? "collapsed" : "split"}`} aria-label={asideLabel}>
+      {rail}
       {head}
       {st.cls !== "ok" && <div className="muted small">{st.text}</div>}
       <div className="tp-body" ref={bodyRef}>
@@ -255,7 +267,7 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
                 <button type="button" role="tab" aria-selected={top === "transcript"} className={top === "transcript" ? "on" : ""} onClick={() => setTop("transcript")}>Транскрибация</button>
               </div>
             ) : <><b>Транскрипция</b>{segments.length ? <span className="muted small">{segments.length}</span> : null}</>}
-            <span className="spacer" />{(!questions || top === "transcript") && copyBtn}{paneBtns("top", questions ? "вопросы и транскрибацию" : "транскрипцию", questions)}</div>
+            {!questions && <><span className="spacer" />{copyBtn}</>}{paneBtns("top", questions ? "вопросы и транскрибацию" : "транскрипцию", questions)}</div>
           {part !== "top" && questions && <div className="tp-content tp-q" hidden={top !== "questions"}><LiveQuestionsPanel meetingId={meetingId} bus={bus} onCount={setQNew} /></div>}
           {part !== "top" && <div className="tp-content" hidden={questions && top !== "transcript"}>{transcriptBody}</div>}
         </section>
@@ -268,7 +280,7 @@ export default function TranscriptPanel({ meetingId, enabled, paused = false, re
                     title={soundOn ? "Звук новых сообщений включён (нажмите, чтобы выключить)" : "Звук новых сообщений выключен"} aria-label="Звук новых сообщений">{soundOn ? "🔔" : "🔕"}</button>
             {paneBtns("bottom", "чат")}</div>
           <div className="tp-content" hidden={part === "bottom"}>
-            <ChatPanel meetingId={meetingId} bus={bus} visible={part !== "bottom"} selfName={selfName} onUnread={setUnread} canAttach={canAttach} />
+            <ChatPanel meetingId={meetingId} bus={bus} visible={!collapsed && part !== "bottom"} selfName={selfName} onUnread={setUnread} canAttach={canAttach} />
           </div>
         </section>
       </div>

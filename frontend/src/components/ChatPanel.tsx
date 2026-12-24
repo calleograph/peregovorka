@@ -256,7 +256,12 @@ export default function ChatPanel({ meetingId, bus, readOnly = false, visible = 
     if (el.scrollTop < 60 && hasMore) { setHasMore(false); void loadOlder(); }
   };
 
-  useLayoutEffect(() => { autoGrow(inputRef.current, 40, 140); }, [draft]);
+  const wantFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    autoGrow(inputRef.current, 40, 140);
+    if (wantFocus.current) { wantFocus.current = false; inputRef.current?.focus(); }         // после отрисовки: упоминание могло само развернуть панель
+  }, [draft, visible]);
 
   useEffect(() => () => { for (const p of pendingRef.current) if (p.preview) URL.revokeObjectURL(p.preview); }, []);
 
@@ -310,22 +315,25 @@ export default function ChatPanel({ meetingId, bus, readOnly = false, visible = 
     const text = draft.trim();
     if (!canSend) return;
     setSending(true); setError("");
+    setDraft("");                                                       // поле свободно сразу: набранное, пока сообщение уходит, — уже следующее
+    sender.current?.stop();
     try {
       const m = await api.sendChat(meetingId, text, ready.map((p) => p.att!.id));
       merge([m]);
       stickRef.current = true;
-      setDraft("");
-      sender.current?.stop();
       for (const p of ready) if (p.preview) URL.revokeObjectURL(p.preview);
-      setPending((cur) => cur.filter((p) => p.state === "error"));
-    } catch (e) { setError((e as ApiError).message || "Не удалось отправить сообщение"); }
+      setPending((cur) => cur.filter((p) => !ready.some((r) => r.key === p.key)));
+    } catch (e) {
+      setDraft((cur) => (cur ? `${text}\n${cur}` : text));
+      setError((e as ApiError).message || "Не удалось отправить сообщение");
+    }
     setSending(false);
   };
   // изображения чата в порядке сообщений — по ним листает просмотрщик
   const images = useMemo(() => items.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "image" && !a.missing).map((a) => ({ id: a.id, name: a.name, size: a.size }))), [items]);
   const loadBlob = useCallback((id: string) => api.attachmentBlob(meetingId, id), [meetingId]);
   const openImage = (id: string) => { const i = images.findIndex((x) => x.id === id); if (i >= 0) setViewer(i); };
-  const insert = (t: string) => { setDraft((d) => (d ? `${d}${d.endsWith(" ") || d.endsWith("\n") ? "" : " "}${t}` : t)); window.setTimeout(() => inputRef.current?.focus(), 0); };
+  const insert = (t: string) => { wantFocus.current = true; setDraft((d) => (d ? `${d}${d.endsWith(" ") || d.endsWith("\n") ? "" : " "}${t}` : t)); };
   const menuFor = (m: ChatMessage, mine: boolean): MenuItem[] => {
     const files = (m.attachments ?? []).filter((a) => !a.missing);
     const firstImg = files.find((a) => a.kind === "image");

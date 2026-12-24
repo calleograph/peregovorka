@@ -129,6 +129,7 @@ main { max-width: 1900px; }
 .splitter:hover, .splitter:focus-visible, .splitter:active { background: var(--line); outline: none; }
 .transcript { height: calc(100vh - 110px); top: 70px; min-width: 0; }
 .transcript.collapsed { align-items: center; padding: 8px 4px; gap: 10px; }
+.transcript.collapsed > :not(.rail-btn) { display: none; }
 .transcript.collapsed .rail-label { writing-mode: vertical-rl; transform: rotate(180deg); color: var(--muted); font-size: 13px; }
 @media (max-width: 1000px) {
   .room-wrap, .room-wrap.tcollapsed { grid-template-columns: 1fr; }
@@ -1048,8 +1049,8 @@ body.screen-max-open { overflow: hidden; }
 
 /* Комната трансляции: верх боковой панели — «Вопросы» / «Транскрибация» (components/TranscriptPanel.tsx), лента вопросов зрителей (LiveQuestionsPanel.tsx) */
 .tp-seg { flex: 0 1 auto; min-width: 0; }
-.tp-seg button { padding: 4px 8px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); display: inline-flex; align-items: center; min-height: 28px; white-space: nowrap; }
-.tp-seg button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); }
+.seg.tp-seg button { padding: 4px 8px; gap: 4px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--muted); display: inline-flex; align-items: center; min-height: 28px; white-space: nowrap; }
+.seg.tp-seg button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); }
 .tp-seg button[aria-selected="true"] .unread-dot { background: #fff; color: var(--accent); }
 .tp-q { min-height: 0; overflow: auto; }
 .unread-dot.q { background: var(--accent); }

@@ -70,6 +70,9 @@ export class QualityManager {
     this.emit({});
   }
 
+  /** Камеру выключил сам человек или ведущий: возвращать её при улучшении связи или смене качества уже нельзя. */
+  cameraStopped(): void { this.suspended = false; }
+
   private camera(): LocalVideoTrack | undefined {
     return this.room.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack as LocalVideoTrack | undefined;
   }
@@ -160,10 +163,15 @@ export class QualityManager {
     try {
       const lv = d.level;
       if (!cameraAllowed(lv)) {
-        if (lp.isCameraEnabled) { this.suspended = true; await lp.setCameraEnabled(false); }
+        if (lp.isCameraEnabled) {
+          this.suspended = true;
+          await lp.setCameraEnabled(false);
+          if (d.reason === "degraded") this.onNotice("Связь слабая: камера выключена, чтобы сохранить звук. Она включится сама, когда связь улучшится.");
+        }
       } else if (this.suspended) {
         this.suspended = false;
         await lp.setCameraEnabled(true);          // вернули камеру, которую выключили сами
+        this.onNotice("Камера снова включена.");
         await this.applyEncodings(lv);
       } else {
         await this.applyEncodings(lv);

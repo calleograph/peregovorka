@@ -13,6 +13,7 @@ import "./motion.css";
 import { installCrystalsHotkey } from "./crystalsHotkey";
 import { installMicCaptureGuard } from "./micCapture";
 import { reportEvent } from "./clientEvents";
+import { getActiveMeeting } from "./activeMeeting";
 
 installCrystalsHotkey();
 // Захват микрофона по одному запросу и с ограниченным повтором временных отказов (micCapture.ts). Успех после повтора — признак гонки
@@ -23,6 +24,15 @@ installMicCaptureGuard((r) => {
 });
 // Страница внутри мобильного приложения (WebView): оно само показывает разделы и заголовки, поэтому собственная навигация сайта скрывается (см. glass.css, `.in-app`)
 if (/\bPeregovorkaApp\//.test(navigator.userAgent)) document.documentElement.classList.add("in-app");
+// Вкладка открыта до обновления сервера, а часть страницы, которая грузится по нужде, теперь называется иначе: обновляем страницу сами (не чаще раза в минуту и не во время звонка).
+window.addEventListener("vite:preloadError", (e) => {
+  try {
+    if (getActiveMeeting() || Date.now() - Number(sessionStorage.getItem("pg:reloaded")) < 60_000) return;
+    sessionStorage.setItem("pg:reloaded", String(Date.now()));
+  } catch { return; }
+  e.preventDefault();
+  location.reload();
+});
 void loadSite();       // оформление установки: применяется к странице без пересборки (при недоступности сервера остаётся стандартное)
 
 createRoot(document.getElementById("root")!).render(
