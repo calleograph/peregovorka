@@ -45,6 +45,8 @@ export function useContextMenu(): { onContextMenu: (items: MenuItem[] | (() => M
 
 function MenuView({ open, onClose, onOutside }: { open: Open; onClose: () => void; onOutside: (target: EventTarget | null) => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const opener = useRef(document.activeElement as HTMLElement | null);
+  useEffect(() => { const el = opener.current; return () => { if (document.activeElement === document.body && el?.isConnected) el.focus({ preventScroll: true }); }; }, []);      // клавиатура продолжает с кнопки, открывшей меню
   const [pos, setPos] = useState({ left: open.x, top: open.y, w: 240 });
   const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const [at, setAt] = useState({ x: open.x, y: open.y });            // точка привязки: у меню над кнопкой следует за кнопкой, если панель управления перестроилась (размер окна, новые кнопки)

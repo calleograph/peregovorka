@@ -11,7 +11,7 @@ export function Modal({ title, onClose, children, wide, noAutofocus }: { title: 
   useEffect(() => {
     const prev = opener.current;
     if (ref.current) focusInitial(ref.current);
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close.current(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && [...document.querySelectorAll(".modal")].pop() === ref.current) close.current(); };      // Esc закрывает только верхнее окно
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("keydown", esc); if (prev && prev.isConnected) prev.focus?.(); };
   }, []);

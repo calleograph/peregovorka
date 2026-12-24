@@ -30,7 +30,8 @@ export function RecipientTable({ rows, selected, onToggle, added, onAdd }: { row
           <td>{r.email || (onAdd && (r.problem === "no_email" || r.problem === "no_consent")
             ? <input type="email" value={added?.[r.name] ?? ""} placeholder="добавить адрес" aria-label={`Адрес: ${r.name}`} spellCheck={false} onChange={(e) => onAdd(r.name, e.target.value)} />
             : <span className="muted">—</span>)}</td>
-          <td>{r.problem && !EMAIL.test((added?.[r.name] ?? "").trim()) ? <span className="badge warn" title={PROBLEM_LABEL[r.problem]}>{PROBLEM_LABEL[r.problem] ?? r.problem}</span> : <span className="badge ok">будет отправлено</span>}</td>
+          <td>{r.problem && !EMAIL.test((added?.[r.name] ?? "").trim()) ? <span className="badge warn" title={PROBLEM_LABEL[r.problem]}>{PROBLEM_LABEL[r.problem] ?? r.problem}</span>
+            : selected && !r.problem && !selected.has(r.email.toLowerCase()) ? <span className="badge">не выбран</span> : <span className="badge ok">будет отправлено</span>}</td>
         </tr>))}</tbody>
     </table>
   );

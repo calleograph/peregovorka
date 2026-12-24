@@ -1,3 +1,4 @@
+import { confirmLeave, useDirty } from "../dirtyGuard";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, type AclEntry, type AnonymizeMode, type ApiError, type HistoryAccess, type LlmChoice, type MailDeliverySpec, type RoomAdmin, type RoomGroup, type RoomManage, type RoomSip, type RoomType } from "../api";
 import { copyText } from "../util";
@@ -107,6 +108,7 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
   const [room, setRoom] = useState<RoomManage | null>(null);
   const [tpl, setTpl] = useState<Awaited<ReturnType<typeof api.admin.roomTemplate>> | null>(null);
   const [form, setForm] = useState<RoomForm | null>(null);
+  const [saved, setSaved] = useState<RoomForm | null>(null);        // то, что на сервере: отличие от формы — несохранённые правки
   const [origSlug, setOrigSlug] = useState("");
   const [tab, setTab] = useState<TabId>("main");
   const [error, setError] = useState("");
@@ -119,13 +121,14 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
   useEffect(() => {
     let alive = true;
     setError(""); setForm(null); setRoom(null);
-    if (roomId) api.manage.get(roomId).then((r) => { if (alive) { setRoom(r); setForm(toRoomForm(r, adminRoom)); setOrigSlug(r.slug); } }).catch((e) => { if (alive) setError((e as ApiError).message || "Не удалось загрузить настройки"); });
-    else api.admin.roomTemplate().then((t) => { if (alive) { setTpl(t); setForm(newRoomForm()); } }).catch((e) => { if (alive) setError((e as ApiError).message); });
+    if (roomId) api.manage.get(roomId).then((r) => { if (alive) { const f = toRoomForm(r, adminRoom); setRoom(r); setForm(f); setSaved(f); setOrigSlug(r.slug); } }).catch((e) => { if (alive) setError((e as ApiError).message || "Не удалось загрузить настройки"); });
+    else api.admin.roomTemplate().then((t) => { if (alive) { const f = newRoomForm(); setTpl(t); setForm(f); setSaved(f); } }).catch((e) => { if (alive) setError((e as ApiError).message); });
     return () => { alive = false; };
   }, [roomId]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (admin) void api.groups.list().then(setGroups).catch(() => setGroups([])); }, [admin]);
   const set = <K extends keyof RoomForm>(k: K, v: RoomForm[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
+  useDirty("настройки комнаты", form !== saved && JSON.stringify(form) !== JSON.stringify(saved));
   const opts = room ?? tpl;
   const temporary = room?.lifetime === "temporary";
   const host = window.location.host;
@@ -150,7 +153,8 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
         await api.admin.patchRoom(id!, adminPayload(form));
       }
       const r = await api.manage.patch(id!, managePayload(form));                       // все настройки комнаты — одним запросом, одинаково при создании и изменении
-      setRoom(r); setForm(toRoomForm(r, admin ? { ...(adminRoom ?? {}), ...adminPayload(form) } as RoomAdmin : undefined)); setOrigSlug(r.slug); onSaved?.(r);
+      const f = toRoomForm(r, admin ? { ...(adminRoom ?? {}), ...adminPayload(form) } as RoomAdmin : undefined);
+      setRoom(r); setForm(f); setSaved(f); setOrigSlug(r.slug); onSaved?.(r);
       if (isNew) { onCreated?.(r.id); return; }
       setNote(r.needs_rejoin ? "Сохранено. Тип комнаты, камера и показ экрана у тех, кто уже на встрече, изменятся при следующем входе." : "Сохранено.");
     } catch (err) { setError((err as ApiError).message || "Не удалось сохранить"); }
@@ -162,7 +166,7 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
     const q = action === "rotate" ? "Выпустить новую гостевую ссылку? Прежняя перестанет работать, гости на встрече будут отключены." : "Отозвать гостевую ссылку? Гостевой доступ выключится, гости на встрече будут отключены.";
     if (!window.confirm(q)) return;
     setBusy(true); setError(""); setNote("");
-    try { const r = await api.manage.guestLink(roomId, action); setRoom(r); set("guest_access_enabled", r.guest_access_enabled); setNote(action === "rotate" ? "Новая ссылка выпущена." : "Ссылка отозвана."); }
+    try { const r = await api.manage.guestLink(roomId, action); setRoom(r); set("guest_access_enabled", r.guest_access_enabled); setSaved((s) => s && { ...s, guest_access_enabled: r.guest_access_enabled }); setNote(action === "rotate" ? "Новая ссылка выпущена." : "Ссылка отозвана."); }
     catch (err) { setError((err as ApiError).message); }
     setBusy(false);
   };
@@ -380,7 +384,7 @@ export default function RoomEditor({ roomId, admin: adminProp, adminRoom, onClos
       {error && <div className="alert error" role="alert">{error}</div>}
       <div className="row form-actions">
         <button className="btn primary" disabled={busy}>{busy ? "Сохранение…" : isNew ? "Создать" : "Сохранить"}</button>
-        <button type="button" className="btn ghost" onClick={onClose}>{isNew ? "Отмена" : "Закрыть"}</button>
+        <button type="button" className="btn ghost" onClick={() => { if (confirmLeave()) onClose(); }}>{isNew ? "Отмена" : "Закрыть"}</button>
       </div>
     </form>
   );
