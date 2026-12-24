@@ -20,7 +20,7 @@ t "блокировка: долгоживущий дочерний процес�
 kill "$(cat "$OL/bg")" 2>/dev/null
 t "блокировка: берётся в update (обе фазы), rollback, restore, rebuild, repair и в действиях помощника" bash -c 'cd "$1/scripts"; [ "$(grep -c "op_lock \"" update.sh)" = 2 ] && [ "$(grep -c "op_lock \"" updater.sh)" = 2 ] && for f in rollback restore rebuild repair; do grep -q "op_lock \"" "$f.sh" || exit 1; done' _ "$ROOT"
 
-# ---- прерванное обновление. Подставной docker помнит, остановлено ли приложение; ASR_BAD=1 — asr падает; MIG_SLEEP — миграция идёт столько секунд
+# ---- прерванное обновление. Подставной docker помнит, остановлено ли приложение; BAD_ASR=1 — asr падает, BAD_BACK=1 — backend; MIG_SLEEP — миграция идёт столько секунд
 mkdir -p "$OL/bin" "$OL/units"; printf '#!/bin/sh\nexit 1\n' > "$OL/bin/sudo"
 cat > "$OL/bin/docker" <<'DOCK'
 #!/usr/bin/env bash
@@ -30,7 +30,8 @@ case " $* " in
   *" up -d "* | *" start web "*) [[ "$*" == *" postgres redis" ]] || rm -f "$OL/stopped" ;;
   *" psql "*version_num*) cat "$FAKE_DB"; exit 0 ;;
   *" ps -q web "* | *" ps -q backend "* | *" ps -q asr "* | *" ps -q livekit "*) [ -e "$OL/stopped" ] || echo "cid-${@: -1}"; exit 0 ;;
-  *State.Status*" cid-asr "*) [ -z "${ASR_BAD:-}" ] || { echo exited; exit 0; } ;;
+  *State.Status*" cid-asr "*) [ -z "${BAD_ASR:-}" ] || { echo exited; exit 0; } ;;
+  *State.Status*" cid-backend "*) [ -z "${BAD_BACK:-}" ] || [ "$(cat "$FAKE_DB")" != 0002 ] || { echo exited; exit 0; } ;;
 esac
 exec "$UBIN/docker" "$@"
 DOCK
@@ -43,10 +44,10 @@ oinit() { mkorigin; pushnew; OH0="$(git -C "$TMP/cl" rev-parse HEAD)"; OH1="$(gi
 in_migration() { for _ in $(seq 300); do grep -q "Миграции базы данных" "$OL/out" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 upid() { sed -n 's/.*процесс \([0-9]*\),.*/\1/p' "$TMP/upd-data/state/operation.lock"; }
 
-oinit; : > "$OL/out"; ou MIG_SLEEP=3 ASR_BAD=1 & in_migration; sleep 0.5; kill -HUP -- "-$(upid)"; wait "$!"
+oinit; : > "$OL/out"; ou MIG_SLEEP=3 BAD_ASR=1 & in_migration; sleep 0.5; kill -HUP -- "-$(upid)"; wait "$!"
 t "обрыв SSH (SIGHUP группе) посреди миграции: обновление дошло до запуска новой версии, сайт не остался выключенным" bash -c 'grep -q "Запуск сервисов и ожидание" "$1/out" && [ ! -e "$1/stopped" ]' _ "$OL"
 
-oinit; : > "$OL/out"; ou MIG_SLEEP=3 & in_migration; sleep 0.5; kill -9 "$(upid)"; { wait "$!"; } 2>/dev/null; sleep 3.5
+oinit; : > "$OL/out"; ou MIG_SLEEP=3 2>/dev/null & in_migration; sleep 0.5; kill -9 "$(upid)"; wait "$!"; sleep 3.5
 t "обновление убито посреди миграции: приложение выключено, метка на месте, схема уже новая" bash -c '[ -e "$1/stopped" ] && [ -f "$2/upd-data/state/update-in-progress" ] && [ "$(cat "$3")" = 0002 ]' _ "$OL" "$TMP" "$FAKE_DB"
 t "обновление убито: в состоянии «идёт», а не прежнее «успешно»" grep -qx "update_status=in_progress" "$TMP/upd-data/state/last-update.state"
 ohelper() { # помощник, как после перезагрузки сервера; продолжение остановится раньше шага миграции: .env стенда не проходит Preflight
@@ -57,6 +58,13 @@ ohelper() { # помощник, как после перезагрузки се�
 ohelper
 t "помощник при запуске продолжил его сам и записал это в журнал" bash -c 'grep -q "прерванное на этапе «Миграции базы данных" "$1/helper" && grep -q "Найдено прерванное обновление" "$2/upd-data/updater/update.log" && grep -q "запросил: помощник (автоматически)" "$2/upd-data/updater/update.log"' _ "$OL" "$TMP"
 t "продолжение остановилось до миграции, а схему сменил прошлый запуск — база возвращена к копии, затем прежний код, приложение включено" bash -c '[ "$(cat "$1")" = 0001 ] && grep -q "RENAME TO \"pgupd_failed_" "$1.sql" && [ "$(git -C "$2/cl" rev-parse HEAD)" = "$3" ] && [ ! -e "$4/stopped" ] && [ ! -e "$2/upd-data/state/update-in-progress" ]' _ "$FAKE_DB" "$TMP" "$OH0" "$OL"
+
+# после миграции asr не поднялся, а web уже принимает людей: их записи в базе новее копии
+oinit; ou BAD_ASR=1
+t "web работает, asr — нет: база не возвращается к копии, остаётся новая версия, сайт включён, причина названа" bash -c '[ "$(cat "$1")" = 0002 ] && ! grep -q "RENAME TO" "$1.sql" && [ "$(git -C "$2/cl" rev-parse HEAD)" = "$3" ] && [ ! -e "$4/stopped" ] && grep -q "уже принимает пользователей" "$4/out" && grep -q "поднялись не все службы: asr" "$4/out"' _ "$FAKE_DB" "$TMP" "$OH1" "$OL"
+
+oinit; ou BAD_BACK=1
+t "backend новой версии упал: пользоваться нечем — база и код возвращены, сайт включён на прежней версии" bash -c '[ "$(cat "$1")" = 0001 ] && grep -q "RENAME TO \"pgupd_failed_" "$1.sql" && [ "$(git -C "$2/cl" rev-parse HEAD)" = "$3" ] && [ ! -e "$4/stopped" ]' _ "$FAKE_DB" "$TMP" "$OH0" "$OL"
 
 # условия продолжения — по одному
 ru() { bash -c 'source "$1/scripts/lib/common.sh"; eval "$(sed -n "/^resume_update()/,/^}/p" "$1/scripts/updater.sh")"; DATA_ROOT="$2"; ENV_FILE=/dev/null; fresh_env() { :; }; docker() { :; }; timeout() { :; }

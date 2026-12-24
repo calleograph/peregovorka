@@ -92,9 +92,13 @@ upd_autorecover() {
     local before cur; before="$(upd_state_get alembic_before)"; cur="$(_db_count "$POSTGRES_DB" "SELECT version_num FROM alembic_version" 2>/dev/null)"
     [ -n "$cur" ] && [ -n "$before" ] && [ "$before" != unknown ] && [ "$cur" != "$before" ] && SCHEMA_CHANGED=1
   fi
-  # 1) схема БД уже изменена — вернуть базу ТОЧНО к копии, снятой при остановленном приложении (данные после неё не писались)
+  # 1) схема БД уже изменена — вернуть базу ТОЧНО к копии, снятой при остановленном приложении (данные после неё не писались).
+  #    Не поднялась только вспомогательная служба (asr), а web и backend работают — новой версией уже пользуются, и возврат базы стёр бы их записи
   if [ "${SCHEMA_CHANGED:-0}" = 1 ]; then
-    if [ "$(upd_state_get backup_after_stop)" = 1 ] && upd_db_restore_exact "$(upd_state_get db_backup)"; then
+    if [[ "$(upd_svc_state web)/$(upd_svc_state backend)" =~ ^(healthy|starting)/healthy$ ]]; then
+      warn "Автовосстановление: новая версия уже принимает пользователей — база к копии не возвращается, чтобы не потерять их данные"
+      upd_action "база не возвращалась к копии: новая версия уже принимала пользователей"
+    elif [ "$(upd_state_get backup_after_stop)" = 1 ] && upd_db_restore_exact "$(upd_state_get db_backup)"; then
       SCHEMA_CHANGED=0; alembic_verify run >/dev/null 2>&1; upd_state_set alembic_after "${ALEMBIC_CUR:-}"   # ревизия восстановленной базы — в отчёт
     else warn "Автовосстановление: схема БД изменена, а точной копии до миграции нет — прежний код поверх новой схемы не запускается (см. отчёт)"; fi
   fi
@@ -135,7 +139,7 @@ upd_autorecover() {
   elif [ "$(upd_state_get app_stopped)" = 1 ] || [ "$DEPLOY_STARTED" -ne 0 ]; then
     # 4) схема новая, вернуть её нельзя: прежний код не запускаем, но и сервер выключенным не оставляем
     warn "Автовосстановление: схема БД новая, поднимаю приложение на текущем коде"
-    upd_app_start_any || warn "Приложение не поднялось на текущем коде — см. отчёт и scripts/logs.sh backend"
+    upd_app_start_any || warn "На текущем коде поднялись не все службы: ${UPD_UNHEALTHY[*]:-?} — см. отчёт и scripts/logs.sh <сервис>"
   fi
 }
 
