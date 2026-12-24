@@ -742,7 +742,7 @@ class ProtocolService:
 
     def area_of(self, rec: Recording) -> str:
         """Где лежит (или будет лежать) внешняя копия записи: у выгруженной — там, куда её выгрузили; иначе — по виду записи."""
-        if rec.export_status == "exported" and rec.export_area in ("audio", "video"):
+        if (rec.export_status == "exported" or rec.export_profile_id) and rec.export_area in ("audio", "video"):
             return rec.export_area
         return self.area_of_kind(rec.kind)
 
@@ -900,7 +900,7 @@ class ProtocolService:
             await asyncio.to_thread(delete_recording_file, self._s.recordings_path, rec.path)
             if retired:
                 log.info("Запись удалена без обращения к выведенному хранилищу: файл мог остаться в нём", extra={"recording": str(rec.id), "path": rec.path})
-            elif rec.export_status == "exported":
+            elif rec.export_status == "exported" or rec.export_profile_id:   # профиль у локальной записи — перенос на диск, внешний файл ещё ждёт уборки
                 storage = await self.storage_for(db, rec)
                 if storage is None:
                     raise StorageError("внешнее хранилище этой записи не найдено в настройках — файл мог остаться в нём")

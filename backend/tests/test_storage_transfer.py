@@ -215,6 +215,29 @@ def test_transfers_follow_the_actual_profile_even_if_the_default_changes_before_
         assert len(local_files(s)) == 2 and not ext_files(other)
 
 
+def test_recording_deleted_before_cleanup_leaves_nothing_in_the_storage_it_came_from(tmp_path, directory):
+    """Перенос на локальный диск, внешний файл ждёт отсрочки, запись удаляют: удаляется и он — в своём хранилище, а не в выбранном сейчас."""
+    s = make_settings(tmp_path, meeting_mix_enabled=False)
+    with running_app(s, directory) as c:
+        mid, fs, first = world(c, s)
+        other = Path(s.data_dir) / "other"
+        second = c.post("/api/v1/admin/storages", json={"name": "Архив", "kind": "local", "config": {"local_path": str(other), "external_volume": True}}).json()["id"]
+        assert c.post(f"/api/v1/admin/storages/{second}/test").json()["ok"]
+        assert process(c, start(c, "to_external"))["done"] == 2
+        assert process(c, start(c, "to_local"), sweep=False)["cleanup_pending"] == 2 and len(ext_files(fs)) == 2
+        put_settings(c, "audio_storage", profile_id=second)
+        gone, kept = recs(c)
+        foreign = other / "Audio" / gone.path
+        foreign.parent.mkdir(parents=True, exist_ok=True)
+        foreign.write_bytes(b"other file")
+        login(c, "root")
+        assert c.delete(f"/api/v1/meetings/{mid}/recordings/{gone.id}").status_code == 204
+        assert [p.name for p in ext_files(fs)] == [Path(kept.path).name], "файл второй записи не затронут"
+        assert foreign.read_bytes() == b"other file"
+        c.portal.call(lambda: svc(c).sweep())
+        assert not ext_files(fs) and len(local_files(s)) == 1
+
+
 @pytest.mark.parametrize("direction", ["to_external", "to_local"])
 def test_cleanup_preserves_a_replaced_source_file(tmp_path, directory, direction):
     s = make_settings(tmp_path, meeting_mix_enabled=False)
