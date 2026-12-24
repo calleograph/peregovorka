@@ -58,6 +58,7 @@ sudo scripts/install.sh --profile standalone --from nginx
 | `Host` сохраняется, `X-Forwarded-For` добавляется, `X-Forwarded-Proto` передаётся как есть (`https`) | ошибки входа и CSRF, смешанное содержимое |
 | Путь `/livekit/` передаётся без изменений | 404 на `/rtc/v1`, медленный вход |
 | Для `/livekit/` и `/api/v1/ws`: без буферизации (`proxy_buffering off`, `proxy_request_buffering off`) и `tcp_nodelay on` | лишние десятки–сотни миллисекунд на сообщение |
+| Большие ответы не копируются во временные файлы: `proxy_max_temp_file_size 0` для `/` | запись, которую смотрят по медленному каналу, занимает до 1 ГБ системного диска на каждого зрителя |
 | Медиа не проксируется: клиенты идут напрямую на `LIVEKIT_NODE_IP` по `LIVEKIT_TCP_PORT/tcp` и `LIVEKIT_UDP_PORT/udp` | страница открывается, но нет звука и видео |
 | Прокси не требует входа для `/guest/*`, `/api/v1/guest/*`, `/api/v1/ws`, `/api/v1/meetings/*`, `/livekit/`, `/drawio/` | гость не сможет войти |
 | Прокси не требует входа для `/live/*`, `/hls/*`, `/llhls/*`, `/rec/template`, `/api/v1/live/*` | зритель не откроет эфир, запись и трансляция не получат страницу |
