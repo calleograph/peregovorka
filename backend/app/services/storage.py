@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import errno
 import functools
 import logging
@@ -16,6 +17,7 @@ import os
 import re
 import socket
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -30,8 +32,28 @@ WEEKDAYS_RU = ("понедельник", "вторник", "среда", "чет
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+# Свой пул, как у каталога (auth/directory.py): операция с замолчавшим SMB держит поток минуты и не должна занимать общий пул asyncio.to_thread.
+STORAGE_WORKERS = 16
+_storage_pool = ThreadPoolExecutor(max_workers=STORAGE_WORKERS, thread_name_prefix="storage")
+
+
+async def storage_call(fn, /, *args, **kwargs):
+    """Как asyncio.to_thread, но в пуле хранилищ."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_storage_pool, functools.partial(ctx.run, fn, *args, **kwargs))
+
+
 class StorageError(Exception):
     pass
+
+
+async def storage_down(storage: StorageBackend) -> bool:
+    """После сбоя одного файла: виноват сам файл или не отвечает всё хранилище (тогда остальные файлы ждал бы тот же тайм-аут, и проход прекращают)."""
+    try:
+        await storage_call(storage.probe)
+    except (StorageError, OSError):
+        return True
+    return False
 
 
 class StreamStopped(Exception):
@@ -766,6 +788,6 @@ async def unique_meeting_dir(storage: StorageBackend, base_rel: str) -> str:
     """Если в ту же минуту уже была встреча в этой комнате — добавляем « (2)», « (3)»…"""
     for n in range(1, 50):
         rel = base_rel if n == 1 else f"{base_rel} ({n})"
-        if not await asyncio.to_thread(storage.exists, rel + "/protocol.txt"):
+        if not await storage_call(storage.exists, rel + "/protocol.txt"):
             return rel
     return f"{base_rel} ({uuid.uuid4().hex[:6]})"

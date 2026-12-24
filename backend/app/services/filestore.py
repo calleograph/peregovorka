@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import release
 from ..models import Protocol, Recording, StorageProfile, utcnow
 from .settings import SettingsError, SettingsService, _StorageTarget, _first_error
-from .storage import LocalStorage, SmbError, SmbStorage, StorageBackend, StorageError, build_storage
+from .storage import LocalStorage, SmbError, SmbStorage, StorageBackend, StorageError, build_storage, storage_call
 from .volumes import Volumes
 
 log = logging.getLogger("app.filestore")
@@ -370,7 +370,7 @@ class FileStore:
             try:
                 row = await self.row(db, pid)
                 await release(db)                              # дальше работа с хранилищем (сеть/диск): соединение PostgreSQL не удерживается
-                base = await asyncio.to_thread(self.build, row)
+                base = await storage_call(self.build, row)
             except SettingsError as exc:
                 raise StorageError(f"Хранилище недоступно: {exc}") from None
             return PrefixedStorage(base, folder, row.id)
@@ -385,7 +385,7 @@ class FileStore:
         try:
             row = await self.row(db, str(profile_id))
             await release(db)
-            base = await asyncio.to_thread(self.build, row)
+            base = await storage_call(self.build, row)
         except SettingsError as exc:
             raise StorageError(f"Хранилище недоступно: {exc}") from None
         return PrefixedStorage(base, folder, row.id)
@@ -418,7 +418,7 @@ class FileStore:
             try:
                 row = await self.row(db, pid)
                 await release(db)
-                base = await asyncio.to_thread(self.build, row)
+                base = await storage_call(self.build, row)
             except SettingsError as exc:
                 raise StorageError(f"Хранилище видеозаписей недоступно: {exc}") from None
             return PrefixedStorage(base, VIDEO, row.id)
@@ -432,7 +432,7 @@ class FileStore:
             try:
                 row = await self.row(db, pid)
                 await release(db)
-                base = await asyncio.to_thread(self.build, row)
+                base = await storage_call(self.build, row)
             except SettingsError as exc:
                 raise StorageError(f"Хранилище вложений недоступно: {exc}") from None
             return PrefixedStorage(base, f"{CHAT}/files"), row.id
@@ -445,7 +445,7 @@ class FileStore:
         try:
             row = await self.row(db, str(profile_id))
             await release(db)
-            base = await asyncio.to_thread(self.build, row)
+            base = await storage_call(self.build, row)
         except SettingsError as exc:
             raise StorageError(f"Хранилище вложений недоступно: {exc}") from None
         return PrefixedStorage(base, f"{CHAT}/files")
@@ -463,7 +463,7 @@ class FileStore:
             info = await asyncio.to_thread(mounts.describe, str(c.get("local_path", "")))
             if info is not None and info["mountpoint"] != c.get("local_path"):
                 raise SettingsError(f"Том {c['host_path']} подключён на сервере, но не виден приложению. Перезапустите приложение (scripts/ctl.sh restart backend) и повторите проверку.")
-        backend = await asyncio.to_thread(self.build, row)
+        backend = await storage_call(self.build, row)
         note = ""
         if row.kind == "local" and isinstance(backend, LocalStorage) and c.get("external_volume") and not c.get("volume_marker"):
             # Защита включается только для папок, которые администратор отметил как внешний том (смонтированная сетевая папка, внешний диск): обычная локальная папка на диске
@@ -474,12 +474,12 @@ class FileStore:
             if info is not None and info["on_root"]:
                 raise SettingsError("Каталог отмечен как внешний том, но лежит на системном диске сервера: том не смонтирован. Подключите сетевую папку или диск и повторите проверку "
                                     "(метка тома на системном диске не ставится, чтобы запись не заполнила его).")
-            marker = await asyncio.to_thread(backend.mark_volume)           # метка тома: без неё запись в каталог, потерявший монтирование, не отличить от обычной
+            marker = await storage_call(backend.mark_volume)           # метка тома: без неё запись в каталог, потерявший монтирование, не отличить от обычной
             row.config = {**c, "volume_marker": marker}
             if info is not None:
                 row.config["volume_mount"] = {"mountpoint": info["mountpoint"], "fstype": info["fstype"], "source": info["source"]}
             await db.commit()
-            backend = await asyncio.to_thread(self.build, row)
+            backend = await storage_call(self.build, row)
             note = " На том поставлена метка и запомнено, что он смонтирован: если том отключится, запись в него остановится, а не пойдёт на локальный диск."
 
         def run() -> str:
@@ -511,4 +511,4 @@ class FileStore:
                 where = f" Том {c['host_path']}: свободно {free / 1024**3:.1f} из {total / 1024**3:.1f} ГБ."
             return f"Запись возможна, подпапки созданы: {', '.join(FOLDERS)}." + where + note
 
-        return await asyncio.to_thread(run)
+        return await storage_call(run)

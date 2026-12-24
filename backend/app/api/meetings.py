@@ -509,7 +509,7 @@ async def edit_protocol(meeting_id: uuid.UUID, protocol_id: uuid.UUID, request: 
     if "content" in body:
         if not isinstance(body["content"], str) or len(body["content"]) > 400_000:
             raise HTTPException(status_code=422, detail="content: строка до 400000 символов")
-        p.content, p.status, p.error = body["content"], "ready", None
+        p.content, p.status, p.error = body["content"], "ready", p.error if p.status == "ready" else None      # у готового это отметка о повторе выгрузки
     if "title" in body:
         if body["title"] is not None and (not isinstance(body["title"], str) or len(body["title"]) > 300):
             raise HTTPException(status_code=422, detail="title: до 300 символов")

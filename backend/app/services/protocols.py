@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from . import profanity
@@ -40,11 +40,12 @@ from .api_profiles import ProfileService
 from .filestore import AUDIO, BOARDS, CHAT, PROTOCOLS, TRANSCRIPTS, VIDEO, FileStore
 from .materials import SOURCES_PROMPT, build_materials, chat_files_map, chat_messages, render_chat
 from . import mixdown
+from .reconcile import doc_owner, doc_owners
 from .recordings import delete_recording_file, drop_pcm, finalize_pcm_files
 from .segments import author_name
 from .settings import SettingsError, SettingsService
 from .manifest import FILENAME as MANIFEST_FILE, classify
-from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, unique_meeting_dir
+from .storage import StorageBackend, StorageError, WEEKDAYS_RU, meeting_relpath, storage_call, storage_down, unique_meeting_dir
 
 DELETE_BACKOFF_S = (60, 300, 900, 3600, 6 * 3600)        # пауза перед повтором удаления файла записи (по номеру попытки; дальше — раз в 6 часов)
 log = logging.getLogger("app.protocols")
@@ -52,8 +53,9 @@ TEXT_COPIES = ((TRANSCRIPTS, ("protocol.txt",)), (PROTOCOLS, ("official-protocol
 
 FINALIZE_LOCK_S = 180                    # замок обработки встречи продлевается, пока процесс жив
 FINALIZE_GRACE_S = 120                   # столько даём обычному запуску после завершения, прежде чем подбирать встречу
-FINALIZE_MAX_ATTEMPTS = 8                # паузы 2, 4, 8, 16 и далее по 30 минут: сбои на время обновления или отказа хранилища переживаются
+FINALIZE_MAX_ATTEMPTS = 8                # паузы 2, 4, 8, 16 и далее по 30 минут: сбои на время обновления переживаются (отказ хранилища документов — retry_text_exports)
 FINALIZE_BATCH = 10
+EXPORT_PENDING = "Файл не записан в хранилище документов: выгрузка повторится автоматически."   # отметка готовой строки: по ней её находит retry_text_exports
 SHARED_JOBS = ("protocol-", "map-")      # задания, состояние которых видят все процессы (реестр в Redis)
 JOB_ALIVE_TTL_S, JOB_BEAT_S = 20, 5
 FILES_BUSY_TTL_S = 6 * 3600              # страховка: признак «файлы обрабатываются» упавшего процесса истекает сам
@@ -578,7 +580,6 @@ class ProtocolService:
 
                 await ensure_snapshots(db, meeting)       # снимок данных участников сохраняется при завершении встречи — протокол через годы покажет должности того времени
                 await db.commit()
-                storage_cfg = await self._svc.get(db, "storage")
                 names = {p.user.livekit_identity: p.user.display_name for p in meeting.participants}
                 for g in (await db.execute(select(GuestParticipant).where(GuestParticipant.meeting_id == meeting_id))).scalars():
                     names[g.livekit_identity] = g.label
@@ -589,23 +590,7 @@ class ProtocolService:
                     await asyncio.sleep(self.flush_delay)
                     await self._register_recordings(db, meeting, room_slug, rel, names)
 
-                storage = await self._open(db, "storage", TRANSCRIPTS)
-                dir_rel = None
-                done = (await db.execute(select(Protocol.id).where(Protocol.meeting_id == meeting_id, Protocol.kind == "transcript", Protocol.status == "ready").limit(1))).first()
-                if storage and storage_cfg.export_transcript and done is None:  # type: ignore[attr-defined]
-                    text = await self.transcript_text(db, meeting, tz)
-                    rec = Protocol(meeting_id=meeting_id, kind="transcript", status="pending", created_by="system")
-                    db.add(rec)
-                    await db.flush()
-                    try:
-                        dir_rel = await unique_meeting_dir(storage, rel)
-                        loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
-                        rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
-                        await self._export_collab(db, meeting, dir_rel, tz)
-                    except StorageError as exc:
-                        rec.status, rec.error = "failed", str(exc)[:480]
-                        log.error("Выгрузка стенограммы не удалась", extra={"meeting_id": str(meeting_id), "error": str(exc)})
-                    await db.commit()
+                await self._export_transcript(db, meeting, tz)
                 await self._mark_manifest(meeting_id)
                 proto_cfg = await self._svc.get(db, "protocol")
             if (proto_cfg.auto_generate or proto_cfg.auto_summary) and not await self.has_materials(meeting_id):  # type: ignore[attr-defined]
@@ -632,26 +617,67 @@ class ProtocolService:
             return f"{type(exc).__name__}: {exc}"
 
     async def _auto_kinds(self, meeting_id: uuid.UUID) -> set[str]:
+        """Что формировать заново не нужно: готово, идёт или закончилось ошибкой. Прерванное перезапуском сервера формируется ещё раз."""
         async with self._sm() as db:
-            kinds = set((await db.execute(select(Protocol.kind).where(Protocol.meeting_id == meeting_id, Protocol.created_by == "auto"))).scalars())
-            if (await db.execute(select(ConversationMap.id).where(ConversationMap.meeting_id == meeting_id).limit(1))).first():
-                kinds.add("map")
+            rows = (await db.execute(select(Protocol.kind, Protocol.meta).where(Protocol.meeting_id == meeting_id, Protocol.created_by == "auto"))).all()
+            cmap = (await db.execute(select(ConversationMap).where(ConversationMap.meeting_id == meeting_id))).scalars().first()
+            if self.maps is not None:
+                cmap = await self.maps.refresh(db, cmap)
+            found = [(kind, (meta or {}).get("error_code") == "interrupted") for kind, meta in rows]
+            if cmap is not None:
+                found.append(("map", cmap.status == "failed" and bool((cmap.meta or {}).get("interrupted"))))
+            kinds = {kind for kind, interrupted in found if not interrupted}
+            if any(kind not in kinds for kind, _ in found):
+                meeting = await db.get(Meeting, meeting_id)
+                meeting.finalize_attempts += 1             # повтор идёт в счёт попыток: документ, на котором процесс падает, не должен повторяться вечно
+                await db.commit()
             return kinds
 
-    async def _export_collab(self, db: AsyncSession, meeting: Meeting, dir_rel: str, tz: ZoneInfo) -> None:
-        """Чат (chat.txt) и схема доски (whiteboard.drawio — её можно открыть и продолжить редактировать) рядом со стенограммой.
-        Сбой этого шага не отменяет остальную финализацию."""
+    async def _export_transcript(self, db: AsyncSession, meeting: Meeting, tz: ZoneInfo) -> None:
+        """Стенограмма, чат и доска в хранилище документов. Сбой хранилища не отменяет остальную обработку встречи: строка остаётся failed (не записана стенограмма)
+        или ready с EXPORT_PENDING (не записаны чат и доска), и выгрузку повторяет retry_text_exports."""
+        cfg = await self._svc.get(db, "storage")
+        storage = await self._open(db, "storage", TRANSCRIPTS)
+        if not storage or not cfg.export_transcript:  # type: ignore[attr-defined]
+            return
+        rows = (await db.execute(select(Protocol).where(Protocol.meeting_id == meeting.id, Protocol.kind == "transcript"))).scalars().all()
+        rec = next((r for r in rows if r.status in ("ready", "deleting")), rows[0] if rows else None)
+        if rec is None:
+            rec = Protocol(meeting_id=meeting.id, kind="transcript", status="pending", created_by="system")
+            db.add(rec)
+            await db.flush()
+        elif rec.status in ("ready", "deleting") and rec.error != EXPORT_PENDING:      # уже выгружена, или срок текста истёк и копии удаляются
+            return
         try:
-            msgs = await chat_messages(db, meeting.id)
-            chat = await self._open(db, "storage", CHAT)
-            if msgs and chat is not None:
-                await asyncio.to_thread(chat.write_bytes, f"{dir_rel}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
-            board = await db.get(MeetingWhiteboard, meeting.id)
-            boards = await self._open(db, "storage", BOARDS) if board is not None and board.xml and board.shapes > 0 else None
-            if boards is not None and board is not None:
-                await asyncio.to_thread(boards.write_bytes, f"{dir_rel}/whiteboard.drawio", board.xml.encode("utf-8"))
+            if rec.status != "ready":
+                text = await self.transcript_text(db, meeting, tz)
+                dir_rel = await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
+                loc = await storage_call(storage.write_bytes, f"{dir_rel}/protocol.txt", text.encode("utf-8"))
+                rec.status, rec.meta = "ready", {"dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
+            await self._export_collab(db, meeting, rec.meta, tz)
+            rec.error = None
         except StorageError as exc:
-            log.error("Выгрузка чата/схемы не удалась", extra={"meeting_id": str(meeting.id), "error": str(exc)})
+            if rec.status == "ready":
+                rec.error = EXPORT_PENDING
+            else:
+                rec.status, rec.error = "failed", str(exc)[:480]
+            log.error("Выгрузка стенограммы, чата или доски не удалась, будет повтор", extra={"meeting_id": str(meeting.id), "error": str(exc)})
+        await db.commit()
+
+    async def _docs_storage(self, db: AsyncSession, profile: str, folder: str):
+        """Хранилище, в которое документ уже выгружен, а не выбранное сейчас; без профиля — настройки раздела, как в `_open`."""
+        return await self.files.profile_backend(db, profile, folder) if profile else await self._open(db, "storage", folder)
+
+    async def _export_collab(self, db: AsyncSession, meeting: Meeting, meta: dict, tz: ZoneInfo) -> None:
+        """Чат (chat.txt) и схема доски (whiteboard.drawio — её можно открыть и продолжить редактировать) рядом со стенограммой."""
+        msgs = await chat_messages(db, meeting.id)
+        chat = await self._docs_storage(db, meta["profile"], CHAT)
+        if msgs and chat is not None:
+            await storage_call(chat.write_bytes, f"{meta['dir']}/chat.txt", render_chat(msgs, tz, await chat_files_map(db, msgs)).encode("utf-8"))
+        board = await db.get(MeetingWhiteboard, meeting.id)
+        boards = await self._docs_storage(db, meta["profile"], BOARDS) if board is not None and board.xml and board.shapes > 0 else None
+        if boards is not None and board is not None:
+            await storage_call(boards.write_bytes, f"{meta['dir']}/whiteboard.drawio", board.xml.encode("utf-8"))
 
     async def _register_recordings(self, db: AsyncSession, meeting: Meeting, room_slug: str, rel_dir: str, names: dict[str, str]) -> None:
         old = (await db.execute(select(Recording).where(Recording.meeting_id == meeting.id, Recording.kind.in_(("participant", "mix_audio"))))).scalars().all()
@@ -742,7 +768,7 @@ class ProtocolService:
 
     def area_of(self, rec: Recording) -> str:
         """Где лежит (или будет лежать) внешняя копия записи: у выгруженной — там, куда её выгрузили; иначе — по виду записи."""
-        if rec.export_status == "exported" and rec.export_area in ("audio", "video"):
+        if (rec.export_status == "exported" or rec.export_profile_id) and rec.export_area in ("audio", "video"):
             return rec.export_area
         return self.area_of_kind(rec.kind)
 
@@ -800,11 +826,11 @@ class ProtocolService:
                 raise StorageError("хранилище " + ("видеозаписей" if area == "video" else "записей") + " недоступно или настроено некорректно")
             size = (await asyncio.to_thread(src.stat)).st_size
             digest = await asyncio.to_thread(sha256_file, src)
-            loc = await asyncio.to_thread(storage.copy_in, rec.path, str(src))      # потоком: запись встречи может быть большой
-            got = await asyncio.to_thread(storage.size_of, rec.path)
+            loc = await storage_call(storage.copy_in, rec.path, str(src))      # потоком: запись встречи может быть большой
+            got = await storage_call(storage.size_of, rec.path)
             if got != size:
                 raise StorageError(f"размер копии в хранилище ({got}) не совпал с исходным ({size})")
-            if not keep_local and await asyncio.to_thread(sha256_storage, storage, rec.path, size) != digest:
+            if not keep_local and await storage_call(sha256_storage, storage, rec.path, size) != digest:
                 raise StorageError("контрольная сумма копии в хранилище не совпала с исходной")
             rec.export_status, rec.export_location, rec.export_error, rec.exported_at = "exported", loc, None, utcnow()
             rec.export_area, rec.sha256, rec.size_bytes = area, digest, size
@@ -836,6 +862,8 @@ class ProtocolService:
             for rec in recs:
                 await self.export_recording(db, rec)
                 n += rec.export_status == "exported"
+                if rec.export_status == "failed" and ((storage := await self.storage_for(db, area=area)) is None or await storage_down(storage)):
+                    break
         return n
 
     async def read_recording(self, db: AsyncSession, rec: Recording) -> bytes:
@@ -849,7 +877,7 @@ class ProtocolService:
         storage = await self.storage_for(db, rec) if rec.export_status == "exported" else None
         if storage is None:
             raise StorageError("Файл записи недоступен")
-        return await asyncio.to_thread(storage.read_bytes, rec.path)
+        return await storage_call(storage.read_bytes, rec.path)
 
     async def media_source(self, db: AsyncSession, rec: Recording) -> tuple[int, "Callable[[int, int], Iterator[bytes]]"]:
         """Источник для воспроизведения: (размер, чтение диапазона). Локальный файл или внешнее хранилище; физические пути наружу не выдаются.
@@ -879,7 +907,7 @@ class ProtocolService:
             return full.stat().st_size, local
         if storage is None:
             raise StorageError("Файл записи недоступен")
-        size = await asyncio.to_thread(storage.size_of, rec.path)
+        size = await storage_call(storage.size_of, rec.path)
         return size, lambda s, e: storage.read_range(rec.path, s, e)
 
     async def delete_recording(self, db: AsyncSession, rec: Recording) -> bool:
@@ -900,12 +928,12 @@ class ProtocolService:
             await asyncio.to_thread(delete_recording_file, self._s.recordings_path, rec.path)
             if retired:
                 log.info("Запись удалена без обращения к выведенному хранилищу: файл мог остаться в нём", extra={"recording": str(rec.id), "path": rec.path})
-            elif rec.export_status == "exported":
+            elif rec.export_status == "exported" or rec.export_profile_id:   # профиль у локальной записи — перенос на диск, внешний файл ещё ждёт уборки
                 storage = await self.storage_for(db, rec)
                 if storage is None:
                     raise StorageError("внешнее хранилище этой записи не найдено в настройках — файл мог остаться в нём")
-                await asyncio.to_thread(storage.delete, rec.path)
-                if await asyncio.to_thread(storage.exists, rec.path):
+                await storage_call(storage.delete, rec.path)
+                if await storage_call(storage.exists, rec.path):
                     raise StorageError("файл остался во внешнем хранилище после удаления")
         except (StorageError, OSError) as exc:
             rec.delete_attempts += 1
@@ -1297,24 +1325,48 @@ class ProtocolService:
         prev = (await db.execute(select(Protocol).where(Protocol.meeting_id == rec.meeting_id, Protocol.kind == "transcript",
                                                          Protocol.status == "ready").order_by(Protocol.created_at.desc()))).scalars().first()
         meeting = await db.get(Meeting, rec.meeting_id)
-        await release(db)                                  # запись в файловое хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
-        if prev and prev.meta and prev.meta.get("dir"):
-            dir_rel = prev.meta["dir"]
-        elif meeting:
-            tz = await self._tz(db)
-            await release(db)
-            dir_rel = await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
-        else:
+        if meeting is None:
             return
+        tz = await self._tz(db)
+        await release(db)                                  # запись в файловое хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
         name = "official-protocol.md" if rec.kind == "protocol" else "summary.md"
         try:
-            loc = await asyncio.to_thread(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
+            dir_rel = (prev.meta or {}).get("dir") if prev else None
+            dir_rel = dir_rel or await unique_meeting_dir(storage, meeting_relpath(meeting.room.name, meeting.started_at.astimezone(tz), meeting.id))
+            loc = await storage_call(storage.write_bytes, f"{dir_rel}/{name}", (rec.content + "\n").encode("utf-8"))
             rec.meta = {**(rec.meta or {}), "dir": dir_rel, "location": loc, "profile": str(getattr(storage, "profile_id", None) or "")}
-            rec.file_state = "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
+            rec.error, rec.file_state = None, "ok"          # файл только что записан: прежнее «missing» или «archived» (старое хранилище) больше не относится к нему
             await db.commit()
             await self._mark_manifest(rec.meeting_id)
         except StorageError as exc:
-            log.error("Выгрузка протокола не удалась", extra={"protocol": str(rec.id), "error": str(exc)})
+            rec.error = EXPORT_PENDING     # текст готов и остаётся доступен: не выгружен только файл
+            await db.commit()
+            log.error("Выгрузка протокола не удалась, будет повтор", extra={"protocol": str(rec.id), "error": str(exc)})
+
+    async def retry_text_exports(self, db: AsyncSession) -> int:
+        """Стенограммы с чатом и доской и документы, которые не удалось записать в хранилище сразу."""
+        storage = await self._open(db, "storage", TRANSCRIPTS)
+        if storage is None:
+            return 0
+        ids = (await db.execute(select(Protocol.id).join(Meeting, Meeting.id == Protocol.meeting_id).where(
+            Meeting.finalized_at.is_not(None), or_(and_(Protocol.kind == "transcript", Protocol.status == "failed"), Protocol.error == EXPORT_PENDING))
+            .order_by(Protocol.created_at, Protocol.id))).scalars().all()
+        tz, n = await self._tz(db), 0
+        for pid in ids:
+            rec = await db.get(Protocol, pid)
+            if rec is None:
+                continue
+            if rec.kind == "transcript":
+                meeting = await db.get(Meeting, rec.meeting_id)
+                await self._export_transcript(db, meeting, tz)
+            else:
+                await self._export_generated(db, rec)
+            if rec.status == "ready" and rec.error is None:
+                n += 1
+                await self._mark_manifest(rec.meeting_id)
+            elif await storage_down(storage):
+                break
+        return n
 
     # ------------------------------------------------------------------------- хранение
     @staticmethod
@@ -1327,25 +1379,49 @@ class ProtocolService:
         if not any(classify(n) for n in storage.list_dir(directory)):
             storage.delete(f"{directory}/{MANIFEST_FILE}")
 
-    async def purge_text_copies(self, db: AsyncSession, meeting_ids: list[uuid.UUID]) -> tuple[int, dict[tuple[uuid.UUID, str], str]]:
-        """Удаление по сроку текста: копии стенограммы, протокола, резюме, чата и доски в хранилище документов. Ответ — (сколько каталогов очищено, {(встреча, каталог): причина сбоя}).
-        Встречи, восстановленные из хранилища, не трогаем: их исходные файлы обещано не менять, а срок от старой даты завершения истёк бы сразу после восстановления."""
-        rows = (await db.execute(select(Protocol.meeting_id, Protocol.meta).where(Protocol.meeting_id.in_(meeting_ids)))).all()
-        pairs = {(mid, meta["dir"]) for mid, meta in rows if meta and meta.get("dir") and not meta.get("restored")}
-        if not pairs:
-            return 0, {}
-        backends = {folder: await self._open(db, "storage", folder) for folder, _names in TEXT_COPIES}
-        await release(db)                                  # удаление в хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
-        cleared, failed = 0, {}
-        for mid, directory in pairs:
+    @staticmethod
+    def _has_text_copies(stores: list[tuple[StorageBackend, tuple[str, ...]]], directory: str) -> bool:
+        return any(storage.exists(f"{directory}/{name}") for storage, names in stores for name in names)
+
+    async def purge_text_copies(self, db: AsyncSession, meeting_ids: list[uuid.UUID]) -> tuple[int, dict[tuple[uuid.UUID, str, str], str]]:
+        """Удаление по сроку текста: копии стенограммы, протокола, резюме, чата и доски в том хранилище, куда их выгрузили.
+        Ответ — (сколько каталогов очищено, {(встреча, каталог, профиль): причина сбоя}).
+        Встречи, восстановленные из хранилища, не трогаем: их исходные файлы обещано не менять, а срок от старой даты завершения истёк бы сразу после восстановления.
+        Не трогаем и файлы хранилища, выведенного из работы (archived)."""
+        rows = (await db.execute(select(Protocol.meeting_id, Protocol.meta, Protocol.file_state).where(Protocol.meeting_id.in_(meeting_ids)))).all()
+        current, prefixes = await doc_owners(db, self.files)
+        # пустой profile — выгрузка со старыми настройками без профиля: если теперь профиль есть, хранилище находим по адресу файла
+        pairs = {(mid, meta["dir"], doc_owner({**meta, "profile": meta.get("profile") or None}, "", prefixes))
+                 for mid, meta, state in rows if meta and meta.get("dir") and not meta.get("restored") and state != "archived"}
+        cleared, failed, unknown = 0, {}, []
+        stores: dict[str, list] = {}
+        down: dict[str, str] = {}
+        for key in pairs:
+            mid, directory, pid = key
             try:
-                for folder, names in TEXT_COPIES:
-                    if backends[folder] is None:
-                        raise StorageError("хранилище документов выключено или недоступно — файлы могли остаться в нём")
-                    await asyncio.to_thread(self._drop_text_copies, backends[folder], directory, names)
+                if pid in down:
+                    raise StorageError(down[pid])
+                if pid not in stores:
+                    stores[pid] = [(await self._docs_storage(db, pid, folder), names) for folder, names in TEXT_COPIES]
+                    await release(db)                      # удаление в хранилище (сеть, SMB, WebDAV) идёт без транзакции PostgreSQL
+                if any(storage is None for storage, _names in stores[pid]):
+                    raise StorageError("хранилище документов выключено или недоступно — файлы могли остаться в нём")
+                if not pid and current and not await storage_call(self._has_text_copies, stores[pid], directory):
+                    unknown.append(directory)              # в нынешнем хранилище файлов нет, а в каком они — неизвестно
+                    continue
+                for storage, names in stores[pid]:
+                    await storage_call(self._drop_text_copies, storage, directory, names)
                 cleared += 1
             except (StorageError, OSError) as exc:
-                failed[(mid, directory)] = (str(exc) or type(exc).__name__)[:300]
+                failed[key] = (str(exc) or type(exc).__name__)[:300]
+                storage = stores[pid][0][0] if pid in stores else None
+                if pid not in down and (storage is None or await storage_down(storage)):
+                    down[pid] = failed[key]
+        if unknown:
+            log.warning("Копии текстов не удалены: неизвестно, в какое хранилище их выгрузили", extra={"folders": unknown[:20], "count": len(unknown)})
+            if self.journal is not None:
+                self.journal.emit("storage", "retention_copies_unknown", level="warn", data={"count": len(unknown), "folders": unknown[:20]},
+                                  message=f"Срок текста истёк, но копии {len(unknown)} встреч не удалены из хранилища документов: неизвестно, в какое хранилище их выгрузили")
         return cleared, failed
 
     async def purge_recording(self, db: AsyncSession, rec: Recording) -> bool:

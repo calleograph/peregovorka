@@ -21,6 +21,7 @@ from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ChatAttachment, Meeting, Protocol, Recording, StorageMaterialArchive, StorageMigration, StorageSyncRun, StorageTransfer, utcnow
+from .storage import storage_call
 
 A = StorageMaterialArchive
 LOCK_ID = 472910671
@@ -165,7 +166,7 @@ async def preview(db: AsyncSession, files, settings_svc, rec_path: str, pid: str
     summary, _ = await _plan(db, files, settings_svc, rec_path, pid)
     row = await files.row(db, pid)
     try:      # и создание хранилища — в потоке: Path.resolve() на отвалившемся CIFS-томе может зависнуть
-        await asyncio.wait_for(asyncio.to_thread(lambda: files.build(row).probe()), PROBE_TIMEOUT_S)
+        await asyncio.wait_for(storage_call(lambda: files.build(row).probe()), PROBE_TIMEOUT_S)
         summary["reachable"], summary["error"] = True, None
     except asyncio.TimeoutError:
         summary["reachable"], summary["error"] = False, f"нет ответа за {PROBE_TIMEOUT_S} с"

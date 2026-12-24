@@ -135,7 +135,10 @@ async def ws_endpoint(ws: WebSocket):
                     await ws.close(code=4401)
                     return
                 for ch, mid in list(subscribed.items()):
-                    if not (await _can_subscribe(app, su, guest, mid))[0]:
+                    allowed, is_leader = await _can_subscribe(app, su, guest, mid)
+                    if allowed:
+                        await hub.subscribe(sub, ch, leader=is_leader)
+                    else:
                         await hub.unsubscribe(sub, ch)
                         subscribed.pop(ch, None)
                         await ws.send_text(json.dumps({"type": "error", "message": "forbidden", "meeting_id": str(mid)}))

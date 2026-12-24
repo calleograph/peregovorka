@@ -92,8 +92,7 @@ class EventHub:
         return Subscriber(self._queue_max, owner=owner, guest=guest)
 
     async def subscribe(self, sub: Subscriber, ch: str, *, leader: bool = False) -> None:
-        if leader:
-            sub.leader_channels.add(ch)
+        (sub.leader_channels.add if leader else sub.leader_channels.discard)(ch)        # повторная подписка обновляет признак: руководителя могли снять
         group = self._subs.setdefault(ch, set())
         first = not group
         group.add(sub)

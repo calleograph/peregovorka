@@ -63,11 +63,11 @@ from .services.settings import SettingsService
 from .workers.asr_sync import run_asr_sync
 from .workers.mail_queue import run_mail_queue
 from .workers.storage_sync import run_storage_sync
-from .workers.reaper import run_reaper
+from .workers.reaper import run_steps
 from .workers.autoupdate import run_autoupdate
 from .services.auto_backup import AutoBackup, run_auto_backup
 from .services.autoupdate import AutoUpdater
-from .workers.retention import run_deletions, run_retention
+from .workers.retention import run_deletions, run_exports, run_retention
 from .workers.segment_consumer import run_consumer
 
 log = logging.getLogger("app")
@@ -438,10 +438,19 @@ def create_app(
                 return lambda: asyncio.create_task(make(), name=name)
 
             leader.register("legacy-ldap-import", _task("legacy-ldap-import", lambda: legacy.auto_import(bg_sm, redis, directory)))
-            leader.register("meeting-reaper", _task("meeting-reaper", lambda: run_reaper(bg_sm, meetings_svc, sip=app.state.sip_routing, outlook_sync=app.state.outlook_sync, manifests=app.state.manifests, finalizer=protocols, video=app.state.video, live=app.state.live)))
+            # сверка присутствия последней: при молчащем LiveKit каждая встреча ждёт тайм-аут. Outlook, хранилища и Egress — в своих циклах
+            leader.register("meeting-reaper", _task("meeting-reaper", lambda: run_steps(bg_sm, protocols.finalize_pending, app.state.sip_routing.sweep, meetings_svc.sync_asr, meetings_svc.reap_once)))
+            leader.register("outlook-sync", _task("outlook-sync", lambda: run_steps(bg_sm, app.state.outlook_sync.tick)))
+            leader.register("manifests", _task("manifests", lambda: run_steps(bg_sm, app.state.manifests.tick)))
+
+            async def _media_reconcile(db):
+                await app.state.live.reconcile(db)                   # первым: повтор запуска эфира перевешивает запись на новое задание
+                await app.state.video.reconcile(db)
+            leader.register("media-reconcile", _task("media-reconcile", lambda: run_steps(bg_sm, _media_reconcile)))
             leader.register("auto-update", _task("auto-update", lambda: run_autoupdate(app.state.autoupdate)))
             leader.register("auto-backup", _task("auto-backup", lambda: run_auto_backup(app.state.auto_backup)))
             leader.register("retention", _task("retention", lambda: run_retention(bg_sm, protocols)))
+            leader.register("export-retry", _task("export-retry", lambda: run_exports(bg_sm, protocols)))
             leader.register("recording-deletions", _task("recording-deletions", lambda: run_deletions(bg_sm, protocols)))
 
             async def _job_orphans():

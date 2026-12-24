@@ -22,7 +22,7 @@ from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Record
 from ..services import diagnostics, timings
 from ..services.audit import write_audit
 from ..services.settings import CHAT_TYPES, FORBIDDEN_EXTENSIONS, GROUPS, SettingsError
-from ..services.storage import SmbError, StorageError, build_storage
+from ..services.storage import SmbError, StorageError, build_storage, storage_call
 from .meetings import meeting_counts, meeting_guests, meeting_out
 from .schemas import MeetingOut
 from ..auth.directory import ldap_call
@@ -122,7 +122,7 @@ async def probe_storage(app, db: AsyncSession, group: str, cfg) -> dict:
         return {"ok": False, "message": "Выгрузка выключена (включите и сохраните).", "ms": 0}
     started = asyncio.get_running_loop().time()
     try:
-        msg = await asyncio.to_thread(backend.test)
+        msg = await storage_call(backend.test)
         ok = True
     except StorageError as exc:
         msg, ok = str(exc), False

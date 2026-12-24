@@ -7,7 +7,7 @@ Backend не импортирует код ASR, ASR не обращается к
 
 - Hash `asr:sessions` — активные сессии: поле = `meeting_id`, значение = JSON
   `{"meeting_id","room_name","room_id","transcribe":true,"record_audio":false,"started_at"}`.
-  Backend пишет при старте встречи и удаляет при завершении.
+  Backend пишет при старте встречи и удаляет при завершении; раз в 10 с ведущий процесс сверяет сессии с базой (потерянные start, stop и смена флагов, `MeetingService.sync_asr`).
   Необязательное поле `e2ee_key` (строка) backend добавляет только для комнат со сквозным шифрованием в режиме «доверенный компонент»: ASR входит в комнату с общим ключом
   (`rtc.E2EEOptions`, PBKDF2) и расшифровывает звук у себя; в режиме «полное E2EE» backend сессию с `transcribe=false, record_audio=false` и без ключа. Ключ живёт одну встречу,
   в логи не пишется (`SessionInfo.e2ee_key` скрыт из repr). См. docs/ENCRYPTION.md.

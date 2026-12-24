@@ -26,7 +26,7 @@ from ..models import ConfigBackupRun, utcnow
 from .audit import audit_now
 from .config_backup import container, exporter, importer
 from .filestore import PrefixedStorage
-from .storage import StorageError
+from .storage import StorageError, storage_call
 
 log = logging.getLogger("app.auto_backup")
 
@@ -102,7 +102,7 @@ class AutoBackup:
         fs = self._app.state.files
         try:
             row = await fs.row(db, cfg.profile_id)
-            base = await asyncio.to_thread(fs.build, row)
+            base = await storage_call(fs.build, row)
         except Exception as exc:  # noqa: BLE001
             raise BackupError(f"Хранилище недоступно: {exc}") from None
         return PrefixedStorage(base, FOLDER)
@@ -193,7 +193,7 @@ class AutoBackup:
                 del payload
                 name = file_name(datetime.now(timezone.utc))
                 sha = hashlib.sha256(blob).hexdigest()
-                victims = await asyncio.to_thread(self._store, backend, name, blob, sha, cfg.keep)
+                victims = await storage_call(self._store, backend, name, blob, sha, cfg.keep)
                 await self._end(run, "ok", "Копия создана" + (f"; удалено старых: {victims}" if victims else ""), file_name=name, size_bytes=len(blob), sha256=sha)
                 await self._audit("backup.create", run, actor_id, True, rotated=victims)
         except Exception as exc:  # noqa: BLE001 — любой сбой фиксируется в истории; сообщение без секретов
@@ -240,9 +240,9 @@ class AutoBackup:
                         name = last.file_name if last else None
                 if not name or not NAME_RE.match(name):
                     raise BackupError("Нет копии для проверки.")
-                blob = await asyncio.to_thread(backend.read_bytes, name)
+                blob = await storage_call(backend.read_bytes, name)
                 sha = hashlib.sha256(blob).hexdigest()
-                side = (await asyncio.to_thread(backend.read_bytes, f"{name}.sha256")).decode("utf-8", "replace").split()[:1]
+                side = (await storage_call(backend.read_bytes, f"{name}.sha256")).decode("utf-8", "replace").split()[:1]
                 if not side or side[0] != sha:
                     raise BackupError("Контрольная сумма файла не совпадает с записанной: копия повреждена.")
                 _, payload = await asyncio.to_thread(container.open_, blob, key)
@@ -266,7 +266,7 @@ class AutoBackup:
         async with s.session_maker() as db:
             backend = await self._target(db, await s.settings_svc.get(db, "auto_backup"))
         try:
-            blob = await asyncio.to_thread(backend.read_bytes, name)
+            blob = await storage_call(backend.read_bytes, name)
         except StorageError as exc:
             await audit_now(self._app, actor_user_id=actor_id, actor_name=actor, action="backup.download", target_type="config_backup", target_id=name, ip=ip,
                             result="failure", details={"error": str(exc)[:200]})
@@ -288,7 +288,7 @@ class AutoBackup:
                 except StorageError:
                     out.append({"name": n, "size_bytes": None})
             return out
-        return await asyncio.to_thread(run)
+        return await storage_call(run)
 
     # --------------------------------------------------------------------------------------- состояние
     async def status(self, db) -> dict:

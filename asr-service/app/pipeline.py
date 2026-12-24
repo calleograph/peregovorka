@@ -116,6 +116,7 @@ class PcmRecorder:
                         self._path.parent.mkdir(parents=True, exist_ok=True)
                         fh = open(self._path, "ab", buffering=0)
                         self._write_t0()
+                        self._pad_resumed(fh)
                     block = bytes(min(size, 65536)) if isinstance(chunk, int) else chunk
                     while remaining:
                         n = fh.write(block[:remaining] if isinstance(chunk, int) else block[size - remaining:])
@@ -140,6 +141,24 @@ class PcmRecorder:
                 side.write_text(f"{self.t0:.3f}", encoding="ascii")
             except OSError as exc:
                 log.error("Не удалось записать отметку времени записи", extra={"path": str(side), "error": str(exc)})
+
+    def _pad_resumed(self, fh) -> None:  # noqa: ANN001
+        """Файл уже начат прежней дорожкой (обрыв связи, перезапуск ASR): разрыв заполняется тишиной, иначе голос после возврата звучал бы в общей записи раньше."""
+        size = fh.tell()
+        try:
+            t0 = float(self._path.with_suffix(".t0").read_text(encoding="ascii"))
+            gap = min(self.t0 - t0 - size / 32000, self.MAX_PAD_S)
+        except (OSError, ValueError, TypeError):  # отметки времени нет или она испорчена: величина разрыва неизвестна
+            return
+        if not size or not gap > self.GAP_PAD_S:  # отметка «из будущего» (часы переводили) даёт отрицательный разрыв
+            return
+        pad = int(gap * 16000) * 2
+        try:
+            while pad:
+                pad -= fh.write(bytes(min(pad, 65536)))
+        except OSError as exc:
+            fh.truncate(size)  # половина отсчёта на конце превратила бы дальнейший звук в шум
+            log.error("Не удалось заполнить разрыв записи тишиной", extra={"path": str(self._path), "error": str(exc)})
 
     def _enqueue(self, chunk: bytes | int) -> None:
         self._ensure_thread()

@@ -86,10 +86,13 @@ async def drop_dead_consumers(redis: Redis, consumer: str) -> None:
 
 async def run_consumer(redis: Redis, session_maker: async_sessionmaker[AsyncSession], *, block_ms: int = 2000) -> None:
     consumer = f"backend-{socket.gethostname()}-{os.getpid()}"     # несколько процессов в контейнере: у каждого своё имя
-    await ensure_group(redis)
+    ready = False
     next_claim = 0.0                     # первый раз сразу: после перезапуска подобрать то, что не успели
     while True:
         try:
+            if not ready:                # внутри цикла: Redis мог быть недоступен при старте или потерять группу вместе с данными
+                await ensure_group(redis)
+                ready = True
             if time.monotonic() >= next_claim:
                 next_claim = time.monotonic() + CLAIM_EVERY_S
                 await claim_stale(redis, session_maker, consumer)
@@ -100,4 +103,5 @@ async def run_consumer(redis: Redis, session_maker: async_sessionmaker[AsyncSess
             raise
         except Exception:  # noqa: BLE001
             log.exception("Ошибка цикла приёма сегментов")
+            ready = False
             await asyncio.sleep(2)

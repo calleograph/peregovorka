@@ -1,9 +1,13 @@
 """Единый слой хранения (профили хранилищ, подпапки) и вложения чата: проверки, права, отказ хранилища, удаление."""
 from __future__ import annotations
 
+import asyncio
+import uuid
 from pathlib import Path
 
 import pytest
+
+from app.models import ChatAttachment
 
 from .conftest import login, make_room, put_settings
 from .test_collab_guests import ghead, guest_join, guest_room
@@ -162,6 +166,36 @@ def test_storage_failure_is_a_clear_error_and_is_journaled(client, monkeypatch):
     client.portal.call(client.app_obj.state.journal.flush)
     items = client.get("/api/v1/admin/journal", params={"limit": 200, "category": "storage"}).json()["items"]
     assert any(e["event"] == "chat_file_save_failed" for e in items)
+
+
+def test_silent_storage_does_not_take_the_common_thread_pool(client, monkeypatch):
+    """SMB-сервер перестал отвечать посреди работы: каждая операция держит поток минутами. Пароли комнат, почта и документы работают в общем пуле и ждать не должны."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.storage import LocalStorage
+
+    room = make_room(client)
+    mid = _join(client, "alice", room["id"])["meeting_id"]
+    att_id = upload(client, mid, "a.txt", b"hello").json()["id"]
+    release = threading.Event()
+    monkeypatch.setattr(LocalStorage, "read_bytes", lambda self, rel: release.wait(20) and b"hello")
+    files, maker = client.app_obj.state.chat_files, client.app_obj.state.session_maker
+
+    async def run():
+        async def read():
+            async with maker() as db:
+                return await files.read(db, await db.get(ChatAttachment, uuid.UUID(att_id)))
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        reads = [asyncio.create_task(read()) for _ in range(3)]
+        await asyncio.sleep(0.3)
+        try:
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: "ok"), 5) == "ok"
+        finally:
+            release.set()
+        assert await asyncio.gather(*reads) == [b"hello"] * 3
+    client.portal.call(run)
 
 
 # ------------------------------------------------------------------------- профили хранилищ

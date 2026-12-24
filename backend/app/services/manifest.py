@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Meeting, MeetingGrant, MeetingParticipant, Protocol, Recording, Room, RoomAcl, RoomDeny, RoomModerator, User, utcnow
-from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound
+from .storage import LocalStorage, StorageBackend, StorageError, StorageNotFound, storage_call
 
 log = logging.getLogger("app.manifest")
 FORMAT = "peregovorka-meeting-manifest"
@@ -180,6 +180,9 @@ class ManifestService:
             try:
                 await self.refresh(db, uuid.UUID(mid if isinstance(mid, str) else mid.decode()))
                 done += 1
+            except asyncio.CancelledError:             # остановка или потеря роли ведущего: отметка уже снята, без возврата паспорт не обновился бы
+                await self.mark(mid if isinstance(mid, str) else mid.decode())
+                raise
             except Exception:  # noqa: BLE001
                 log.exception("Не удалось записать паспорт встречи", extra={"meeting_id": str(mid)})
         return done
@@ -233,7 +236,7 @@ class ManifestService:
         seen: set = set()
         for folder, directory, storage, group in targets:
             try:
-                n = await asyncio.to_thread(self._write_one, storage, folder, directory, ctx, inst, group, seen)
+                n = await storage_call(self._write_one, storage, folder, directory, ctx, inst, group, seen)
                 written += n
             except StorageError as exc:
                 log.warning("Паспорт встречи не записан", extra={"meeting_id": str(meeting_id), "folder": folder, "error": str(exc)[:200]})

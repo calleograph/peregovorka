@@ -11,12 +11,14 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from app.models import Meeting, Protocol, Recording, TranscriptSegment
+from app.models import Meeting, Protocol, Recording, Room, TranscriptSegment
 from app.services import video_rec
 from app.services.asr_bridge import SEGMENTS_STREAM
+from app.services.manifest import DIRTY
 from app.services.recordings import BYTES_PER_SEC, drop_pcm, finalize_pcm_files
 from app.services.storage import meeting_relpath
-from app.workers.segment_consumer import GROUP, claim_stale, drop_dead_consumers, ensure_group, process_batch
+from app.workers.reaper import run_steps
+from app.workers.segment_consumer import GROUP, claim_stale, drop_dead_consumers, ensure_group, process_batch, run_consumer
 from .conftest import make_room
 from .test_transcripts import _join, _segment
 from .test_video_recording import call
@@ -74,6 +76,43 @@ def test_only_idle_consumers_without_messages_are_forgotten(client):
         await drop_dead_consumers(r, "new")
         return [c["name"] for c in await r.xinfo_consumers(SEGMENTS_STREAM, GROUP)]
     assert "old" in client.portal.call(run), "у него есть неподтверждённое сообщение"
+
+
+def test_consumer_survives_redis_missing_at_start_and_a_lost_group(client, monkeypatch):
+    """Перезагрузка хоста: backend поднялся раньше Redis. Потом Redis очистили. В обоих случаях приём реплик продолжается без перезапуска backend."""
+    room = make_room(client)
+    a = _join(client, "alice", room["id"])
+    app = client.app_obj
+    r = app.state.redis
+    real, real_sleep, calls = r.xgroup_create, asyncio.sleep, []
+
+    async def flaky(*args, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("Redis ещё не поднялся")
+        return await real(*args, **kw)
+    monkeypatch.setattr(r, "xgroup_create", flaky)
+    monkeypatch.setattr("app.workers.segment_consumer.asyncio.sleep", lambda s: real_sleep(min(s, 0.02)))
+
+    async def stored(n: int) -> bool:
+        for _ in range(200):
+            async with app.state.session_maker() as db:
+                if (await db.execute(select(func.count()).select_from(TranscriptSegment))).scalar_one() == n:
+                    return True
+            await real_sleep(0.02)
+        return False
+
+    async def run():
+        task = asyncio.create_task(run_consumer(r, app.state.session_maker, block_ms=10))
+        try:
+            await r.xadd(SEGMENTS_STREAM, _segment(a["meeting_id"], a["identity"], "Пока Redis поднимался"))
+            assert await stored(1)
+            await r.delete(SEGMENTS_STREAM)
+            await r.xadd(SEGMENTS_STREAM, _segment(a["meeting_id"], a["identity"], "После потери группы"))
+            assert await stored(2)
+        finally:
+            task.cancel()
+    client.portal.call(run)
 
 
 # ---------------------------------------------------------------------------------------- каталоги
@@ -212,6 +251,111 @@ def test_repeated_processing_does_not_duplicate_the_transcript_document(client, 
 
 async def _count(db, mid):
     return (await db.execute(select(func.count()).select_from(Protocol).where(Protocol.meeting_id == uuid.UUID(mid), Protocol.kind == "transcript"))).scalar_one()
+
+
+# ---------------------------------------------------------------------------------------- шаги ведущего
+def test_failure_of_one_meeting_does_not_stop_the_check_of_the_others(client, monkeypatch):
+    svc = client.app_obj.state.meetings
+    mids = [_join(client, "alice", make_room(client)["id"])["meeting_id"] for _ in range(3)]
+    seen = []
+
+    async def reconcile(db, meeting):
+        seen.append(str(meeting.id))
+        if len(seen) == 1:
+            raise OSError("сервер звонков не отвечает")
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    assert call(client, svc.reap_once) == 3
+    assert sorted(seen) == sorted(mids)
+
+
+def test_asr_sessions_follow_the_database(client):
+    """Redis был недоступен в момент start, stop или смены флагов: распознавание не начиналось, шло после встречи или после того, как его выключили."""
+    app = client.app_obj
+    svc, r = app.state.meetings, app.state.redis
+    now = datetime.now(timezone.utc)
+    ago = now - timedelta(minutes=5)
+    # имя: (начата, завершена, распознавание в базе, что записано в сессии, шифрование комнаты)
+    cases = {
+        "lost_start": (ago, None, True, None, "off"), "lost_pause": (ago, None, False, True, "off"), "lost_stop": (ago, ago, True, True, "off"),
+        "switched_off": (ago, None, False, None, "off"), "in_order": (ago, None, True, True, "off"), "starting": (now, None, True, None, "off"),
+        "ending": (ago, now, True, True, "off"), "no_key": (ago, None, True, None, "full")}
+    ids = {}
+
+    async def seed(db):
+        await r.delete("asr:sessions")
+        for name, (started, ended, on, session, e2ee) in cases.items():
+            room = await db.get(Room, uuid.UUID(rooms[name]))
+            room.e2ee_mode = e2ee
+            m = Meeting(room_id=room.id, livekit_room=f"m-{uuid.uuid4().hex}", started_at=started, ended_at=ended, transcription_enabled=on, record_audio=False)
+            db.add(m)
+            await db.flush()
+            ids[str(m.id)] = name
+            if session is not None:
+                await app.state.bridge.start(meeting_id=str(m.id), room_name=m.livekit_room, room_id=str(room.id), transcribe=session, record_audio=False)
+        await db.commit()
+        await r.delete("asr:control")
+    rooms = {name: make_room(client)["id"] for name in cases}
+    call(client, seed)
+
+    async def state(_db):
+        sessions = {ids[mid]: s["transcribe"] for mid, s in (await app.state.bridge.sessions()).items()}
+        return sessions, sorted((ids[f["meeting_id"]], f["type"]) for _id, f in await r.xrange("asr:control"))
+    assert call(client, svc.sync_asr) == 3
+    sessions, commands = call(client, state)
+    assert sessions == {"lost_start": True, "lost_pause": False, "in_order": True, "ending": True}
+    assert commands == [("lost_pause", "config"), ("lost_start", "config"), ("lost_stop", "stop")]
+    assert call(client, svc.sync_asr) == 0
+
+
+def test_leader_steps_do_not_wait_for_each_other_and_stop_with_the_role(client_with_workers):
+    leader = client_with_workers.app_obj.state.leader
+    assert _wait(lambda: leader.is_leader)
+
+    async def run():
+        tasks = {n: t for n, t in leader._running.items() if n in ("meeting-reaper", "outlook-sync", "manifests", "media-reconcile", "export-retry")}
+        assert len(tasks) == 5 and not any(t.done() for t in tasks.values())
+        await leader._stop_all()
+        return all(t.cancelled() for t in tasks.values())
+    assert client_with_workers.portal.call(run)
+
+
+def test_a_failed_step_does_not_cancel_the_next_ones(client):
+    done = []
+
+    async def broken(_db):
+        raise OSError("служба не отвечает")
+
+    async def fine(_db):
+        done.append(1)
+
+    async def run():
+        task = asyncio.create_task(run_steps(client.app_obj.state.session_maker, broken, fine, interval=0.01))
+        while len(done) < 2:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    client.portal.call(lambda: asyncio.wait_for(run(), 5))
+
+
+def test_passport_mark_survives_a_restart_in_the_middle_of_writing(client, monkeypatch):
+    manifests, r = client.app_obj.state.manifests, client.app_obj.state.redis
+
+    async def run():
+        entered = asyncio.Event()
+
+        async def hang(db, mid):
+            entered.set()
+            await asyncio.sleep(60)
+        monkeypatch.setattr(manifests, "refresh", hang)
+        mid = uuid.uuid4()
+        await manifests.mark(mid)
+        task = asyncio.create_task(manifests.tick(None))
+        await entered.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return await r.smembers(DIRTY) == {str(mid)}
+    assert client.portal.call(run)
 
 
 # ---------------------------------------------------------------------------------------- видео
