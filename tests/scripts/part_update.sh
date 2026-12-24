@@ -236,10 +236,10 @@ mkdir -p "$TMP/upd-data/backups"
 for n in {01..14}; do echo dump-of-other > "$TMP/upd-data/backups/pg-upd-db-20260101-0000$n.dump"; done
 touch -d '+1 hour' "$TMP/upd-data/backups/pg-upd-db-20260101-000014.dump"
 OUTR="$(cd "$TMP/cl" && env PATH="$UBIN:$PATH" HEALTHY_DB=1 FAKE_DB="$FDB" bash "$UPD" --yes --skip-preflight --skip-models --skip-smoke --wait 3 2>&1)"; RCR=$?
-t "обновление: для отката выбран именно свой дамп, ротация сохранила 14 наборов" bash -c '
+t "обновление: для отката выбран именно свой дамп, ротация не тронула наборы по расписанию" bash -c '
   b="$(sed -n "s/^db_backup=//p" "$1/state/last-update.state")"
   [[ "$b" == *"-pre-${2:0:12}.dump" ]] && grep -qx dump-of-0001 "$b" &&
-    [ "$(ls "$1"/backups/pg-upd-db-*.dump | wc -l)" = 14 ]' _ "$TMP/upd-data" "$H0"
+    [ "$(ls "$1"/backups/pg-upd-db-20260101-*.dump | wc -l)" = 14 ]' _ "$TMP/upd-data" "$H0"
 t "обновление: дошло до миграций и проверки после них, код 1" eq "$RCR" 1
 t "после слияния продолжает НОВАЯ версия скрипта (фаза 2) и печатает прогресс этапов" bash -c 'grep -q "Продолжает уже НОВАЯ версия" <<<"$1" && grep -q "Миграции базы данных" <<<"$1"' _ "$OUTR"
 t "миграция 0001 → 0002 выполнена после копии БД" bash -c 'grep -q "Ревизия БД: текущая 0001 · целевая (head) 0002" <<<"$1" && grep -q "схема БД обновлена" "$2/state/update-actions.log"' _ "$OUTR" "$TMP/upd-data"

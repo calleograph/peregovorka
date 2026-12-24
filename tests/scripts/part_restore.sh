@@ -109,6 +109,10 @@ t "backup: путь для отката указывает на свой дам�
   f="$(backup --no-rotate --print-path --label pre-restore)" &&
     [[ "$f" == "$BK/data/backups/bkp-db-"*"-pre-restore.dump" ]] && [ -s "$f" ] &&
     [ "$(ls "$BK"/data/backups/bkp-db-20260101-*.dump | wc -l)" = 51 ]'
+t "backup: копия перед обновлением вытесняет только такие же копии (14), наборы с --keep 60 остаются" bash -c '
+  for n in {1..16}; do n=$(printf %02d "$n"); echo old > "$BK/data/backups/bkp-db-20260102-0000$n-pre-aaaa.dump"; done
+  grep -v ^BACKUP_COPY_DIR "$BK/.env" > "$BK/.env-local"
+  backup --env "$BK/.env-local" --label pre-bbbb && [ "$(ls "$BK"/data/backups/bkp-db-20260101-*.dump | wc -l)" = 51 ] && [ "$(ls "$BK"/data/backups/bkp-db-*-pre-*.dump | wc -l)" = 14 ] && ls "$BK"/data/backups/*-pre-bbbb.dump'
 t "restore: сверка суммы именно выбранного файла до остановки" bash -c '
   source "$ROOT/scripts/lib/common.sh"
   POSTGRES_DB=app; DATA_ROOT="$BK/data"; dc() { :; }
