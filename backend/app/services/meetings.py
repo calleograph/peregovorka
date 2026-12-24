@@ -492,9 +492,12 @@ class MeetingService:
         return True
 
     # ------------------------------------------------- присутствие (webhook)
-    async def on_participant_joined(self, db: AsyncSession, meeting_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    async def on_participant_joined(self, db: AsyncSession, meeting_id: uuid.UUID, user_id: uuid.UUID, identity: str = "") -> None:
         meeting = await db.get(Meeting, meeting_id, options=MEETING_LITE)          # приходит на подключение каждого участника
         if meeting is None or meeting.ended_at is not None:
+            return
+        if await self.was_removed(db, meeting_id, user_id):      # руководитель удалил, а выданный раньше токен звонка ещё действует (до 5 минут)
+            await remove_participant(self._s, meeting.livekit_room, identity or user_identity(user_id))
             return
         row = (await db.execute(select(MeetingParticipant).where(
             MeetingParticipant.meeting_id == meeting_id, MeetingParticipant.user_id == user_id,
