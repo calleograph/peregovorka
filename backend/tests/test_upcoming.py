@@ -92,6 +92,19 @@ def test_invitee_who_logs_in_later_is_matched_by_email_and_acl_only_user_sees_co
     assert client.get(f"{API}/rooms/{j['id']}/invitees").status_code == 403
 
 
+def test_typed_email_does_not_open_someone_elses_invitation(client):
+    """carol вписала в профиль адрес приглашённого bob: встреча остаётся видна ему, а не ей — и при уже сохранённом списке, и при новом."""
+    for who in ("bob", "carol"):
+        login(client, who)
+    login(client, "root")
+    assert client.put("/api/v1/admin/settings/profile_policy", json={"editable_fields": "email"}).status_code == 200
+    login(client, "carol")
+    assert client.patch("/api/v1/profile", json={"fields": {"email": "bob@corp.test"}}).status_code == 200
+    j, *_ = _schedule(client)
+    assert _item(client, "carol", j["id"]) is None
+    assert _item(client, "bob", j["id"])["mine"] is True
+
+
 async def _scalar(db, q):
     return (await db.execute(q)).scalar_one_or_none()
 

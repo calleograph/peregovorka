@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
 from ..models import Meeting, MeetingParticipant, Room, RoomAcl, RoomDeny, RoomGroupAccess, RoomGroupMember, RoomInvitee, RoomModerator, User
+from ..profiles.manual import trusted_email
 from . import outlook as ol
 from . import peer_rooms
 from . import recurrence as rc
@@ -28,7 +29,8 @@ _COLS = ("id", "slug", "name", "room_type", "lifetime", "lifecycle", "created_by
 
 
 async def _my_email(db: AsyncSession, su: SessionUser) -> str:
-    return ((await db.execute(select(User.email).where(User.id == su.user_id))).scalar_one_or_none() or "").strip().lower()
+    user = await db.get(User, su.user_id)
+    return trusted_email(user).lower() if user is not None else ""
 
 
 async def _invited(db: AsyncSession, su: SessionUser, room_ids: list) -> set:

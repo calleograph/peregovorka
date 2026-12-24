@@ -81,6 +81,24 @@ def test_calendar_needs_the_server_connection_and_group_membership(client):
     assert client.get(f"{C}/status").json()["available"] is True
 
 
+def test_mailbox_is_not_taken_from_the_address_the_employee_typed(client, directory):
+    """Администратор разрешил править почту: ящик всё равно открывается по адресу каталога, а без него — отказ с объяснением."""
+    _cfg(client)
+    g = _graph(client)
+    assert client.put("/api/v1/admin/settings/profile_policy", json={"editable_fields": "title,email"}).status_code == 200
+    g.add_event("alice@corp.test", **_ev(subject="Свой план"))
+    g.add_event("bob@corp.test", **_ev(subject="Чужой план"))
+    login(client, "alice")
+    assert client.patch("/api/v1/profile", json={"fields": {"email": "bob@corp.test"}}).status_code == 200
+    assert _connect(client)["email"] == "alice@corp.test"
+    assert [e["title"] for e in client.get(f"{C}/events", params=_window()).json()["events"]] == ["Свой план"]
+    object.__setattr__(directory.users["alice"][1], "email", None)
+    login(client, "alice")
+    st = client.get(f"{C}/status").json()
+    assert st["reason"] == "no_email" and "самостоятельно" in st["message"] and st["connected"] is False
+    assert client.post(f"{C}/connect", json={"accept": True}).status_code == 403 and client.get(f"{C}/events", params=_window()).status_code == 403
+
+
 def test_connection_requires_explicit_consent_and_proves_access_first(client):
     _cfg(client)
     g = _graph(client)

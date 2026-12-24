@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth.deps import SessionUser
 from ..models import CalendarCreateRequest, CalendarLink, Meeting, Room, User, utcnow
+from ..profiles.manual import trusted_email
 from . import outlook as ol
 from . import recurrence as rc
 from . import upcoming as up
@@ -70,12 +71,13 @@ def reason_off(cfg: Any, su: SessionUser, email: str) -> tuple[str, str] | None:
     if wanted and not (su.is_admin or wanted & {g.lower() for g in su.groups}):
         return "group", "Календарь доступен только сотрудникам из выбранных администратором групп."
     if not email or len(email) > 254 or not _EMAIL.fullmatch(email):
-        return "no_email", "В вашем профиле нет адреса почты. Он берётся из каталога: обратитесь к администратору."
+        return "no_email", "В каталоге нет адреса вашей почты (указанный в профиле самостоятельно для календаря не подходит). Обратитесь к администратору."
     return None
 
 
 async def _user_email(db: AsyncSession, su: SessionUser) -> str:
-    return ((await db.execute(select(User.email).where(User.id == su.user_id))).scalar_one_or_none() or "").strip().lower()
+    user = await db.get(User, su.user_id)
+    return trusted_email(user).lower() if user is not None else ""
 
 
 async def status(db: AsyncSession, su: SessionUser, cfg: Any) -> dict:
