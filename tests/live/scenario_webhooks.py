@@ -96,6 +96,8 @@ async def main():
         # интеграция с правами «завершить» и «читать» + ключ
         cl = (await api(R, "POST", "/api/v1/admin/public-api/clients", {"name": "завершатель", "scopes": ["meetings:end", "meetings:read"]}, csrf))["j"]
         key = (await api(R, "POST", f"/api/v1/admin/public-api/clients/{cl['id']}/keys", {}, csrf))["j"]["secret"]
+        ops = next(r for r in (await api(R, "GET", "/api/v1/rooms"))["j"] if r["slug"] == "ops")
+        await api(R, "POST", f"/api/v1/rooms/{ops['id']}/join", {}, csrf)          # идущая встреча в «Эксплуатации»: сценарий не рассчитывает на то, что её начал кто-то другой
         live = await R.js(f"fetch('/api/public/v1/meetings?state=active',{{headers:{{Authorization:'Bearer {key}'}}}}).then(r=>r.json())")
         mid = next(m["id"] for m in live["items"] if m["room"]["slug"] == "ops")
         S.check("есть идущая встреча для проверки", bool(mid), mid)

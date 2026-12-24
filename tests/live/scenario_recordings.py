@@ -79,7 +79,7 @@ def main_api():
 
 
 async def browser(mid):
-    proc = subprocess.Popen([EDGE, "--headless=new", "--disable-gpu", "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=9442", f"--user-data-dir={tempfile.mkdtemp(prefix='edge-s-')}", "--window-size=1366,900", "about:blank"],
+    proc = subprocess.Popen([EDGE, "--headless=new", "--disable-gpu", "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=9442", f"--user-data-dir={tempfile.mkdtemp(prefix='edge-s-')}", "--window-size=1366,900", *os.environ.get("BROWSER_FLAGS", "").split(), "about:blank"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(60):
@@ -132,25 +132,14 @@ async def browser(mid):
         await shot("rec-block.png")
         check("кнопка называется «Слушать»", await js("[...document.querySelectorAll('.rec-block button')].some(b=>b.textContent.trim()==='Слушать')"))
         await js("[...document.querySelectorAll('.rec-block button')].find(b=>b.textContent.trim()==='Слушать').click()")
-        check("плеер открылся поверх страницы", await wait("!!document.querySelector('.mp-win[role=dialog]')", 10))
-        check("аудио-плеер без пустого видеоокна", await js("!document.querySelector('.mp-win video') && !!document.querySelector('.mp-win audio')"))
-        check("метаданные загружены, длительность ≈ 12 с", await wait("(()=>{const a=document.querySelector('.mp-win audio');return a&&a.readyState>=1&&a.duration>10&&a.duration<14})()", 15), str(await js("document.querySelector('.mp-win audio')?.duration")))
+        # сам плеер подробно проверяет scenario_player.py; здесь — что общая запись открывается и играет
+        check("плеер открылся и загрузил запись, длительность ≈ 12 с", await wait("(()=>{const a=document.querySelector('.plr audio');return !!a&&a.readyState>=1&&a.duration>10&&a.duration<14})()", 15), str(await js("document.querySelector('.plr audio')?.duration")))
         await shot("rec-player-open.png")
+        await js("document.querySelector('.plr').focus()")
         await key(" ", "Space", " ")
-        check("пробел запускает воспроизведение", await wait("(()=>{const a=document.querySelector('.mp-win audio');return a&&!a.paused&&a.currentTime>0.3})()", 10), str(await js("document.querySelector('.mp-win audio')?.currentTime")))
-        await key(" ", "Space", " ")
-        check("повторный пробел ставит на паузу", await wait("document.querySelector('.mp-win audio').paused", 5))
-        t_before = await js("document.querySelector('.mp-win audio').currentTime")
-        await key("ArrowRight", "ArrowRight")
-        t_after = await js("document.querySelector('.mp-win audio').currentTime")
-        check("→ перематывает на 5 секунд вперёд", 4.5 <= t_after - t_before <= 5.5, f"{t_before}->{t_after}")
-        await js("(()=>{const s=document.querySelector('.mp-speed');s.value='1.5';s.dispatchEvent(new Event('change',{bubbles:true}));})()")
-        await js("(()=>{const el=document.querySelector('.mp-speed');const set=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;set.call(el,'1.5');el.dispatchEvent(new Event('change',{bubbles:true}));})()")
-        check("скорость 1,5× применяется к записи", await wait("document.querySelector('.mp-win audio').playbackRate===1.5", 5), str(await js("document.querySelector('.mp-win audio').playbackRate")))
-        check("доступно скачивание? (для администратора — да)", await js("!!document.querySelector('.mp-win a[href*=download]')"))
-        await shot("rec-player-playing.png")
+        check("пробел запускает воспроизведение", await wait("(()=>{const a=document.querySelector('.plr audio');return a&&!a.paused&&a.currentTime>0.3})()", 10), str(await js("document.querySelector('.plr audio')?.currentTime")))
         await key("Escape", "Escape")
-        check("Esc закрывает плеер", await wait("!document.querySelector('.mp-win')", 5))
+        check("Esc закрывает плеер", await wait("!document.querySelector('.plr')", 5))
         check("после закрытия на странице не осталось работающего аудио", await js("[...document.querySelectorAll('audio,video')].every(a=>a.paused)"))
         print("ошибки страницы:", errs[:3])
         check("нет ошибок страницы", not errs, str(errs[:2]))

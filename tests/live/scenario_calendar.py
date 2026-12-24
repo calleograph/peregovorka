@@ -15,7 +15,7 @@ FIRST = "(() => ({tag: document.activeElement?.tagName, label: document.activeEl
 
 def dev(body):
     """Подставной Graph живёт в процессе стенда: управляется напрямую (через прокси Vite служебные адреса /__dev не проходят)."""
-    url = f"http://127.0.0.1:{os.environ.get('LIVE_PORT', '8000')}/__dev/calendar"
+    url = os.environ.get("LIVE_BACKEND", "http://127.0.0.1:8000") + "/__dev/calendar"
     return json.load(urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json"})))
 
 

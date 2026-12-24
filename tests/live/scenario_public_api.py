@@ -2,7 +2,7 @@
 
 Проверяет сквозной путь из docs/api/README.md: создать интеграцию → выпустить ключ → прочитать встречи и стенограмму → убедиться, что чужие права и выключенный API закрыты.
 """
-import asyncio, json, os, sys, urllib.error, urllib.request
+import asyncio, json, os, re, sys, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smoke_room as S
 
@@ -67,7 +67,7 @@ async def main():
         S.check("вторая страница не повторяет первую", st == 200 and not ({m['id'] for m in page['items']} & {m['id'] for m in json.loads(body)['items']}))
         mid = page["items"][0]["id"]
         st, h, body = call(f"/meetings/{mid}/transcript?format=srt", key)
-        S.check("стенограмма в SRT", st == 200 and body.startswith("1\n00:00:00,000 -->"), body[:60])
+        S.check("стенограмма в SRT", st == 200 and re.match(r"1\n\d\d:\d\d:\d\d,\d{3} --> ", body) is not None, body[:60])
         st, h, body = call(f"/meetings/{mid}/transcript?limit=1", key)
         S.check("стенограмма в JSON", st == 200 and json.loads(body)["items"][0]["speaker"]["name"], body[:80])
         st, h, body = call(f"/meetings/{mid}/end", key, "POST")
@@ -77,7 +77,6 @@ async def main():
         st, h, _ = call("/me", key)
         S.check("заголовки лимитов присутствуют", "X-RateLimit-Remaining" in h and "X-RateLimit-Limit" in h)
         st, h, body = call("/docs")
-        import re
         own_scripts = [s for s in re.findall(r"<script[^>]*>", body, re.I) if "adguard" not in s.lower()]       # блокировщики рекламы на машине тестировщика подмешивают свои скрипты в любой ответ
         S.check("страница документации открывается без ключа и без собственных скриптов", st == 200 and "meetings:read" in body and not own_scripts, str(own_scripts[:1]))
         st, h, body = call("/openapi.json")

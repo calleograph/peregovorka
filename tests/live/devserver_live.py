@@ -10,11 +10,13 @@ from app.config import Settings
 from app.main import create_app
 from app.models import Base, Meeting, MeetingParticipant, Room, RoomAcl, RoomModerator, TranscriptSegment, User, utcnow
 from conftest import FakeDirectory, ADMIN_GROUP, STAFF_GROUP
+from app.api import media as _media
 from app.services import transfer as _tr
 if os.environ.get('LIVE_FIXED_CAPTCHA'):          # только стенд: ответ CAPTCHA известен сценарию (алфавит из одного символа)
     from app.security import imgcaptcha as _ic
     _ic.ALPHABET = 'A'
 _tr.SETTLE_S, _tr.RECENT_S, _tr.GRACE_S, _tr.READ_QUIET_S = 0, 0, 3, 4          # стенд: перенос без ожидания «устоявшейся» встречи, отсрочка удаления источника — секунды
+_media.READ_QUIET_S = 4          # то же значение, импортированное в api/media.py
 
 DATA = os.environ.get("LIVE_DATA", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 os.makedirs(DATA, exist_ok=True)
@@ -210,7 +212,7 @@ async def _dev_calendar(body: dict = Body(default={})):
         g.add_event(mb, id="INVITE", subject="Планирование от руководителя", organizer={"emailAddress": {"address": "boss@corp.test", "name": "Руководитель"}}, attendees=[att("alice@corp.test", "Алиса")], **span(2, 14, 0, 60))
         g.add_event(mb, id="INC", subject="Разбор инцидента", location={"displayName": "http://localhost:5173/rooms/tmp-k7f3p2"}, **span(2, 16, 0, 60))
         g.add_event(mb, id="CANC", subject="Отменённая встреча", isCancelled=True, **span(3, 13))
-        g.add_event(mb, id="ALLDAY", subject="Конференция (весь день)", isAllDay=True, **span(4, 0, 0, 1440))
+        g.add_event(mb, id="ALLDAY", subject="Конференция (весь день)", isAllDay=True, **span(3, 0, 0, 1440))
         # короткие, пересекающиеся и очень длинные события — для проверки вида сетки (scenario_calendar_visual.py)
         g.add_event(mb, id="S15", subject="Быстрый вопрос", **span(1, 12, 0, 15))
         g.add_event(mb, id="S30", subject="Короткий созвон", attendees=[att("bob@corp.test", "Боб Петров")], **span(1, 12, 0, 30))

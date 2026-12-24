@@ -56,7 +56,7 @@ async def main():
         await A.js("document.querySelector('.card label.check input[type=checkbox]').click()")
         S.check("включено: пробный срок и кнопка «Подтвердить»", await A.wait_for("document.body.innerText.includes('Подтвердите настройку')", 10), (await A.js("document.querySelector('.card').innerText.slice(0, 500)")) or "")
         await A.shot("sec-ip-access-pending")
-        far = await api(A, "GET", "/captcha/challenge?scope=login", None, {"X-Dev-Peer": "198.51.100.200"})
+        far = await api(A, "GET", "/auth/me", None, {"X-Dev-Peer": "198.51.100.200"})
         S.check("чужой адрес получает нейтральный 403 без подробностей", far["status"] == 403 and far["data"] and far["data"]["detail"]["code"] == "access_restricted" and far["status"] == 403 and far["data"]["detail"]["message"].startswith("Доступ к сервису ограничен") and "203.0.113" not in json.dumps(far["data"]), json.dumps(far)[:200])
         near = await api(A, "GET", "/captcha/challenge?scope=login", None, {"X-Dev-Peer": "203.0.113.20"})
         S.check("адрес из разрешённой подсети проходит", near["status"] == 200)
