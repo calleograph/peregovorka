@@ -127,3 +127,15 @@ def test_participant_does_not_control_meeting_of_a_group_room(client, directory)
     assert client.post(f"{API}/rooms/{rid}/join", json={}).json()["client"]["can_control"] is True
     assert client.post(f"{API}/meetings/{mid}/transcription", json={"enabled": False}).status_code == 200
     assert client.post(f"{API}/meetings/{mid}/end").status_code == 204
+
+
+def test_group_owner_saves_room_without_own_leaders_and_gets_its_materials(client, directory):
+    """Редактор комнаты всегда присылает список руководителей; в комнате группы он пуст, а «руководители» в рассылке — люди группы."""
+    _, rid = _group_room(client, directory)
+    r = client.patch(f"{API}/rooms/{rid}/manage", json={"name": "Планёрка отдела", "moderators": []})
+    assert r.status_code == 200 and r.json()["name"] == "Планёрка отдела", r.text
+    pv = client.post(f"{API}/rooms/{rid}/manage/delivery-preview", json={"mail_delivery": {"enabled": True, "materials": ["protocol"], "recipients": {"leaders": True}}})
+    assert [x["email"] for x in pv.json()["recipients"]] == ["bob@corp.test"], pv.text
+    room = make_room(client, name="Вне группы", moderators=[_user(directory, "bob")])
+    login(client, "bob")
+    assert client.patch(f"{API}/rooms/{room['id']}/manage", json={"moderators": []}).status_code == 422, "без группы последнего руководителя убрать нельзя"

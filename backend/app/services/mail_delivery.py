@@ -304,19 +304,20 @@ class DeliveryService:
             out[key] = Recipient(email, name, source, problem)
 
         r = spec["recipients"]
+        leaders = [*room.moderators, *room.group_managers]           # комнатой группы руководят и её владельцы с операторами
         removed = {p.user_id for p in meeting.participants if p.removed_at is not None} if meeting is not None else set()      # удалённым руководителем материалы не уходят, как и гостям
         if r.get("owner"):
             # владелец комнаты — её создатель; у комнат без известного создателя — первый руководитель-пользователь (иначе в просмотре будет видно «нет адреса»)
             owner = await db.get(User, room.created_by_user_id) if room.created_by_user_id else None
             if owner is None:
-                first = next((m for m in room.moderators if m.subject_type == "user"), None)
+                first = next((m for m in leaders if m.subject_type == "user"), None)
                 owner = (await db.execute(select(User).where(func.lower(User.ad_guid) == first.subject_ref.lower()))).scalar_one_or_none() if first else None
             add(owner.email if owner else None, (owner.display_name if owner else None) or room.created_by_name or "владелец комнаты", "owner")
         if r.get("organizer") and meeting is not None and meeting.started_by_user_id not in removed:
             org = await db.get(User, meeting.started_by_user_id) if meeting.started_by_user_id else None
             add(org.email if org else None, (org.display_name if org else None) or "организатор встречи", "organizer")
         if r["leaders"]:
-            for m in room.moderators:
+            for m in leaders:
                 if m.subject_type == "user":
                     u = (await db.execute(select(User).where(func.lower(User.ad_guid) == m.subject_ref.lower()))).scalar_one_or_none()
                     add(u.email if u else None, (u.display_name if u else None) or m.display_name or m.subject_ref, "leader")

@@ -380,7 +380,7 @@ async def patch_manage(room_id: uuid.UUID, body: RoomManagePatch, request: Reque
         await _apply_sip(request, db, room, fields["sip"], changed)
     if body.moderators is not None:
         rows = _mod_rows(body.moderators)
-        if not rows and not su.is_admin:
+        if not rows and not su.is_admin and not room.group_managers:       # комнатой группы и без своих руководителей управляют люди группы
             raise HTTPException(status_code=422, detail="У комнаты должен остаться хотя бы один руководитель (иначе ею сможет управлять только администратор сервера)")
         room.moderators.clear()
         await db.flush()
