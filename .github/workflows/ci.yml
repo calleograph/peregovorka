@@ -52,7 +52,8 @@ jobs:
           key: apt-backend-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       # те же точные версии, что в образе (constraints.txt): CI проверяет выпускаемый комплект, а не «самые новые в диапазоне»
       - run: pip install -r backend/requirements-dev.txt -c backend/constraints.txt
-      - run: pytest -q --junitxml=junit.xml
+      - timeout-minutes: 60
+        run: pytest -v --junitxml=junit.xml      # -v: в журнале видно, какой тест шёл последним
         working-directory: backend
       # при падении тестов их имена и первая строка ошибки выводятся аннотациями (видны и через API, без доступа к журналу задания)
       - if: failure()

@@ -84,10 +84,10 @@ async def in_call(c, room):
 
 
 async def desktop(c):
-    import desktop_lib as D
+    import desktop_lib
     from desktop_app import STUB, probe_in_shell
-    D.results = S.results
-    app = D.App(scale=1.0, port=9360, inspect=9361)
+    desktop_lib.results = S.results
+    app = desktop_lib.App(scale=1.0, port=9360, inspect=9361)
     try:
         await app.start()
         await app.m(STUB)
