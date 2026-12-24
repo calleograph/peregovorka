@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+from sqlalchemy import delete, select
+
 from app.models import ConversationMap, Protocol
 from app.services import protocols as protocols_mod
 from app.services.conv_map import MapService
 from app.services.job_budget import Budget
 from app.services.protocols import ProtocolService, job_key
 
+from .conftest import put_settings
 from .test_access_and_protocols import end_by_alice, meeting_with_two
 
 
@@ -144,3 +147,81 @@ def test_finalize_waits_for_asr_queue_to_drain(client, monkeypatch):
     beats = [{"queue_depth": 1}, {"queue_depth": 0}]
     busy_sleeps, idle_sleeps = client.portal.call(scenario)
     assert busy_sleeps >= 2 and idle_sleeps == 0
+
+
+def test_documents_interrupted_by_a_restart_are_made_again(client, monkeypatch):
+    """Обновление сервера посреди обработки встречи: автопротокол и карта формируются заново. Документ, на котором процесс падает каждый раз, не повторяется вечно."""
+    from app.models import Meeting
+
+    _room, mid = meeting_with_two(client)
+    end_by_alice(client, mid)
+    app = client.app_obj
+    ps: ProtocolService = app.state.protocols
+    client.portal.call(ps.drain)
+    put_settings(client, "protocol", auto_generate=True)
+    built: list = []
+
+    async def generate(*a, **kw):
+        return "текст", {}
+
+    async def build(map_id):
+        built.append(map_id)
+        async with app.state.bg_session_maker() as db:
+            rec = await db.get(ConversationMap, map_id)
+            rec.status, rec.meta = "ready", {}
+            await db.commit()
+    monkeypatch.setattr(ps, "_generate", generate)
+    monkeypatch.setattr(ps.maps, "_run", build)
+
+    async def scenario():
+        meeting_id = uuid.UUID(mid)
+        async with app.state.bg_session_maker() as db:
+            await db.execute(delete(Protocol).where(Protocol.meeting_id == meeting_id))
+            await db.execute(delete(ConversationMap).where(ConversationMap.meeting_id == meeting_id))
+            db.add_all([Protocol(meeting_id=meeting_id, kind="protocol", status="running", created_by="auto", instruction=""),
+                        ConversationMap(meeting_id=meeting_id, status="running", created_by="auto")])       # процесс умер посреди работы
+            m = await db.get(Meeting, meeting_id)
+            m.finalized_at, m.room.auto_map_mode = None, "on"
+            await db.commit()
+        await ps.recover_orphans()
+        for _ in range(2):                                    # второй проход ничего не добавляет
+            await ps.finalize(meeting_id)
+            await ps.drain()
+        async with app.state.bg_session_maker() as db:
+            m = await db.get(Meeting, meeting_id)
+            docs = (await db.execute(select(Protocol.status).where(Protocol.meeting_id == meeting_id, Protocol.kind == "protocol"))).scalars().all()
+            return sorted(docs), m.finalized_at is not None, m.finalize_attempts
+    docs, finalized, attempts = client.portal.call(scenario)
+    assert docs == ["failed", "ready"] and len(built) == 1
+    assert finalized and attempts == 1, "повтор после прерывания учтён как попытка"
+
+
+def test_mail_does_not_wait_for_a_map_whose_process_died(client, monkeypatch):
+    _room, mid = meeting_with_two(client)
+    end_by_alice(client, mid)
+    app = client.app_obj
+    maps = app.state.protocols.maps
+    client.portal.call(app.state.protocols.drain)
+    real_sleep, slept = asyncio.sleep, []
+
+    async def build(map_id):
+        async with app.state.bg_session_maker() as db:
+            rec = await db.get(ConversationMap, map_id)
+            rec.status, rec.meta = "ready", {}
+            await db.commit()
+    monkeypatch.setattr(maps, "_run", build)
+
+    async def quick(s):
+        slept.append(s)
+        await real_sleep(min(s, 0.05))
+    monkeypatch.setattr("app.services.mail_delivery.asyncio.sleep", quick)
+
+    async def scenario():
+        async with app.state.bg_session_maker() as db:
+            db.add(ConversationMap(meeting_id=uuid.UUID(mid), status="running", created_by="auto"))
+            await db.commit()
+        await asyncio.wait_for(app.state.delivery._wait_for_map(uuid.UUID(mid)), 10)
+        async with app.state.bg_session_maker() as db:
+            return (await db.execute(select(ConversationMap.status))).scalar_one()
+    assert client.portal.call(scenario) == "ready", "карта построена заново, а не ожидалась 45 минут"
+    assert slept.count(10) < 20

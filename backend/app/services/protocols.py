@@ -616,10 +616,20 @@ class ProtocolService:
             return f"{type(exc).__name__}: {exc}"
 
     async def _auto_kinds(self, meeting_id: uuid.UUID) -> set[str]:
+        """Что формировать заново не нужно: готово, идёт или закончилось ошибкой. Прерванное перезапуском сервера формируется ещё раз."""
         async with self._sm() as db:
-            kinds = set((await db.execute(select(Protocol.kind).where(Protocol.meeting_id == meeting_id, Protocol.created_by == "auto"))).scalars())
-            if (await db.execute(select(ConversationMap.id).where(ConversationMap.meeting_id == meeting_id).limit(1))).first():
-                kinds.add("map")
+            rows = (await db.execute(select(Protocol.kind, Protocol.meta).where(Protocol.meeting_id == meeting_id, Protocol.created_by == "auto"))).all()
+            cmap = (await db.execute(select(ConversationMap).where(ConversationMap.meeting_id == meeting_id))).scalars().first()
+            if self.maps is not None:
+                cmap = await self.maps.refresh(db, cmap)
+            found = [(kind, (meta or {}).get("error_code") == "interrupted") for kind, meta in rows]
+            if cmap is not None:
+                found.append(("map", cmap.status == "failed" and bool((cmap.meta or {}).get("interrupted"))))
+            kinds = {kind for kind, interrupted in found if not interrupted}
+            if any(kind not in kinds for kind, _ in found):
+                meeting = await db.get(Meeting, meeting_id)
+                meeting.finalize_attempts += 1             # повтор идёт в счёт попыток: документ, на котором процесс падает, не должен повторяться вечно
+                await db.commit()
             return kinds
 
     async def _export_transcript(self, db: AsyncSession, meeting: Meeting, tz: ZoneInfo) -> None:

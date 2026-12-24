@@ -522,8 +522,8 @@ class DeliveryService:
         if maps is None:
             return
         async with self._sm() as db:
-            rec = await maps.get(db, meeting_id)
-            if rec is None:
+            rec = await maps.refresh(db, await maps.get(db, meeting_id))
+            if rec is None or (rec.status == "failed" and (rec.meta or {}).get("interrupted")):      # не было или прервана перезапуском
                 try:
                     rec = await maps.request(db, meeting_id, "автоматическая рассылка")
                 except Exception:  # noqa: BLE001
@@ -532,7 +532,7 @@ class DeliveryService:
         waited = 0
         while waited < limit_s:
             async with self._sm() as db:
-                rec = await maps.get(db, meeting_id)
+                rec = await maps.refresh(db, await maps.get(db, meeting_id))      # процесс, который её строил, мог упасть уже при нас
                 if rec is None or rec.status in ("ready", "failed"):
                     return
             await asyncio.sleep(10)
