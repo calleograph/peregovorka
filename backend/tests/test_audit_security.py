@@ -121,6 +121,37 @@ def test_socket_loses_the_meeting_when_access_is_revoked(client, monkeypatch, lk
         assert got and got["message"] == "forbidden" and got["meeting_id"] == mid
 
 
+def test_socket_of_a_former_leader_stops_receiving_the_private_board(client, monkeypatch, lk_calls):  # noqa: F811
+    monkeypatch.setattr(ws_mod, "SESSION_RECHECK_SECONDS", 0.3)
+    room = make_room(client, moderators=LEADERS, board_access="private")
+    mid = _join(client, "carol", room["id"])["meeting_id"]
+
+    def patch(x: int):
+        assert client.post(f"{API}/meetings/{mid}/whiteboard/patch", json={"patch": {"x": x}, "client_id": "r"}).status_code == 200
+
+    def events(ws) -> list[str]:
+        """Всё, что пришло до ответа на ping, отправленный после паузы на доставку и перепроверку."""
+        time.sleep(1.2)
+        ws.send_json({"type": "ping"})
+        out = []
+        while (m := ws.receive_json())["type"] != "pong":
+            out.append(m["type"])
+        return out
+
+    login(client, "carol")
+    with client.websocket_connect(f"{API}/ws") as ws:
+        ws.send_json({"type": "subscribe", "meeting_id": mid})
+        assert ws.receive_json()["type"] == "subscribed"
+        client.cookies.clear()                       # без выхода: сессия руководителя, открывшего сокет, остаётся действующей
+        login(client, "root")
+        patch(1)
+        assert "whiteboard_patch" in events(ws)
+        assert client.patch(f"{API}/admin/rooms/{room['id']}", json={"moderators": []}).status_code == 200
+        events(ws)
+        patch(2)
+        assert "whiteboard_patch" not in events(ws), "снятый руководитель остаётся во встрече, но закрытую доску больше не видит"
+
+
 # ------------------------------------------------------------------------------------------- события
 def hub_with(*subs):
     h = EventHub(None)
