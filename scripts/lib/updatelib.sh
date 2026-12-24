@@ -151,6 +151,27 @@ upd_state_set() { # KEY VALUE (значение — одна строка без
 upd_state_get() { grep -E "^$1=" "$(upd_state_file)" 2>/dev/null | tail -1 | cut -d= -f2-; }
 upd_marker_file() { echo "${DATA_ROOT}/state/update-in-progress"; }
 
+# Обновление, откат, восстановление, пересборка и исправления меняют одни и те же код, базу и контейнеры: одновременно идёт только одна операция.
+# Блокировку держит отдельный процесс, пока жив вызвавший: PID не меняется при exec во вторую фазу обновления, гибель вызвавшего снимает её сама,
+# а git, docker и прочие дочерние процессы описатель не наследуют. Вложенные вызовы (обновление → откат) узнают свою операцию по PEREGOVORKA_OP_LOCKED.
+op_lock_file() { echo "${DATA_ROOT}/state/operation.lock"; }
+op_busy() { [ -e "$(op_lock_file)" ] && ! flock -n "$(op_lock_file)" true 2>/dev/null; }
+op_lock() { # op_lock "ЧТО ВЫПОЛНЯЕТСЯ" → 1 и сообщение, если идёт другая операция
+  [ -z "${PEREGOVORKA_OP_LOCKED:-}" ] || return 0
+  local f pid="$BASHPID" fd
+  f="$(op_lock_file)"; mkdir -p "${f%/*}" 2>/dev/null
+  { exec {fd}>>"$f"; } 2>/dev/null || { fail "Нет доступа к $f — запустите команду через sudo."; return 1; }
+  if ! flock -w 3 "$fd"; then      # 3 с: держатель только что закончившейся операции снимает блокировку в течение секунды
+    exec {fd}>&-
+    fail "Сейчас выполняется другая операция: $(cat "$f" 2>/dev/null). Дождитесь её окончания и повторите команду."
+    return 1
+  fi
+  printf '%s, процесс %s, начато %s\n' "$1" "$pid" "$(date '+%d.%m %H:%M')" > "$f"
+  ( ( trap '' HUP INT TERM; while kill -0 "$pid" 2>/dev/null; do sleep 1; done ) </dev/null >/dev/null 2>&1 9>&- & )     # 9 — блокировка помощника
+  exec {fd}>&-
+  export PEREGOVORKA_OP_LOCKED=1
+}
+
 # Сохранить ссылки на работающие образы (тегом prev-<commit>): откат возможен даже если старый тег перезаписан сборкой.
 upd_save_prev_images() { # OLD12
   local s cid id tag

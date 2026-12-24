@@ -38,4 +38,5 @@ fi
 [ -n "$ID" ] || die "Укажите ID исправления (scripts/repair.sh --list) или --scan"
 repair_id_valid "$ID" || die "Неизвестное исправление: $ID (допустимы: ${REPAIR_IDS[*]})"
 [ "$(id -u)" -eq 0 ] || die "Нужны права root: sudo scripts/repair.sh $ID"
+op_lock "исправление «$ID»" || exit 1
 repair_apply "$ID" && ok "Исправление «$ID» выполнено" || die "Исправление «$ID» не удалось (подробности выше)"

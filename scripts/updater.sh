@@ -241,7 +241,7 @@ do_component() { # do_component ID — одно действие с компон
   STATE="component"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_TOTAL=2; STEP_NAME="$(comp_text "$id")"; write_status
   reset_log
   printf '=== %s: запущено %s (запросил: %s) ===\n' "$(comp_text "$id")" "$(date '+%Y-%m-%d %H:%M:%S')" "${BY:-?}" >> "$LOG"
-  ( fresh_env; DRY_RUN=0; comp_apply "$id" 2>&1 ) | strip_ansi | mask_stream | pump_log
+  ( fresh_env; DRY_RUN=0; { op_lock "$(comp_text "$id")" && comp_apply "$id"; } 2>&1 ) | strip_ansi | mask_stream | pump_log
   rc="${PIPESTATUS[0]}"
   do_components        # сначала фактическое состояние (быстро): интерфейс видит его одновременно с итогом действия, а не через полминуты
   FINISHED="$(date +%s)"; EXIT_CODE="$rc"; STATE="idle"; STEP_NO=2
@@ -270,7 +270,7 @@ do_repair() { # do_repair ID — одно исправление из белог
   STATE="repairing"; STARTED="$(date +%s)"; FINISHED=0; EXIT_CODE=null; RESULT=""; STEP_NO=0; STEP_TOTAL=1; STEP_NAME="Исправление"; write_status
   reset_log
   printf '=== Исправление «%s» запущено %s (запросил: %s) ===\n' "$id" "$(date '+%Y-%m-%d %H:%M:%S')" "${BY:-?}" >> "$LOG"
-  ( fresh_env; DRY_RUN=0; repair_apply "$id" 2>&1 ) | strip_ansi | mask_stream | pump_log
+  ( fresh_env; DRY_RUN=0; { op_lock "исправление «$id»" && repair_apply "$id"; } 2>&1 ) | strip_ansi | mask_stream | pump_log
   rc="${PIPESTATUS[0]}"
   FINISHED="$(date +%s)"; EXIT_CODE="$rc"; STATE="idle"; STEP_NO=1
   if [ "$rc" -eq 0 ]; then RESULT="ok"; else RESULT="failed"; fi
@@ -284,6 +284,7 @@ do_repair() { # do_repair ID — одно исправление из белог
 # перезапуск сети, DHCP), а одна и та же проблема (тот же текст) исправляется один раз: неудача остаётся в списке для человека.
 auto_repair() {
   local id d f
+  ! op_busy || return 0       # идёт обновление или восстановление: проверим в следующий раз
   for id in "${REPAIR_AUTO[@]}"; do
     f="$DATA_ROOT/state/auto-repair-$id"
     d="$( fresh_env; REPAIR_DETAIL=""; "repair_detect_$id" 2>/dev/null && printf '%s' "$REPAIR_DETAIL" )" || { rm -f "$f.seen"; continue; }

@@ -159,6 +159,8 @@ source "$ROOT/tests/scripts/part_diag.sh"
 source "$ROOT/tests/scripts/part_build.sh"
 # shellcheck source=part_update.sh
 source "$ROOT/tests/scripts/part_update.sh"
+# shellcheck source=part_oplock.sh
+source "$ROOT/tests/scripts/part_oplock.sh"
 # shellcheck source=part_disk.sh
 source "$ROOT/tests/scripts/part_disk.sh"
 t "Docker: диагностика, ограничения области действия и восстановление" bash "$ROOT/tests/scripts/part_docker_recovery.sh"

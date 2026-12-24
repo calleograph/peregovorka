@@ -137,6 +137,7 @@ upd_autorecover() {
 phase1() {
   sanitize_project_env; load_env "$ENV_FILE"; validate_project_name; require_vars DATA_ROOT
   if ! pmsg="$(validate_env_paths)"; then printf '%s\n' "$pmsg" >&2; die "Некорректный путь в .env — обновление не начато, ничего не изменено."; fi
+  [ "$DRY_RUN" = "1" ] || op_lock "обновление" || exit 1
   [ "$DRY_RUN" = "1" ] || [ -f "$(upd_marker_file)" ] || { mkdir -p "$DATA_ROOT/state" 2>/dev/null; upd_actions_reset; rm -f "$DATA_ROOT/state/netcheck.txt" 2>/dev/null
     for k in app_stopped backup_after_stop build_livekit build_backend build_asr build_web alembic_after db_backup local_changes_saved; do upd_state_set "$k" "" 2>/dev/null; done; }
   step "Определение проекта и текущей версии"
@@ -293,6 +294,7 @@ phase1() {
 # --------------------------------------------------------------------------------------------- фаза 2
 phase2() {
   sanitize_project_env; load_env "$ENV_FILE"; validate_project_name; require_vars DATA_ROOT
+  op_lock "обновление" || exit 1        # первая фаза прежней версии блокировку не брала
   upd_git_env
   OLD="$(upd_state_get previous_git_commit)"; TARGET="$(git -C "$REPO_ROOT" rev-parse HEAD)"; OLD12="${OLD:0:12}"
   STEP=7

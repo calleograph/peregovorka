@@ -106,12 +106,15 @@ t "исправление: исправить не удалось — объяс
 t "исправления: для каждого ID есть ручные шаги на случай неудачи" bash -c 'source "$1/scripts/lib/repairlib.sh"; for i in "${REPAIR_IDS[@]}"; do [ -n "$(repair_manual "$i")" ] || exit 1; done' _ "$ROOT"
 # Смена адреса сервера (переезд в другую сеть): помощник исправляет адреса медиа сам — после подтверждения второй проверкой и один раз на одну и ту же смену
 mkdir -p "$TMP/ar/state"
-ar() { bash -c 'eval "$(sed -n "/^auto_repair()/,/^}/p" "$1/scripts/updater.sh")"; REPAIR_AUTO=(media_address); DATA_ROOT="$2"; fresh_env() { :; }; info() { :; }
+ar() { bash -c 'eval "$(sed -n "/^auto_repair()/,/^}/p" "$1/scripts/updater.sh")"; REPAIR_AUTO=(media_address); DATA_ROOT="$2"; fresh_env() { :; }; info() { :; }; op_busy() { [ -e "$DATA_ROOT/busy" ]; }
   repair_detect_media_address() { [ -e "$DATA_ROOT/moved" ] || return 1; REPAIR_DETAIL="$(cat "$DATA_ROOT/moved")"; }
   do_repair() { echo "FIX $1"; }; auto_repair' _ "$ROOT" "$TMP/ar"; }
 t "смена адреса: без смены ничего не делается" eq "$(ar)" ""
 echo "192.0.2.10 → 198.51.100.7" > "$TMP/ar/moved"
 t "смена адреса: первое обнаружение только запоминается (адрес мог пропасть на миг)" eq "$(ar)" ""
+touch "$TMP/ar/busy"
+t "смена адреса: идёт обновление или восстановление — исправление откладывается, попытка не тратится" eq "$(ar)$(ls "$TMP/ar/state/" | grep done)" ""
+rm -f "$TMP/ar/busy"
 t "смена адреса: подтверждена второй проверкой — исправляется без нажатия" eq "$(ar)" "FIX media_address"
 t "смена адреса: та же смена второй раз не исправляется (неудача остаётся человеку)" eq "$(ar)" ""
 echo "198.51.100.7 → 203.0.113.9" > "$TMP/ar/moved"; ar >/dev/null

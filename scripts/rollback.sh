@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
 done
 sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
 require_vars DATA_ROOT
+[ "$DRY_RUN" = "1" ] || op_lock "откат" || exit 1
 git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || die "Не git-репозиторий"
 upd_git_env; upd_git_unlock
 if [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then

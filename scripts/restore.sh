@@ -24,10 +24,9 @@ done
 [ -n "$FILE" ] && [ -f "$FILE" ] || die "Укажите существующий файл дампа"
 [ -z "$FILES" ] || [ -f "$FILES" ] || die "Архив файлов не найден: $FILES"
 sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
-require_vars POSTGRES_DB POSTGRES_USER
+require_vars DATA_ROOT POSTGRES_DB POSTGRES_USER
 
 if [ "$CHECK" = 1 ]; then
-  require_vars DATA_ROOT
   info "Пробное восстановление в отдельную базу. Приложение продолжит работать."
   if restore_check "$FILE" "$FILES"; then
     backup_mark check ok
@@ -45,6 +44,7 @@ if [ "$YES" -ne 1 ]; then
   [ "$ans" = "$COMPOSE_PROJECT_NAME" ] || die "Подтверждение не получено — отмена."
 fi
 
+op_lock "восстановление из копии" || exit 1
 restore_preflight "$FILE" "$FILES" || die "$RESTORE_ERROR"
 "$REPO_ROOT/scripts/backup.sh" --env "$ENV_FILE" --label pre-restore --no-rotate
 # Рабочая база до переключения не тронута, но приложение на это время остановлено: при любом выходе оно должно подняться снова.
