@@ -196,3 +196,59 @@ def test_recorder_keeps_a_continuous_timeline_with_silence_for_gaps_and_a_start_
     pcm = np.frombuffer(data, dtype="<i2")
     assert pcm[:16000].min() == 1000 and not pcm[16000:16000 + 4 * 16000].any() and pcm[5 * 16000:6 * 16000].min() == 1000
     assert abs(float((tmp_path / "m-room" / "u-carol.t0").read_text()) - 99.0) < 0.01
+
+
+def _resume(tmp_path, t_end: float) -> bytes:
+    """Новая дорожка того же участника: свой рекордер, тот же файл."""
+    rec = PcmRecorder(str(tmp_path), "m-room", "u-dave")
+    rec.write(np.full(16000, 2000, dtype=np.int16), t_end)
+    rec.close()
+    return (tmp_path / "m-room" / "u-dave.pcm").read_bytes()
+
+
+def test_recorder_fills_the_gap_left_by_the_previous_track(tmp_path):
+    """Обрыв связи или перезапуск ASR: голос после возврата остаётся на своём месте общей записи."""
+    _resume(tmp_path, 100.0)                                   # звук 99.0 … 100.0
+    pcm = np.frombuffer(_resume(tmp_path, 160.0), dtype="<i2")  # вернулся: звук 159.0 … 160.0
+    assert pcm.size == 61 * 16000
+    assert not pcm[16000:60 * 16000].any() and pcm[60 * 16000:].min() == 2000
+    assert float((tmp_path / "m-room" / "u-dave.t0").read_text()) == 99.0
+
+
+@pytest.mark.parametrize("mark", [None, "", "мусор", "nan", "5000.000"])
+def test_recorder_without_a_usable_start_marker_just_appends(tmp_path, mark):
+    _resume(tmp_path, 100.0)
+    side = tmp_path / "m-room" / "u-dave.t0"
+    side.unlink()
+    if mark is not None:
+        side.write_text(mark, encoding="utf-8")
+    assert len(_resume(tmp_path, 160.0)) == 2 * 32000
+
+
+def test_recorder_gap_is_bounded_and_a_failed_fill_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    monkeypatch.setattr(PcmRecorder, "MAX_PAD_S", 10)
+    _resume(tmp_path, 100.0)
+    assert len(_resume(tmp_path, 100_000.0)) == 12 * 32000, "предел тишины"
+
+    class FullDisk:
+        def __init__(self):
+            self.size, self.writes = 32000, 0
+
+        def tell(self):
+            return self.size
+
+        def write(self, block):
+            self.writes += 1
+            if self.writes > 1:
+                raise OSError("нет места")
+            self.size += len(block) - 1
+            return len(block) - 1
+
+        def truncate(self, size):
+            self.size = size
+
+    rec = PcmRecorder(str(tmp_path), "m-room", "u-dave")
+    rec.t0 = 200.0
+    disk = FullDisk()
+    rec._pad_resumed(disk)  # noqa: SLF001
+    assert (disk.writes, disk.size) == (2, 32000)
