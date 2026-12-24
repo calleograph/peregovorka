@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { httpError } from "./api";
+import { failureDetails, httpError } from "./api";
 import { multifactorFields } from "./pages/admin/fields";
 import { changedSettings } from "./pages/admin/SettingsForm";
 
@@ -23,4 +23,11 @@ test("заголовки и обнулённые значения", () => {
 test("403 без пояснения — ответ не нашего сервера", () => {
   expect(httpError(403)).toContain("WAF");
   expect(httpError(500)).toBe("Ошибка 500");
+});
+
+test("подробности отказа: путь без параметров и номер из страницы прокси", () => {
+  const t = failureDetails("PUT", "/admin/settings/multifactor?secret=1", "Forbidden\nTransaction ID: 01a2a974-b6a6-72d6-80c4-ce479b646e48", null);
+  expect(t).toContain("PUT /api/v1/admin/settings/multifactor,");
+  expect(t).toContain("номер отказа 01a2a974-b6a6-72d6-80c4-ce479b646e48");
+  expect(t).not.toContain("secret");
 });

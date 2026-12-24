@@ -45,6 +45,8 @@ export default function MultifactorAdmin() {
           <div className={`alert ${state === "confirmed" ? "ok" : state === "wait" ? "info" : "error"}`} role="status">
             <strong>{state === "confirmed" ? "Подтверждение получено и проверено" : state === "wait" ? "Ждём подтверждения…" : "Подтверждения не было: время вышло"}</strong>
             <div className="small">{test.display_name}, в MULTIFACTOR — <code>{test.identity}</code>. {test.covered ? "По сохранённой политике входит через MULTIFACTOR." : "Сохранённая политика его не затрагивает."}</div>
+            {state !== "confirmed" && (
+              <p className="small">Запрос создан, ответ MULTIFACTOR на сервер ещё не пришёл. Если после подтверждения браузер показал <strong>Forbidden</strong>, ответ остановил WAF или прокси: разрешите <code>POST /api/v1/auth/multifactor/callback</code> со страницы <code>access.multifactor.ru</code>.</p>)}
             {state === "wait" && (
               <div className="row">
                 <a className="btn mini primary" href={test.url} target="_blank" rel="noopener noreferrer">Открыть страницу подтверждения</a>

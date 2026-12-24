@@ -310,8 +310,10 @@ class Multifactor:
                 add("Ключи ресурса", False, "MULTIFACTOR не принял API Key и API Secret: скопируйте их из параметров ресурса")
             elif r.status_code >= 500 or r.status_code == 429:
                 add("Ключи ресурса", False, f"MULTIFACTOR временно не отвечает (HTTP {r.status_code})")
-            else:
+            elif r.status_code in (200, 400) and isinstance(self._json(r).get("success"), bool):       # ответ самой службы на пустой запрос
                 add("Ключи ресурса", True, "приняты")
+            else:                                             # перенаправление, 404, страница прокси: это не подтверждает ключи
+                add("Ключи ресурса", False, f"непонятный ответ (HTTP {r.status_code}): проверьте адрес API и не подменяет ли ответы прокси")
 
         await run()
         return {"ok": all(s["ok"] for s in steps), "steps": steps, "ms": int((time.monotonic() - t0) * 1000)}

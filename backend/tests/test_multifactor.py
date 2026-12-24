@@ -1,6 +1,7 @@
 """Второй фактор через MULTIFACTOR: кому положен, полный вход, проверка токена, закрытый отказ и обходные пути (доверенное устройство, Outlook, код из приложения)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -389,3 +390,14 @@ def test_local_admin_is_covered_only_by_the_tick_and_the_console_reset_removes_i
     assert cli.main(["admin-reset"]) == 0
     new = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("PASSWORD=")).removeprefix("PASSWORD=")
     assert enter(new).json().get("csrf_token"), "«Для всех» осталось, но запасной вход от службы больше не зависит"
+
+
+@pytest.mark.parametrize("reply,ok", [(httpx.Response(400, json={"success": False}), True), (httpx.Response(200, json={"success": False}), True),
+                                      (httpx.Response(404, json={"success": False}), False), (httpx.Response(302, headers={"location": "https://x.example.org"}), False),
+                                      (httpx.Response(200, text="<html>proxy</html>"), False), (httpx.Response(400, text="blocked"), False)])
+def test_key_check_accepts_only_the_answer_of_the_service(reply, ok):
+    """Пустой запрос проверяет ключи: перенаправление, 404 и страница прокси — не подтверждение."""
+    base = Service()
+    check = mf.Multifactor(FakeAsyncRedis(decode_responses=True), transport=httpx.MockTransport(lambda r: reply if r.url.path == "/access/requests" else base(r)))
+    res = asyncio.run(check.check(MultifactorSettings(api_key=KEY, api_secret=SECRET)))
+    assert {s["name"]: s["ok"] for s in res["steps"]}["Ключи ресурса"] is ok, res

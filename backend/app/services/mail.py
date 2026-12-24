@@ -253,8 +253,8 @@ def _open(cfg: SmtpConfig, steps: list[dict] | None = None) -> smtplib.SMTP:
             steps.append({"stage": stage, "ok": ok, "message": message})
 
     try:
-        socket.getaddrinfo(cfg.host, cfg.port, type=socket.SOCK_STREAM)
-        mark("dns", True, f"Имя «{cfg.host}» найдено.")
+        found = socket.getaddrinfo(cfg.host, cfg.port, type=socket.SOCK_STREAM)
+        mark("dns", True, f"Имя «{cfg.host}» найдено: {', '.join(dict.fromkeys(str(a[4][0]) for a in found))}.")
     except OSError as exc:
         raise classify(exc, cfg) from None
     ctx = _context(cfg)

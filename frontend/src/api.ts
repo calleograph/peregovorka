@@ -861,10 +861,18 @@ try {
 export interface SessionInfo { id: string; device: string; ip: string; created_at: number | null; last_seen: number | null; current: boolean }
 export interface SessionLimitInfo { free_token: string; limit: number; sessions: SessionInfo[]; message: string }
 
+/** Что назвать администратору WAF или прокси: запрос, время и номер отказа из их страницы. Без параметров и тела запроса. */
+export const failureDetails = (method: string, path: string, body: string, requestId: string | null, at = new Date()): string => {
+  const tx = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.exec(body)?.[0];
+  return ` Запрос: ${method} /api/v1${path.split("?")[0]}, ${at.toLocaleTimeString("ru-RU")}${tx ? `, номер отказа ${tx}` : ""}${requestId ? `, Request ID ${requestId}` : ""}.`;
+};
+
 /** Ответ без нашего пояснения. Свои отказы Peregovorka всегда объясняет, поэтому 403 без текста — ответ WAF или прокси перед сервером. */
 export const httpError = (status: number): string => status === 403
   ? "Запрос отклонил WAF или прокси перед сервером Peregovorka (403). Администратору: найдите этот запрос в журнале WAF и добавьте исключение для сработавшего правила."
   : `Ошибка ${status}`;
+
+const parseJson = (t: string) => { try { return JSON.parse(t); } catch { return null; } };
 
 let csrfToken = "";
 export const setCsrf = (t: string) => { csrfToken = t; };
@@ -912,11 +920,12 @@ async function request<T>(method: string, path: string, body?: unknown, captcha?
   }
   if (res.status === 401 && guestSession === guestToken && !path.startsWith("/auth/")) onUnauthorized?.();
   if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => null);
+  const text = res.ok ? "" : await res.text().catch(() => "");
+  const data = res.ok ? await res.json().catch(() => null) : parseJson(text);
   if (!res.ok) {
     const d = data?.detail;
     const code = typeof d === "object" && d ? d.code ?? "error" : "error";
-    const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : httpError(res.status);
+    const message = typeof d === "object" && d ? d.message : typeof d === "string" ? d : httpError(res.status) + failureDetails(method, path, text, res.headers.get("X-Request-ID"));
     const ra = Number(res.headers.get("Retry-After")) || undefined;
     if (res.status === 403 && code === "access_restricted") markRestricted();
     if (res.status === 428 && code === "captcha_required" && typeof d === "object" && d?.challenge) {
