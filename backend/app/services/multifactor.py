@@ -247,12 +247,12 @@ class Multifactor:
         req = await self._load(await self._r.get(f"mf:chal:{_h(challenge)}"))
         return req["status"] if req else "expired"
 
-    async def finish(self, challenge: str, code: str | None) -> dict | None:
+    async def finish(self, challenge: str, code: str | None, *, kind: str = "login") -> dict | None:
         """Клиент, вводивший пароль, забирает подтверждённый вход. None — ещё ждём. Успех возможен один раз."""
         key = f"mf:chal:{_h(challenge)}"
         rid = await self._r.get(key)
         req = await self._load(rid)
-        if req is None or req["kind"] != "login":
+        if req is None or req["kind"] != kind:
             raise MultifactorError("mfa_expired", "Подтверждение не получено: время ожидания истекло. Войдите заново.", 401)
         if req["status"] == "denied":
             await self._r.delete(key, f"mf:req:{rid}")

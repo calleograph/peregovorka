@@ -58,6 +58,8 @@ async def admin(A):
 async def browser(c, root, room):
     await c.js("fetch('/api/v1/auth/me').then(r=>r.json()).then(m=>fetch('/api/v1/auth/logout',{method:'POST',headers:{'X-CSRF-Token':m.csrf_token}}))")
     await c.goto(f"/rooms/{room}", 1.5)
+    S.check("по ссылке на комнату предложено открыть приложение", await c.wait_for("document.querySelector('.open-in-app a')?.href.startsWith('peregovorka://open?url=')", 10))
+    await c.shot("open-in-app-login")
     await password(c, "alice")
     S.check("браузер ушёл на страницу подтверждения", await c.wait_for(f"location.origin==='{MOCK}' && !!document.querySelector('#ok')", 15))
     await c.js("history.back()")
@@ -81,6 +83,32 @@ async def in_call(c, room):
     await click(c, "Войти снова")
     await password(c, "alice")
     S.check("звонок: страница осталась, подтверждение — ссылкой в новую вкладку", await c.wait_for(WAITING, 10) and await c.js("[...document.querySelectorAll('a')].find(a=>a.textContent==='Подтвердить вход')?.target==='_blank' && document.querySelectorAll('.tile').length>0"))
+
+
+async def outlook(c, other, root):
+    """Боковая панель Outlook: пароль → ссылка подтверждения → другой браузер («Это вы входите?») → панель входит сама и создаёт конференцию."""
+    from scenario_outlook_panel import FAKE, STATE
+    root.call("PUT", "/admin/settings/outlook", {"enabled": True})
+    await c.send("Network.setBlockedURLs", urls=["*appsforoffice.microsoft.com*", "*onecdn.static.microsoft*", "*/outlook/assets/*", "*cdn.office.net*"])
+    await c.send("Page.addScriptToEvaluateOnNewDocument", source=FAKE)
+    await c.send("Emulation.setDeviceMetricsOverride", width=320, height=640, deviceScaleFactor=1, mobile=False)
+    await c.goto("/outlook/taskpane.html", 0.5)
+    await c.js("localStorage.clear(); sessionStorage.clear()")
+    await c.goto("/outlook/taskpane.html", 1.5)
+    await c.wait_for("!document.getElementById('login').hidden", 15)
+    await c.js("document.getElementById('lg-user').value='alice'; document.getElementById('lg-pass').value='alice-pass'; document.getElementById('lg-go').click()")
+    S.check("панель Outlook: после пароля — кнопка «Подтвердить вход», окно не открывалось", await c.wait_for("!document.getElementById('mfa').hidden", 15) and await c.js("window.__m.get('dialogs', []).length === 0 && document.getElementById('login').hidden"))
+    url = await c.js("document.getElementById('mfa-go').href")
+    S.check("панель Outlook: ссылка ведёт на страницу MULTIFACTOR и открывается снаружи", url.startswith(MOCK) and await c.js("document.getElementById('mfa-go').target") == "_blank", url)
+    S.check("панель Outlook 320 px: без горизонтальной прокрутки", await c.js("document.documentElement.scrollWidth<=innerWidth"))
+    await c.shot("outlook-mfa-320")
+    await other.send("Page.navigate", url=url)
+    await other.wait_for("!!document.querySelector('#ok')", 10)
+    await other.js("document.querySelector('#ok').click()")
+    S.check("панель Outlook: в обычном браузере спрашивают, кто входит", await other.wait_for("document.body.innerText.includes('Это вы входите?')", 10))
+    await click(other, "Да, это я")
+    S.check("панель Outlook: вошла сама и создала конференцию", await c.wait_for("document.body.dataset.state === 'done'", 25), str(await c.js(STATE)))
+    await c.shot("outlook-done-320")
 
 
 async def desktop(c):
@@ -130,6 +158,7 @@ async def main():
         if os.environ.get("WITH_DESKTOP"):
             await desktop(A)
         await in_call(C, room)
+        await outlook(C, A, root)
     finally:
         root.call("PUT", "/admin/settings/multifactor", {"enabled": False})
         for c in (A, C):

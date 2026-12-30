@@ -87,6 +87,8 @@
 
   function renderLogin() {
     var on = st.ready && !st.fatal && st.auth !== "ok";
+    show($("mfa"), on && !!st.mfa);
+    if (st.mfa) { $("mfa-go").href = st.mfa.url; show($("mfa-slow"), Date.now() - st.mfa.since > 30000); on = false; }
     show($("login"), on);
     if (!on) return;
     var busy = st.busy && st.step === "auth";
@@ -278,7 +280,41 @@
     if (!st.room && !st.timeBad) run();
   }
 
+  /** Вход через MULTIFACTOR: подтверждение открывается в обычном браузере (из панели — по ссылке), а панель раз в две секунды спрашивает сервер. */
+  function waitMultifactor(m) {
+    var mine = st.mfa = { challenge: m.challenge, url: m.url, since: Date.now(), until: Date.now() + (m.expires_in || 300) * 1000 };
+    var tick = function () {
+      if (st.mfa !== mine) return;                                       // отменено или начат новый вход
+      if (Date.now() > mine.until) { st.mfa = null; loginFailed(P.PgError("mfa_expired", "auth", "")); return; }
+      P.multifactorLogin(mine.challenge).then(function (t) {
+        if (st.mfa !== mine) return;
+        if (t) { st.mfa = null; afterLogin(t); return; }
+        render();
+        setTimeout(tick, 2000);
+      }, function (e) {
+        if (st.mfa !== mine) return;
+        if (e && (e.code === "auth_unavailable" || e.code === "timeout" || e.code === "network")) { setTimeout(tick, 2000); return; }   // связь моргнула: подтверждение не теряется
+        st.mfa = null;
+        loginFailed(e);
+      });
+    };
+    st.busy = false;
+    st.step = "";
+    st.err = null;
+    $("lg-pass").value = "";
+    render();
+    say("Подтвердите вход в MULTIFACTOR");
+    setTimeout(tick, 2000);
+  }
+
+  function cancelMultifactor() {
+    st.mfa = null;
+    render();
+    focusLogin();
+  }
+
   function loginFailed(e) {
+    if (e && e.code === "mfa_required") { waitMultifactor(e.mfa); return; }
     st.busy = false;
     st.step = "";
     fail(e);
@@ -446,6 +482,7 @@
     $("go").addEventListener("click", run);
     $("login").addEventListener("submit", passwordLogin);
     $("lg-window").addEventListener("click", windowLogin);
+    $("mfa-cancel").addEventListener("click", cancelMultifactor);
     $("logout").addEventListener("click", logout);
     $("copy").addEventListener("click", copy);
     $("gcopy").addEventListener("click", copyGuest);

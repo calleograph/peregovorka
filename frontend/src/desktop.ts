@@ -53,9 +53,9 @@ export function desktopNotify(n: Parameters<Bridge["notify"]>[0]): boolean {
   return true;
 }
 
-/** Ссылка «открыть в приложении» для текущей страницы встречи; предлагается только в браузере на Windows. */
+/** Ссылка «открыть в приложении» для текущей страницы встречи; предлагается в браузере там, где приложение есть: Windows, Linux, Android (не в самом приложении). */
 export const appLink = (url = window.location.href) => `peregovorka://open?url=${encodeURIComponent(url)}`;
-export const offerApp = (ua = typeof navigator !== "undefined" ? navigator.userAgent : "") => !desktop && /Windows NT 1\d/.test(ua) && !/Mobi|Android/.test(ua);
+export const offerApp = (ua = typeof navigator !== "undefined" ? navigator.userAgent : "") => !desktop && !/PeregovorkaApp\//.test(ua) && /Windows NT 1\d|Android|X11; (Ubuntu; )?Linux x86_64/.test(ua);
 
 if (desktop && typeof document !== "undefined") {
   document.documentElement.classList.add("desktop-app");

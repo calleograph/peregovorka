@@ -318,23 +318,55 @@ def test_trusted_device_must_sign_in_again_and_then_keeps_working(client, svc):
     assert resume(client, r.json()["token"]).status_code == 200, "признак переходит в следующий токен"
 
 
-def test_outlook_panel_goes_to_the_window_and_old_tokens_are_not_renewed(client, svc):
+def test_outlook_panel_confirms_in_multifactor_without_the_window(client, svc):
     put_settings(client, "outlook", enabled=True)
     anon(client)
 
     def panel():
         return client.post(f"{API}/outlook/login", json={"login": "alice", "password": "alice-pass"})
 
+    def poll(challenge):
+        return client.post(f"{API}/outlook/login/multifactor", json={"challenge": challenge})
+
     tok = {"Authorization": "Bearer " + panel().json()["token"]}
     on(client)
     r = panel()
-    assert r.status_code == 409 and r.json()["detail"]["reason"] == "multifactor" and not svc.requests
+    d = r.json()["detail"]
+    assert r.status_code == 409 and d["reason"] == "multifactor" and d["multifactor"]["url"].startswith("https://")
+    ch = d["multifactor"]["challenge"]
     assert client.post(f"{API}/outlook/token/refresh", headers=tok).status_code == 401
+    assert poll(ch).json() == {"pending": True}
+    assert finish(client, ch).status_code == 401, "по подтверждению панели сеанс браузера не открывается"
+    code = back(client, svc.token()).removeprefix("code=")
+    assert client.post(f"{API}/auth/multifactor/decide", json={"code": code, "approve": True}).status_code == 204
+    r = poll(ch)
+    assert r.status_code == 200 and "set-cookie" not in r.headers, r.text
+    new = {"Authorization": "Bearer " + r.json()["token"]}
+    assert client.get(f"{API}/outlook/me", headers=new).status_code == 200
+    assert client.post(f"{API}/outlook/token/refresh", headers=new).status_code == 200, "подтверждённый вход продлевается"
+    assert poll(ch).status_code == 401, "второй токен по тому же подтверждению не получить"
+    ch2 = sign_in_challenge(client)
+    assert poll(ch2).status_code == 401, "подтверждение браузера панели не годится"
+    anon(client)
+
+
+def sign_in_challenge(client):
+    return step1(client).json()["challenge"]
+
+
+def test_outlook_window_does_not_reuse_a_session_opened_before_multifactor(client, svc):
+    put_settings(client, "outlook", enabled=True)
+    anon(client)
+    csrf = client.post(f"{API}/auth/login", json={"login": "alice", "password": "alice-pass"}).json()["csrf_token"]
+    saved = dict(client.cookies)
+    on(client)
+    client.cookies.clear()
+    client.cookies.update(saved)
+    assert client.post(f"{API}/outlook/token", headers={"X-CSRF-Token": csrf}).status_code == 401
     csrf = sign_in(client, svc).json()["csrf_token"]
     t2 = client.post(f"{API}/outlook/token", headers={"X-CSRF-Token": csrf})
     assert t2.status_code == 200, t2.text
     anon(client)
-    assert client.post(f"{API}/outlook/token/refresh", headers={"Authorization": "Bearer " + t2.json()["token"]}).status_code == 200
 
 
 # ------------------------------------------------------------------------------------------ администратор

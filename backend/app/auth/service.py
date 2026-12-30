@@ -195,10 +195,10 @@ class AuthService:
         """Пароль проверен: открыть сессию сразу, потребовать код 2FA (сессии пока нет) или открыть сессию «только для настройки 2FA»."""
         ext = await self.multifactor_cfg(db, ad_guid=user.ad_guid, groups=groups, local=local)
         if ext is not None:                                      # внешний фактор ЗАМЕНЯЕТ встроенный: код из приложения не спрашивается и настройка не требуется
-            if not open_session:
-                return LoginResult("", None, user, decision, params=dict(is_admin=is_admin, groups=groups, local=local), needs_browser=mf.NAME)
-            pend = await self._ask_multifactor(ext, user, dict(is_admin=is_admin, groups=groups, local=local, must_change=must_change), ip=ip, ua=ua, site=site)
-            return LoginResult("", None, user, decision, mfa=pend)
+            params = dict(is_admin=is_admin, groups=groups, local=local)
+            # без сеанса браузера (панель Outlook) подтверждение запрашивается тем же путём, но забрать по нему можно только токен панели (kind="addin")
+            pend = await self._ask_multifactor(ext, user, dict(params, must_change=must_change), ip=ip, ua=ua, site=site, kind="login" if open_session else "addin")
+            return LoginResult("", None, user, decision, mfa=pend) if open_session else LoginResult("", None, user, decision, params=params, needs_browser=mf.NAME, mfa=pend)
         cfg = await self._totp_cfg(db)
         on = cfg is not None and cfg.totp_policy != "off"
         if not open_session:
@@ -223,10 +223,10 @@ class AuthService:
         await db.commit()
         return cfg if mf.applies(cfg, ad_guid=ad_guid, groups=groups, local=local) else None
 
-    async def _ask_multifactor(self, cfg, user: User, params: dict, *, ip: str, ua: str, site: str) -> dict:
+    async def _ask_multifactor(self, cfg, user: User, params: dict, *, ip: str, ua: str, site: str, kind: str = "login") -> dict:
         try:
             who = mf.identity_of(cfg, sam=user.sam_account_name, upn=user.upn, email=trusted_email(user), local=params["local"])
-            return await self.multifactor.begin(cfg, kind="login", who=str(user.id), identity=who, callback=site.rstrip("/") + mf.CALLBACK_PATH,
+            return await self.multifactor.begin(cfg, kind=kind, who=str(user.id), identity=who, callback=site.rstrip("/") + mf.CALLBACK_PATH,
                                                 data={"user_id": str(user.id), "params": params, "ip": ip, "ua": ua[:400], "login": user.sam_account_name})
         except mf.MultifactorError as exc:
             log.warning("MULTIFACTOR: запрос подтверждения не создан", extra={"code": exc.code, "why": exc.detail})
@@ -234,10 +234,10 @@ class AuthService:
             err.reason = exc.detail
             raise err from None
 
-    async def complete_multifactor(self, db: AsyncSession, challenge: str, code: str | None) -> LoginResult | None:
+    async def complete_multifactor(self, db: AsyncSession, challenge: str, code: str | None, *, kind: str = "login") -> LoginResult | None:
         """Второй шаг входа через MULTIFACTOR: None — подтверждения ещё нет."""
         try:
-            req = await self.multifactor.finish(challenge, code)
+            req = await self.multifactor.finish(challenge, code, kind=kind)
         except mf.MultifactorError as exc:
             raise AuthError(exc.code, exc.message, exc.status) from None
         if req is None:
@@ -248,6 +248,8 @@ class AuthService:
             raise AuthError("account_disabled_local", "Учётная запись отключена администратором системы.", 403)
         user.last_login_at = utcnow()
         await db.commit()
+        if kind == "addin":
+            return LoginResult("", None, user, None, params=d["params"])
         cfg = await self._totp_cfg(db)
         sid, data = await self._create_session(user, cfg, dict(d["params"], must_totp=False, mfa=mf.NAME), ip=d["ip"], ua=d["ua"])
         return LoginResult(sid, data, user, None)

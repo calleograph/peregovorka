@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "release": "0.96.3",
- "reviewed_at": "2026-12-24",
+ "release": "0.96.4",
+ "reviewed_at": "2026-12-30",
  "components": [
   {
    "key": "livekit_server",
@@ -565,7 +565,7 @@
    "group": "Распознавание речи и модели",
    "pinned": "2.5.4",
    "tested": "2.5.4",
-   "reviewed_latest": "2.5.5",
+   "reviewed_latest": "2.6.0",
    "source": {
     "type": "pypi",
     "name": "numpy"
@@ -583,7 +583,7 @@
     "python_package": "numpy"
    },
    "deferred": {
-    "version": "2.5.5",
+    "version": "2.6.0",
     "reason": "NumPy 2.5.5 используется на границе массивов GigaAM, torchaudio и ONNX Runtime. Требуется проверка преобразования аудио и сегментации с текущим комплектом.",
     "issue": "DEP-25",
     "recheck": "2027-01-15",
@@ -643,7 +643,7 @@
    "group": "Backend",
    "pinned": "0.149.0",
    "tested": "0.149.0",
-   "reviewed_latest": "0.168.4",
+   "reviewed_latest": "0.170.4",
    "source": {
     "type": "pypi",
     "name": "fastapi"
@@ -666,7 +666,7 @@
     "python_package": "fastapi"
    },
    "deferred": {
-    "version": "0.168.4",
+    "version": "0.170.4",
     "reason": "Изменение ветки 0.x одновременно в backend и ASR требует проверки WebSocket, валидации и совместимости Starlette.",
     "issue": "DEP-6",
     "recheck": "2027-01-15",
@@ -1906,7 +1906,7 @@
  ],
  "policy": "Каждая вышедшая версия получает решение при подготовке релиза: включена (pinned = версия) или отложена (reason, issue — номер DEP-… из docs/DEPENDENCIES.md, recheck — не позже чем через 120 дней).",
  "security": {
-  "checked_at": "2026-12-24",
+  "checked_at": "2026-12-30",
   "source": "osv.dev",
   "advisories": {
    "onnx==1.19.1": [

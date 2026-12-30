@@ -13,6 +13,9 @@ describe("платформенный слой приложения Windows", () 
   it("предлагается только в браузере на Windows 10/11, не на телефонах", () => {
     expect(offerApp("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36")).toBe(true);
     expect(offerApp("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15")).toBe(false);
-    expect(offerApp("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140.0 Mobile Safari/537.36")).toBe(false);
+    expect(offerApp("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/140.0 Mobile Safari/537.36")).toBe(true);
+    expect(offerApp("Mozilla/5.0 (Linux; Android 14; wv) Chrome/140.0 Mobile Safari/537.36 PeregovorkaApp/0.3.0")).toBe(false);
+    expect(offerApp("Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe(true);
+    expect(offerApp("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148")).toBe(false);
   });
 });

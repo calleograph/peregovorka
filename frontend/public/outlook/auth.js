@@ -64,6 +64,7 @@
         return r.json().catch(function () { return {}; }).then(function (j) {
           var d = (j && j.detail) || {};
           if (r.status === 200 && j.token) { say("Готово, возвращаемся в Outlook…", false); done({ token: j.token, expires_in: j.expires_in }); return; }
+          if (r.status === 409 && d.multifactor && /^https:\/\//.test(d.multifactor.url)) { waitMultifactor(form, d.multifactor); return; }
           if (r.status === 409 || r.status === 428) { say("Нужен дополнительный шаг входа…", false); toApp(); return; }
           btn.disabled = false;
           document.getElementById("password").value = "";
@@ -73,6 +74,29 @@
       }, function () { btn.disabled = false; say("Сервер не отвечает. Повторите попытку.", true); });
       return false;
     };
+  }
+
+  /* MULTIFACTOR: подтверждение открывается ссылкой в обычном браузере, окно спрашивает сервер — без основного приложения (в IE 11 оно не открывается). */
+  function waitMultifactor(form, m) {
+    var until = Date.now() + (m.expires_in || 300) * 1000;
+    var link = document.createElement("a");
+    link.className = "btn primary"; link.href = m.url; link.target = "_blank"; link.rel = "noopener";
+    link.appendChild(document.createTextNode("Подтвердить вход"));
+    form.hidden = true;
+    form.parentNode.appendChild(link);
+    say("Пароль принят. Подтвердите вход на странице MULTIFACTOR — окно войдёт само.", false);
+    var stop = function (text) { link.parentNode.removeChild(link); form.hidden = false; document.getElementById("password").value = ""; document.getElementById("submit").disabled = false; say(text, true); };
+    var tick = function () {
+      if (Date.now() > until) { stop("Время подтверждения истекло. Введите пароль ещё раз."); return; }
+      get("/api/v1/outlook/login/multifactor", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ challenge: m.challenge }) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 200 && j.token) { say("Готово, возвращаемся в Outlook…", false); done({ token: j.token, expires_in: j.expires_in }); return; }
+          if (r.status === 200 || r.status === 429 || r.status >= 500) { setTimeout(tick, 2000); return; }
+          stop(String((j.detail && j.detail.message) || "Вход не подтверждён."));
+        });
+      }, function () { setTimeout(tick, 2000); });
+    };
+    setTimeout(tick, 2000);
   }
 
   function run() {
@@ -86,6 +110,7 @@
       });
     }).then(function (r) {
       if (!r) return;
+      if (r.status === 401) { showForm(); return; }
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 200 && j.token) { say("Готово, возвращаемся в Outlook…", false); done({ token: j.token, expires_in: j.expires_in }); return; }
         var msg = String((j.detail && (j.detail.message || j.detail)) || "Не удалось получить доступ.");

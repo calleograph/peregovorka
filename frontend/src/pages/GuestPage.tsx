@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import OpenInApp from "../components/OpenInApp";
 import { Link, useParams } from "react-router-dom";
 import { useSite } from "../site";
 import { api, ApiError, setGuestToken, setUnauthorizedHandler, type GuestJoinInfo, type GuestRoomInfo } from "../api";
@@ -113,6 +114,7 @@ export default function GuestPage() {
       </div>
       {site.recording_text && <p className="small" style={{ whiteSpace: "pre-wrap" }}>{site.recording_text}</p>}
       <p className="muted small">Запись и транскрибация встречи могут вестись. Чат и общая доска доступны внутри комнаты.</p>
+      <OpenInApp />
     </section>
   );
 }

@@ -25,7 +25,7 @@
   var API = "/api/v1/outlook";
   var HOUR = 3600000;
   /* сколько ждать каждый шаг (мс): Office отвечает за секунды, вход человека — минуты, сервер создаёт комнату за доли секунды, но сеть бывает медленной */
-  var T = { ready: 15000, office: 10000, dialogOpen: 15000, dialogWait: 300000, api: 20000, report: 5000, command: 60000 };
+  var T = { ready: 15000, office: 10000, dialogOpen: 15000, dialogWait: 660000, api: 20000, report: 5000, command: 60000 };
 
   /* --------------------------------------------------------------- чистые функции (проверяются тестами) */
   function newKey() {
@@ -143,6 +143,8 @@
     auth_failed: ["Вход не выполнен", "Не удалось войти в Peregovorka. Попробуйте ещё раз.", "auth"],
     wrong_password: ["Неверный логин или пароль", "Проверьте логин и пароль и попробуйте снова.", "auth"],
     throttled: ["Слишком много попыток", "Вход временно заблокирован после нескольких неудачных попыток. Подождите несколько минут.", "auth"],
+    mfa_denied: ["Вход отклонён", "Подтверждение в MULTIFACTOR отклонено. Если это были не вы, смените пароль.", "auth"],
+    mfa_expired: ["Вход не подтверждён", "Время подтверждения в MULTIFACTOR истекло. Введите пароль ещё раз.", "auth"],
     browser_required: ["Нужен ещё один шаг", "Для вашей учётной записи вход завершается в отдельном окне (код подтверждения или проверка). Нажмите «Продолжить вход в окне».", "auth"],
     account_disabled: ["Учётная запись отключена", "Ваша учётная запись отключена. Обратитесь к администратору.", "auth"],
     no_credentials: ["Введите логин и пароль", "Заполните оба поля и нажмите «Войти».", "input"],
@@ -469,6 +471,11 @@
       }
       var d = (res.body && res.body.detail) || {};
       var code = d.code || "";
+      if (res.status === 409 && d.multifactor && /^https:\/\//.test(d.multifactor.url)) {
+        var need = PgError("mfa_required", "auth", "");
+        need.mfa = d.multifactor;
+        throw need;
+      }
       if (res.status === 409 || res.status === 428 || code === "browser_required" || code === "captcha_required") throw PgError("browser_required", "auth", code + (d.reason ? " " + d.reason : ""));
       if (code === "invalid_credentials") throw PgError("wrong_password", "auth", "");
       if (code === "throttled" || res.status === 429) throw PgError("throttled", "auth", errorText(res));
@@ -477,6 +484,22 @@
       if (res.status === 403) throw PgError("forbidden", "auth", errorText(res));
       if (res.status === 404) throw PgError("disabled", "auth", errorText(res));
       throw PgError("auth_failed", "auth", errorText(res) + " [HTTP " + res.status + "]");
+    });
+  }
+
+  /** Подтверждён ли вход в MULTIFACTOR: токен или null (ещё ждём). */
+  function multifactorLogin(challenge) {
+    return http("POST", "/login/multifactor", null, { challenge: challenge }, T.api, "auth").then(function (res) {
+      if (res.status === 200 && res.body && res.body.token) {
+        saveToken(getStorage(), res.body.token, res.body.expires_in || 3600, Date.now());
+        return res.body.token;
+      }
+      if (res.status === 200 && res.body && res.body.pending) return null;
+      var code = ((res.body && res.body.detail) || {}).code || "";
+      if (res.status === 429 || res.status >= 500) throw PgError("auth_unavailable", "auth", errorText(res));
+      if (code === "mfa_denied") throw PgError("mfa_denied", "auth", errorText(res));
+      if (res.status === 403) throw PgError("forbidden", "auth", errorText(res));
+      throw PgError("mfa_expired", "auth", errorText(res));
     });
   }
 
@@ -595,7 +618,7 @@
     newKey: newKey, wrapBlock: wrapBlock, replaceBlock: replaceBlock, hasBlock: hasBlock, toIso: toIso, checkTimes: checkTimes, readToken: readToken, hadToken: hadToken,
     saveToken: saveToken, clearToken: clearToken, errorText: errorText, fromResponse: fromResponse, explain: explain, PgError: PgError, timeout: timeout, T: T,
     ready: ready, clientInfo: clientInfo, supports: supports, currentItem: currentItem, readMeeting: readMeeting, readAttendees: readAttendees, collect: collect, prepare: prepare, login: login,
-    passwordLogin: passwordLogin, refresh: refresh, needsRefresh: needsRefresh,
+    passwordLogin: passwordLogin, multifactorLogin: multifactorLogin, refresh: refresh, needsRefresh: needsRefresh,
     requestRoom: requestRoom, findRoom: findRoom, guestLink: guestLink, whoami: whoami, logout: logout, applyInvite: applyInvite, report: report, getStorage: getStorage, START: START, END: END,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api_;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, type OutlookPublic } from "../api";
 import { Brand } from "../components/Brand";
-import { appLink, offerApp } from "../desktop";
+import OpenInApp from "../components/OpenInApp";
 
 /** Разбор остатка до начала для обратного отсчёта: «2 д 03:15:09» / «03:15:09» / «00:42». */
 export function countdown(ms: number): string {
@@ -78,9 +78,7 @@ export default function MeetPage() {
               )}
               {open && authed === false && info.guests && <p className="small muted">Нет учётной записи? Войдите по гостевой ссылке из приглашения или попросите её у организатора.</p>}
               {open && authed && <p className="muted">Открываем комнату…</p>}
-              {info.state !== "cancelled" && info.state !== "ended" && offerApp() && (
-                <p className="small muted">Установлено приложение Peregovorka для Windows? <a href={appLink()}>Открыть в приложении</a></p>
-              )}
+              {info.state !== "cancelled" && info.state !== "ended" && <OpenInApp />}
             </>
           )}
         </section>

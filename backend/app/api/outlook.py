@@ -103,6 +103,13 @@ def _out(room: Room, base: str, cfg, created: bool = False, meeting_active: bool
             "recurring": room.recurring, "invite_html": html, "invite_text": text}
 
 
+_CONFIRM_AGAIN = {"code": "token_invalid", "message": "Теперь вход нужно подтверждать через MULTIFACTOR: войдите снова."}
+
+
+async def _must_confirm(request: Request, db: AsyncSession, su: SessionUser) -> bool:
+    return su.mfa != MULTIFACTOR and await request.app.state.auth.multifactor_cfg(db, ad_guid=su.ad_guid, groups=su.groups, local=su.local) is not None
+
+
 @router.get("/config")
 async def config(request: Request, db: AsyncSession = Depends(get_db)):
     """Нужно надстройке до входа: включена ли интеграция и как называется сервер."""
@@ -118,6 +125,8 @@ async def token(request: Request, su: SessionUser = Depends(require_user), db: A
         raise HTTPException(status_code=404, detail="Интеграция с Outlook отключена.")
     if not ol.allowed(cfg, su):
         raise HTTPException(status_code=403, detail="Создавать конференции из Outlook вам не разрешено.")
+    if await _must_confirm(request, db, su):          # сеанс браузера открыт до включения MULTIFACTOR: по нему доступ надстройке не выдаётся
+        raise HTTPException(status_code=401, detail=_CONFIRM_AGAIN)
     tok, ttl = await ol.issue_token(request.app.state.redis, su, cfg.token_ttl_hours)
     await write_audit(db, actor_user_id=su.user_id, actor_name=su.display_name, action="outlook.token", target_type="user", target_id=str(su.user_id), ip=client_ip(request))
     await db.commit()
@@ -128,7 +137,8 @@ async def token(request: Request, su: SessionUser = Depends(require_user), db: A
 async def addin_login(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db)):
     """Вход в боковой панели Outlook логином и паролем: сразу выдаётся токен надстройки, сеанс браузера не открывается (cookie в панели Outlook ненадёжны).
     Те же проверки, что у обычного входа: ограничение попыток, CAPTCHA, правила допуска, аудит. Если нужен второй фактор, его настройка или смена пароля — ответ 409
-    `browser_required`: панель предлагает продолжить вход в окне (`/outlook/auth.html`), где эти шаги проходят как в браузере."""
+    `browser_required`: панель предлагает продолжить вход в окне (`/outlook/auth.html`), где эти шаги проходят как в браузере. Для MULTIFACTOR окно не нужно: в ответе есть
+    `multifactor` (challenge, url), человек подтверждает вход в обычном браузере, а панель забирает токен через `/login/multifactor`."""
     origin = request.headers.get("origin")
     if origin is not None and not origin_allowed(origin, request.app.state.settings, request.headers.get("host")):
         raise HTTPException(status_code=403, detail="Недопустимый Origin")
@@ -139,7 +149,7 @@ async def addin_login(request: Request, body: dict = Body(...), db: AsyncSession
     ip = client_ip(request)
     verdict = await login_gate(request, login_, ip)
     try:
-        res = await request.app.state.auth.login(db, login_, password, ip, request.headers.get("user-agent") or "", open_session=False)
+        res = await request.app.state.auth.login(db, login_, password, ip, request.headers.get("user-agent") or "", open_session=False, site=origin or request.app.state.settings.app_public_url)
     except AuthError as exc:
         if exc.code == "invalid_credentials" and verdict.delay_s:
             await asyncio.sleep(verdict.delay_s)
@@ -147,10 +157,33 @@ async def addin_login(request: Request, body: dict = Body(...), db: AsyncSession
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message}, headers=headers) from None
     if res.needs_browser:
-        raise HTTPException(status_code=409, detail={"code": "browser_required", "reason": res.needs_browser, "message": "Для вашей учётной записи нужен дополнительный шаг входа."})
+        raise HTTPException(status_code=409, detail={"code": "browser_required", "reason": res.needs_browser, "message": "Для вашей учётной записи нужен дополнительный шаг входа.",
+                                                     **({"multifactor": res.mfa} if res.mfa else {})})
+    return await _panel_token(request, db, cfg, res, ip)
+
+
+@router.post("/login/multifactor")
+async def addin_multifactor(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db)):
+    """Панель спрашивает, подтверждён ли вход в MULTIFACTOR: `{"pending": true}` или токен надстройки. `challenge` знает только панель, где вводили пароль."""
+    origin = request.headers.get("origin")
+    if origin is not None and not origin_allowed(origin, request.app.state.settings, request.headers.get("host")):
+        raise HTTPException(status_code=403, detail="Недопустимый Origin")
+    cfg = await _cfg(request, db)
+    if not cfg.enabled:
+        raise HTTPException(status_code=404, detail="Интеграция с Outlook отключена.")
+    try:
+        res = await request.app.state.auth.complete_multifactor(db, str(body.get("challenge") or "")[:100], None, kind="addin")
+    except AuthError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message}) from None
+    if res is None:
+        return Response('{"pending":true}', media_type="application/json", headers={"Cache-Control": "no-store"})
+    return await _panel_token(request, db, cfg, res, client_ip(request), mfa=MULTIFACTOR)
+
+
+async def _panel_token(request: Request, db: AsyncSession, cfg, res, ip: str, *, mfa: str | None = None) -> Response:
     u, p = res.user, res.params or {}
     su = SessionUser(session_id="outlook", user_id=u.id, ad_guid=u.ad_guid, sam_account_name=u.sam_account_name, display_name=u.display_name, is_admin=bool(p.get("is_admin")),
-                     groups=frozenset(p.get("groups") or []), csrf="", local=bool(p.get("local")))
+                     groups=frozenset(p.get("groups") or []), csrf="", local=bool(p.get("local")), **({"mfa": mfa} if mfa else {}))
     if not ol.allowed(cfg, su):
         raise HTTPException(status_code=403, detail="Создавать конференции из Outlook вам не разрешено.")
     tok, ttl = await ol.issue_token(request.app.state.redis, su, cfg.token_ttl_hours)
@@ -166,8 +199,8 @@ async def refresh(request: Request, db: AsyncSession = Depends(get_db)):
     cfg = await _cfg(request, db)
     if not cfg.enabled or not ol.allowed(cfg, su):
         raise HTTPException(status_code=403, detail="Создавать конференции из Outlook вам не разрешено.")
-    if su.mfa != MULTIFACTOR and await request.app.state.auth.multifactor_cfg(db, ad_guid=su.ad_guid, groups=su.groups, local=su.local) is not None:
-        raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Теперь вход нужно подтверждать через MULTIFACTOR: войдите снова."})
+    if await _must_confirm(request, db, su):
+        raise HTTPException(status_code=401, detail=_CONFIRM_AGAIN)
     new = await ol.refresh_token(request.app.state.redis, _bearer(request), cfg.token_ttl_hours, su=su)
     if new is None:
         raise HTTPException(status_code=401, detail={"code": "token_invalid", "message": "Срок входа истёк: войдите снова."})

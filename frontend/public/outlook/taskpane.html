@@ -54,6 +54,13 @@
       <button class="linkbtn" id="lg-window" type="button" title="Вход в отдельном окне: код подтверждения (2FA), проверка «не робот», корпоративный вход">Войти через окно</button>
     </form>
 
+    <div class="login" id="mfa" hidden>
+      <p>Пароль принят. Подтвердите вход на странице MULTIFACTOR — после этого панель войдёт сама.</p>
+      <a class="btn-main" id="mfa-go" target="_blank" rel="noopener">Подтвердить вход</a>
+      <p id="mfa-slow" hidden>Уже подтвердили, а панель не вошла или вы увидели Forbidden? Сообщите администратору: ответ MULTIFACTOR не дошёл до сервера.</p>
+      <button class="linkbtn" id="mfa-cancel" type="button">Отмена</button>
+    </div>
+
     <button class="btn-main" id="go" type="button" disabled>
       <svg class="ico" aria-hidden="true"><use href="#i-cam" xlink:href="#i-cam"/></svg>
       <span class="spinner" aria-hidden="true"></span>

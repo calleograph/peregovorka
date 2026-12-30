@@ -99,6 +99,8 @@ button { font: inherit; color: inherit; }
 .login input { width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid #b9c2d0; border: 1px solid var(--line-strong); border-radius: 7px; border-radius: var(--r-sm); background: #ffffff; background: var(--bg); color: #161b26; color: var(--text); font: inherit; }
 .login input:focus { outline: none; border-color: #2456d3; border-color: var(--accent); box-shadow: 0 0 0 3px #e4ecfd; box-shadow: 0 0 0 3px var(--accent-soft); }
 .login .btn-main { margin-top: 8px; }
+.login p { margin: 4px 0; font-size: 12.5px; }
+a.btn-main { box-sizing: border-box; text-decoration: none; }
 .login .linkbtn { align-self: center; margin-top: 2px; }
 .linkbtn.strong { font-weight: 600; }
 .linkbtn:disabled { opacity: .5; cursor: default; text-decoration: none; }

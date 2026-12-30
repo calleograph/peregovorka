@@ -364,6 +364,21 @@ describe("ядро и скрытые команды на фиктивном Offi
     expect(mod.explain({ code: "wrong_password" }).text).toBe("Проверьте логин и пароль и попробуйте снова.");
   });
 
+  it("вход с MULTIFACTOR: пароль принят — панель получает ссылку подтверждения и ждёт токен без окна", async () => {
+    delete store["pg_outlook_token"];
+    const mfa = { challenge: "c".repeat(43), url: "https://access.example.org/Req1", expires_in: 600 };
+    fetchMock.mockImplementationOnce(async () => ({ status: 409, json: async () => ({ detail: { code: "browser_required", reason: "multifactor", multifactor: mfa } }) }));
+    await expect(mod.passwordLogin("alice", "secret")).rejects.toMatchObject({ code: "mfa_required", mfa });
+    fetchMock.mockImplementationOnce(async () => ({ status: 200, json: async () => ({ pending: true }) }));
+    expect(await mod.multifactorLogin(mfa.challenge)).toBeNull();
+    fetchMock.mockImplementationOnce(async () => ({ status: 403, json: async () => ({ detail: { code: "mfa_denied" } }) }));
+    await expect(mod.multifactorLogin(mfa.challenge)).rejects.toMatchObject({ code: "mfa_denied" });
+    fetchMock.mockImplementationOnce(async () => ({ status: 200, json: async () => ({ token: "pgo_mfa", expires_in: 3600 }) }));
+    expect(await mod.multifactorLogin(mfa.challenge)).toBe("pgo_mfa");
+    expect(mod.readToken(G.localStorage, Date.now())).toBe("pgo_mfa");
+    expect(dialog).toBeNull();
+  });
+
   it("продление входа: после половины срока — новый токен; сбой продления не мешает работать", async () => {
     const now = Date.now();
     mod.saveToken(G.localStorage, "pgo_a", 7 * 24 * 3600, now);

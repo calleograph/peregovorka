@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import OpenInApp from "./OpenInApp";
 import type { Room } from "../api";
 import { magnet, tint } from "../fx";
 import { useSite } from "../site";
@@ -112,6 +113,7 @@ export default function PreJoin({ room, needPassword, password, onPassword, erro
               {busy ? <><i className="spin" aria-hidden /> Вход…</> : <>{live ? "Присоединиться" : "Войти в переговорку"} <Icon name="arrowR" size={17} /></>}
             </button>
             <button className="btn ghost" onClick={onBack}>Назад к списку</button>
+            <OpenInApp />
           </div>
         </div>
       </div>

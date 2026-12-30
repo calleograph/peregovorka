@@ -1116,3 +1116,9 @@ a.px-cta { display: flex; align-items: center; justify-content: center; text-ali
 .mfa-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 6px 0 12px; }
 .mfa-facts dt { color: var(--muted); }
 .mfa-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+/* «Открыть в приложении» под ссылкой на встречу */
+.open-in-app { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 10px auto 0; padding: 0 12px; text-align: center; }
+.open-in-app > label.check { display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 6px; width: auto; margin: 0; font-weight: 400; text-align: left; }
+.open-in-app > label.check input { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; }
+.pj-actions > .open-in-app { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 0 0 auto; padding: 0; text-align: left; }

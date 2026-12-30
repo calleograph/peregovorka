@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, ApiError, type Me, type MfaChallenge, type SessionLimitInfo, type TotpChallenge } from "../api";
 import { MFA_PATH, mfaError, parseReturn, readPending, safeUrl, savePending, type MfaPending } from "../mfa";
 import MfaWait from "./MfaWait";
+import OpenInApp from "./OpenInApp";
 import { fmt } from "../util";
 import { Icon } from "./Icons";
 import { magnet } from "../fx";
@@ -131,6 +132,7 @@ export default function LoginForm({ onLogin, inCall = false }: { onLogin: (m: Me
     <button className="btn primary cta wide px-cta" {...magnet} disabled={busy || !valid || !password}>
       {busy ? <><i className="spin" aria-hidden /> Проверка…</> : <>Войти <Icon name="arrowR" size={17} /></>}
     </button>
+    {!inCall && /^\/(rooms|p)\//.test(window.location.pathname) && <OpenInApp />}
   </form>
   );
 }
